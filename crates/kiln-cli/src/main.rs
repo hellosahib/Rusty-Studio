@@ -4,6 +4,7 @@
 //!      logcat [--serial S] [--until <text>] [--timeout <s>] | trace |
 //!      emulator start <avd> [--headless] | emulator stop <serial> |
 //!      daemons [stop] | mcp [--http]
+//! device_cmds.rs: devices --watch | shell | pid | run --activity/--debug/--reinstall/--session-install
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -16,11 +17,19 @@ use kiln_android::build::{BuildResult, Line, Severity};
 use kiln_android::{Ctx, adb, emulator, env, logcat, ops};
 use kiln_proc::Supervisor;
 
+mod device_cmds;
+
 const USAGE: &str = "usage: kiln [--project <path>] [-v] <command>
   env                                   SDK and JDK Kiln will use
-  devices                               connected devices
+  devices [--watch]                     connected devices; --watch prints hotplug changes
+  shell <serial> <command>              run a device shell command, print its exit code
+  pid <app-id> [--serial S]             the app's pid (track-app, else pidof)
   build                                 assembleDebug, traced
   run [--serial S]                      build, install, launch
+      [--activity <component>]          launch this activity instead of the launcher
+      [--debug]                         am start -D, JDWP forward on a printed port until Ctrl-C
+      [--reinstall]                     on a signature mismatch, uninstall (deletes app data) and retry
+      [--session-install]               install over the adb socket (abb_exec session)
   logcat [--serial S] [--until <text>] [--timeout <s>]
   trace                                 summary of the newest trace
   emulator start <avd> [--headless] | emulator stop <serial>
@@ -43,6 +52,7 @@ enum Cmd {
     EmulatorStop { serial: String },
     Daemons { stop: bool },
     Mcp { http: bool },
+    Device(device_cmds::Cmd),
 }
 
 #[derive(Debug, PartialEq)]
@@ -72,10 +82,14 @@ fn take_opt(a: &mut Vec<String>, name: &str) -> Result<Option<String>, String> {
 }
 
 fn parse(mut a: Vec<String>) -> Result<Args, String> {
+    let shell = device_cmds::parse_shell(&mut a)?;
     let project = take_opt(&mut a, "--project")?.map(PathBuf::from);
     let verbose = take_flag(&mut a, "-v") | take_flag(&mut a, "--verbose");
     if take_flag(&mut a, "-h") | take_flag(&mut a, "--help") || a.first().is_some_and(|c| c == "help") {
         return Ok(Args { project, verbose, cmd: Cmd::Help });
+    }
+    if let Some(cmd) = shell.map_or_else(|| device_cmds::parse(&mut a), |c| Ok(Some(c)))? {
+        return Ok(Args { project, verbose, cmd: Cmd::Device(cmd) });
     }
     let serial = take_opt(&mut a, "--serial")?;
     let until = take_opt(&mut a, "--until")?;
@@ -181,6 +195,7 @@ fn run(args: Args, root: &Path) -> anyhow::Result<bool> {
     let ctx = |sup: &Arc<Supervisor>| Ctx::open(root, sup.clone());
     match args.cmd {
         Cmd::Help => Ok(true),
+        Cmd::Device(cmd) => device_cmds::run(cmd, root, verbose),
         Cmd::Env => {
             let e = env::detect(root)?;
             println!("SDK  {}  ({})", e.sdk.display(), e.sdk_source);

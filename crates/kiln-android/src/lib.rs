@@ -13,6 +13,7 @@ use std::time::{Duration, Instant};
 use kiln_proc::Supervisor;
 
 pub mod adb;
+pub mod adbsock;
 pub mod build;
 pub mod delta;
 pub mod emulator;
