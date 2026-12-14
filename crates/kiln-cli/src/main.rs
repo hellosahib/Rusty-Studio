@@ -4,7 +4,8 @@
 //!      sync | model | test | lint | wrapper (see project_cmds) |
 //!      logcat [--serial S] [--until <text>] [--timeout <s>] | trace |
 //!      emulator start <avd> [--headless] | emulator stop <serial> |
-//!      daemons [stop] | mcp [--http] | debug --port <p> --break <File.kt:LINE>
+//!      daemons [stop] | mcp [--http] | debug --port <p> --break <File.kt:LINE> |
+//!      sdk … | avd create|delete … | signing init … (see sdk_cmds)
 //! device_cmds.rs: devices --watch | shell | pid | run --activity/--debug/--reinstall/--session-install
 
 use std::io::Write;
@@ -21,6 +22,7 @@ use kiln_proc::Supervisor;
 mod debug_cmds;
 mod device_cmds;
 mod project_cmds;
+mod sdk_cmds;
 mod ui_cmds;
 
 const USAGE: &str = "usage: kiln [--project <path>] [-v] <command>
@@ -51,7 +53,14 @@ const USAGE: &str = "usage: kiln [--project <path>] [-v] <command>
   tap <x> <y> | swipe <x1> <y1> <x2> <y2> [ms] | type <text> | key <code>   [--serial S]
   avds                                  AVDs with their details, and which are running
   logcat --filter <query> [--binary] [--serial S] [--until <text>] [--timeout <s>]
-                                        query: package:mine tag:X -tag:Y level:W text";
+                                        query: package:mine tag:X -tag:Y level:W text
+  sdk list [--sdk-root <dir>]           installed SDK packages
+  sdk install|uninstall <path>... | sdk update [<path>...] | sdk licenses
+      [--sdk-root <dir>] [--yes]        dry run unless --yes; licences asked one by one
+  sdk install-zip <zip> --repo <xml> --package <path> [--sdk-root <dir>] [--yes]
+  avd create <name> --image <path> [--device <id>] [--rust] [--yes]
+  avd delete <name> [--yes]             in $ANDROID_AVD_HOME, else ~/.android/avd
+  signing init [--module :app] --keystore <path> --alias <a> [--dname <dn>]";
 
 /// Enough for gradlew's SIGINT ladder (10 s) to finish.
 const SHUTDOWN: Duration = Duration::from_secs(12);
@@ -183,6 +192,9 @@ fn catch_signals() {
 fn main() -> ExitCode {
     let raw: Vec<String> = std::env::args().skip(1).collect();
     if let Some(code) = ui_cmds::main(&raw) {
+        return code;
+    }
+    if let Some(code) = sdk_cmds::dispatch(&raw) {
         return code;
     }
     let args = match parse(raw) {

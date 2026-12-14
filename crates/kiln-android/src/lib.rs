@@ -14,6 +14,7 @@ use kiln_proc::Supervisor;
 
 pub mod adb;
 pub mod adbsock;
+pub mod avd;
 pub mod build;
 pub mod delta;
 pub mod device;
@@ -25,6 +26,8 @@ pub mod ops;
 pub mod pairing;
 pub mod project;
 pub mod res;
+pub mod sdk;
+pub mod signing;
 pub mod sync;
 pub mod testrun;
 mod xml;
