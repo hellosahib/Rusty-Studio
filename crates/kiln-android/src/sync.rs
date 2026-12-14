@@ -45,6 +45,20 @@ pub struct Module {
     pub sources: Vec<PathBuf>,
     pub res: Vec<PathBuf>,
     pub manifest: Option<PathBuf>,
+    /// Every source set the module declares, main first: build types, flavors, flavor
+    /// combinations and variants. Directories are listed whether or not they exist.
+    #[serde(default)]
+    pub source_sets: Vec<SourceSet>,
+}
+
+/// One source set ("main", "debug", "free", "freeDebug").
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct SourceSet {
+    pub name: String,
+    /// java and kotlin directories.
+    pub sources: Vec<PathBuf>,
+    pub res: Vec<PathBuf>,
+    pub manifest: Option<PathBuf>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -62,6 +76,10 @@ pub struct Variant {
     pub apk_listing: Option<PathBuf>,
     pub bundle_task: Option<String>,
     pub bundle_listing: Option<PathBuf>,
+    /// The source sets it compiles, lowest priority first: main, its flavors (last dimension
+    /// first), the flavor combination, the build type, the variant itself.
+    #[serde(default)]
+    pub source_sets: Vec<String>,
 }
 
 impl Model {
@@ -73,6 +91,34 @@ impl Model {
 impl Module {
     pub fn variant(&self, name: &str) -> Option<&Variant> {
         self.variants.iter().find(|v| v.name == name)
+    }
+
+    pub fn source_set(&self, name: &str) -> Option<&SourceSet> {
+        self.source_sets.iter().find(|s| s.name == name)
+    }
+
+    /// The java and kotlin directories `v` compiles, lowest priority first.
+    pub fn variant_sources(&self, v: &Variant) -> Vec<&Path> {
+        v.source_sets
+            .iter()
+            .filter_map(|n| self.source_set(n))
+            .flat_map(|s| s.sources.iter().map(PathBuf::as_path))
+            .collect()
+    }
+
+    /// Every java and kotlin directory of every source set.
+    pub fn all_sources(&self) -> impl Iterator<Item = &Path> {
+        self.source_sets
+            .iter()
+            .flat_map(|s| s.sources.iter().map(PathBuf::as_path))
+    }
+
+    /// The variants that compile `file`.
+    pub fn variants_for(&self, file: &Path) -> Vec<&Variant> {
+        self.variants
+            .iter()
+            .filter(|v| self.variant_sources(v).iter().any(|d| file.starts_with(d)))
+            .collect()
     }
 
     /// The first debuggable variant ("debug", "freeDebug"), else the first.
@@ -376,20 +422,64 @@ pub fn parse_module(basic: &Value, android: &Value, dsl: Option<&Value>) -> Modu
             .collect()
     };
     let str_ = |v: &Value| v.as_str().map(String::from);
-    let sp = &basic["mainSourceSet"]["sourceProvider"];
-    let mut sources = files(&sp["javaDirectories"]);
-    for d in files(&sp["kotlinDirectories"]) {
-        if !sources.contains(&d) {
-            sources.push(d);
+    let source_set = |sp: &Value| -> Option<SourceSet> {
+        let mut sources = files(&sp["javaDirectories"]);
+        for d in files(&sp["kotlinDirectories"]) {
+            if !sources.contains(&d) {
+                sources.push(d);
+            }
+        }
+        Some(SourceSet {
+            name: str_(&sp["name"])?,
+            sources,
+            res: files(&sp["resDirectories"]),
+            manifest: file(&sp["manifestFile"]),
+        })
+    };
+    let list = |v: &Value| v.as_array().cloned().unwrap_or_default();
+    let basic_variants = list(&basic["variants"]);
+    let main = source_set(&basic["mainSourceSet"]["sourceProvider"]).unwrap_or_default();
+    let mut source_sets = vec![SourceSet {
+        name: "main".into(),
+        ..main.clone()
+    }];
+    let declared = list(&basic["buildTypeSourceSets"])
+        .into_iter()
+        .chain(list(&basic["productFlavorSourceSets"]))
+        .map(|c| c["sourceProvider"].clone());
+    let per_variant = basic_variants.iter().flat_map(|v| {
+        let a = &v["mainArtifact"];
+        [
+            a["multiFlavorSourceProvider"].clone(),
+            a["variantSourceProvider"].clone(),
+        ]
+    });
+    for s in declared.chain(per_variant).filter_map(|sp| source_set(&sp)) {
+        if source_sets.iter().all(|x| x.name != s.name) {
+            source_sets.push(s);
         }
     }
-    let build_type = |name: &str| {
-        basic["variants"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .find(|v| v["name"] == name)
-            .and_then(|v| str_(&v["buildType"]))
+    let basic_variant = |name: &str| basic_variants.iter().find(|v| v["name"] == name);
+    let build_type = |name: &str| basic_variant(name).and_then(|v| str_(&v["buildType"]));
+    let variant_sets = |name: &str| -> Vec<String> {
+        let Some(v) = basic_variant(name) else {
+            return vec!["main".into()];
+        };
+        let a = &v["mainArtifact"];
+        let mut flavors: Vec<String> = list(&v["productFlavors"]).iter().filter_map(str_).collect();
+        flavors.reverse();
+        let names = std::iter::once("main".to_string())
+            .chain(flavors)
+            .chain(str_(&a["multiFlavorSourceProvider"]["name"]))
+            .chain(str_(&v["buildType"]))
+            .chain(str_(&a["variantSourceProvider"]["name"]));
+        let mut out: Vec<String> = Vec::new();
+        for n in names {
+            if !out.contains(&n) && source_sets.iter().any(|s| s.name == n) {
+                out.push(n);
+            }
+        }
+        out
     };
     let debuggable = |bt: &str| {
         dsl.and_then(|d| d["buildTypes"].as_array())
@@ -418,6 +508,7 @@ pub fn parse_module(basic: &Value, android: &Value, dsl: Option<&Value>) -> Modu
                 apk_listing: file(&a["assembleTaskOutputListingFile"]),
                 bundle_task: str_(&a["bundleInfo"]["bundleTaskName"]),
                 bundle_listing: file(&a["bundleInfo"]["bundleTaskOutputListingFile"]),
+                source_sets: variant_sets(&name),
                 name,
             })
         })
@@ -427,9 +518,10 @@ pub fn parse_module(basic: &Value, android: &Value, dsl: Option<&Value>) -> Modu
         kind: str_(&basic["projectType"]).unwrap_or_default(),
         namespace: str_(&android["namespace"]),
         variants,
-        sources,
-        res: files(&sp["resDirectories"]),
-        manifest: file(&sp["manifestFile"]),
+        sources: main.sources,
+        res: main.res,
+        manifest: main.manifest,
+        source_sets,
     }
 }
 
@@ -487,6 +579,67 @@ mod tests {
                 .unwrap()
                 .ends_with("app/src/main/AndroidManifest.xml")
         );
+    }
+
+    #[test]
+    fn variant_source_sets() {
+        let m = parse_module(
+            &data("app", "BasicAndroidProject"),
+            &data("app", "AndroidProject"),
+            None,
+        );
+        let names: Vec<_> = m.source_sets.iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(
+            names,
+            [
+                "main",
+                "debug",
+                "release",
+                "free",
+                "paid",
+                "freeDebug",
+                "paidDebug",
+                "freeRelease",
+                "paidRelease"
+            ]
+        );
+        let free_debug = m.variant("freeDebug").unwrap();
+        assert_eq!(
+            free_debug.source_sets,
+            ["main", "free", "debug", "freeDebug"]
+        );
+        let free = m.source_set("free").unwrap();
+        assert!(
+            free.sources
+                .iter()
+                .any(|d| d.ends_with("app/src/free/java"))
+        );
+        assert!(free.res[0].ends_with("app/src/free/res"));
+        assert!(
+            free.manifest
+                .as_ref()
+                .unwrap()
+                .ends_with("app/src/free/AndroidManifest.xml")
+        );
+
+        let names = |vs: Vec<&Variant>| vs.iter().map(|v| v.name.clone()).collect::<Vec<_>>();
+        let f = Path::new("/p/app/src/free/java/dev/kiln/multi/FreeOnly.java");
+        assert_eq!(names(m.variants_for(f)), ["freeDebug", "freeRelease"]);
+        let k = Path::new("/p/app/src/debug/kotlin/dev/kiln/multi/DebugOnly.kt");
+        assert_eq!(names(m.variants_for(k)), ["freeDebug", "paidDebug"]);
+        let main = Path::new("/p/app/src/main/java/dev/kiln/multi/MainActivity.kt");
+        assert_eq!(m.variants_for(main).len(), 4);
+        assert!(
+            m.all_sources()
+                .any(|d| d.ends_with("app/src/paidRelease/kotlin"))
+        );
+
+        // Tolerant of missing fields: an old or partial dump still gives main.
+        let sparse = serde_json::json!({"path": ":x", "variants": [{"name": "debug"}]});
+        let android = serde_json::json!({"variants": [{"name": "debug", "mainArtifact": {"assembleTaskName": "assembleDebug"}}]});
+        let x = parse_module(&sparse, &android, None);
+        assert_eq!(x.source_sets.len(), 1);
+        assert_eq!(x.variants[0].source_sets, ["main"]);
     }
 
     #[test]

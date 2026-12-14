@@ -47,34 +47,410 @@
    ]
   }
  },
+ "buildTypeSourceSets": [
+  {
+   "sourceProvider": {
+    "name": "debug",
+    "manifestFile": {
+     "absolute": true,
+     "absolutePath": "/p/app/src/debug/AndroidManifest.xml",
+     "canonicalPath": "/p/app/src/debug/AndroidManifest.xml",
+     "name": "AndroidManifest.xml",
+     "path": "/p/app/src/debug/AndroidManifest.xml"
+    },
+    "javaDirectories": [
+     {
+      "absolute": true,
+      "absolutePath": "/p/app/src/debug/java",
+      "canonicalPath": "/p/app/src/debug/java",
+      "name": "java",
+      "path": "/p/app/src/debug/java"
+     }
+    ],
+    "kotlinDirectories": [
+     {
+      "absolute": true,
+      "absolutePath": "/p/app/src/debug/kotlin",
+      "canonicalPath": "/p/app/src/debug/kotlin",
+      "name": "kotlin",
+      "path": "/p/app/src/debug/kotlin"
+     },
+     {
+      "absolute": true,
+      "absolutePath": "/p/app/src/debug/java",
+      "canonicalPath": "/p/app/src/debug/java",
+      "name": "java",
+      "path": "/p/app/src/debug/java"
+     }
+    ],
+    "resDirectories": [
+     {
+      "absolute": true,
+      "absolutePath": "/p/app/src/debug/res",
+      "canonicalPath": "/p/app/src/debug/res",
+      "name": "res",
+      "path": "/p/app/src/debug/res"
+     }
+    ]
+   }
+  },
+  {
+   "sourceProvider": {
+    "name": "release",
+    "manifestFile": {
+     "absolute": true,
+     "absolutePath": "/p/app/src/release/AndroidManifest.xml",
+     "canonicalPath": "/p/app/src/release/AndroidManifest.xml",
+     "name": "AndroidManifest.xml",
+     "path": "/p/app/src/release/AndroidManifest.xml"
+    },
+    "javaDirectories": [
+     {
+      "absolute": true,
+      "absolutePath": "/p/app/src/release/java",
+      "canonicalPath": "/p/app/src/release/java",
+      "name": "java",
+      "path": "/p/app/src/release/java"
+     }
+    ],
+    "kotlinDirectories": [
+     {
+      "absolute": true,
+      "absolutePath": "/p/app/src/release/kotlin",
+      "canonicalPath": "/p/app/src/release/kotlin",
+      "name": "kotlin",
+      "path": "/p/app/src/release/kotlin"
+     },
+     {
+      "absolute": true,
+      "absolutePath": "/p/app/src/release/java",
+      "canonicalPath": "/p/app/src/release/java",
+      "name": "java",
+      "path": "/p/app/src/release/java"
+     }
+    ],
+    "resDirectories": [
+     {
+      "absolute": true,
+      "absolutePath": "/p/app/src/release/res",
+      "canonicalPath": "/p/app/src/release/res",
+      "name": "res",
+      "path": "/p/app/src/release/res"
+     }
+    ]
+   }
+  }
+ ],
+ "productFlavorSourceSets": [
+  {
+   "sourceProvider": {
+    "name": "free",
+    "manifestFile": {
+     "absolute": true,
+     "absolutePath": "/p/app/src/free/AndroidManifest.xml",
+     "canonicalPath": "/p/app/src/free/AndroidManifest.xml",
+     "name": "AndroidManifest.xml",
+     "path": "/p/app/src/free/AndroidManifest.xml"
+    },
+    "javaDirectories": [
+     {
+      "absolute": true,
+      "absolutePath": "/p/app/src/free/java",
+      "canonicalPath": "/p/app/src/free/java",
+      "name": "java",
+      "path": "/p/app/src/free/java"
+     }
+    ],
+    "kotlinDirectories": [
+     {
+      "absolute": true,
+      "absolutePath": "/p/app/src/free/kotlin",
+      "canonicalPath": "/p/app/src/free/kotlin",
+      "name": "kotlin",
+      "path": "/p/app/src/free/kotlin"
+     },
+     {
+      "absolute": true,
+      "absolutePath": "/p/app/src/free/java",
+      "canonicalPath": "/p/app/src/free/java",
+      "name": "java",
+      "path": "/p/app/src/free/java"
+     }
+    ],
+    "resDirectories": [
+     {
+      "absolute": true,
+      "absolutePath": "/p/app/src/free/res",
+      "canonicalPath": "/p/app/src/free/res",
+      "name": "res",
+      "path": "/p/app/src/free/res"
+     }
+    ]
+   }
+  },
+  {
+   "sourceProvider": {
+    "name": "paid",
+    "manifestFile": {
+     "absolute": true,
+     "absolutePath": "/p/app/src/paid/AndroidManifest.xml",
+     "canonicalPath": "/p/app/src/paid/AndroidManifest.xml",
+     "name": "AndroidManifest.xml",
+     "path": "/p/app/src/paid/AndroidManifest.xml"
+    },
+    "javaDirectories": [
+     {
+      "absolute": true,
+      "absolutePath": "/p/app/src/paid/java",
+      "canonicalPath": "/p/app/src/paid/java",
+      "name": "java",
+      "path": "/p/app/src/paid/java"
+     }
+    ],
+    "kotlinDirectories": [
+     {
+      "absolute": true,
+      "absolutePath": "/p/app/src/paid/kotlin",
+      "canonicalPath": "/p/app/src/paid/kotlin",
+      "name": "kotlin",
+      "path": "/p/app/src/paid/kotlin"
+     },
+     {
+      "absolute": true,
+      "absolutePath": "/p/app/src/paid/java",
+      "canonicalPath": "/p/app/src/paid/java",
+      "name": "java",
+      "path": "/p/app/src/paid/java"
+     }
+    ],
+    "resDirectories": [
+     {
+      "absolute": true,
+      "absolutePath": "/p/app/src/paid/res",
+      "canonicalPath": "/p/app/src/paid/res",
+      "name": "res",
+      "path": "/p/app/src/paid/res"
+     }
+    ]
+   }
+  }
+ ],
  "variants": [
   {
    "name": "freeDebug",
    "buildType": "debug",
    "productFlavors": [
     "free"
-   ]
+   ],
+   "mainArtifact": {
+    "variantSourceProvider": {
+     "name": "freeDebug",
+     "manifestFile": {
+      "absolute": true,
+      "absolutePath": "/p/app/src/freeDebug/AndroidManifest.xml",
+      "canonicalPath": "/p/app/src/freeDebug/AndroidManifest.xml",
+      "name": "AndroidManifest.xml",
+      "path": "/p/app/src/freeDebug/AndroidManifest.xml"
+     },
+     "javaDirectories": [
+      {
+       "absolute": true,
+       "absolutePath": "/p/app/src/freeDebug/java",
+       "canonicalPath": "/p/app/src/freeDebug/java",
+       "name": "java",
+       "path": "/p/app/src/freeDebug/java"
+      }
+     ],
+     "kotlinDirectories": [
+      {
+       "absolute": true,
+       "absolutePath": "/p/app/src/freeDebug/kotlin",
+       "canonicalPath": "/p/app/src/freeDebug/kotlin",
+       "name": "kotlin",
+       "path": "/p/app/src/freeDebug/kotlin"
+      },
+      {
+       "absolute": true,
+       "absolutePath": "/p/app/src/freeDebug/java",
+       "canonicalPath": "/p/app/src/freeDebug/java",
+       "name": "java",
+       "path": "/p/app/src/freeDebug/java"
+      }
+     ],
+     "resDirectories": [
+      {
+       "absolute": true,
+       "absolutePath": "/p/app/src/freeDebug/res",
+       "canonicalPath": "/p/app/src/freeDebug/res",
+       "name": "res",
+       "path": "/p/app/src/freeDebug/res"
+      }
+     ]
+    },
+    "multiFlavorSourceProvider": null
+   }
   },
   {
    "name": "paidDebug",
    "buildType": "debug",
    "productFlavors": [
     "paid"
-   ]
+   ],
+   "mainArtifact": {
+    "variantSourceProvider": {
+     "name": "paidDebug",
+     "manifestFile": {
+      "absolute": true,
+      "absolutePath": "/p/app/src/paidDebug/AndroidManifest.xml",
+      "canonicalPath": "/p/app/src/paidDebug/AndroidManifest.xml",
+      "name": "AndroidManifest.xml",
+      "path": "/p/app/src/paidDebug/AndroidManifest.xml"
+     },
+     "javaDirectories": [
+      {
+       "absolute": true,
+       "absolutePath": "/p/app/src/paidDebug/java",
+       "canonicalPath": "/p/app/src/paidDebug/java",
+       "name": "java",
+       "path": "/p/app/src/paidDebug/java"
+      }
+     ],
+     "kotlinDirectories": [
+      {
+       "absolute": true,
+       "absolutePath": "/p/app/src/paidDebug/kotlin",
+       "canonicalPath": "/p/app/src/paidDebug/kotlin",
+       "name": "kotlin",
+       "path": "/p/app/src/paidDebug/kotlin"
+      },
+      {
+       "absolute": true,
+       "absolutePath": "/p/app/src/paidDebug/java",
+       "canonicalPath": "/p/app/src/paidDebug/java",
+       "name": "java",
+       "path": "/p/app/src/paidDebug/java"
+      }
+     ],
+     "resDirectories": [
+      {
+       "absolute": true,
+       "absolutePath": "/p/app/src/paidDebug/res",
+       "canonicalPath": "/p/app/src/paidDebug/res",
+       "name": "res",
+       "path": "/p/app/src/paidDebug/res"
+      }
+     ]
+    },
+    "multiFlavorSourceProvider": null
+   }
   },
   {
    "name": "freeRelease",
    "buildType": "release",
    "productFlavors": [
     "free"
-   ]
+   ],
+   "mainArtifact": {
+    "variantSourceProvider": {
+     "name": "freeRelease",
+     "manifestFile": {
+      "absolute": true,
+      "absolutePath": "/p/app/src/freeRelease/AndroidManifest.xml",
+      "canonicalPath": "/p/app/src/freeRelease/AndroidManifest.xml",
+      "name": "AndroidManifest.xml",
+      "path": "/p/app/src/freeRelease/AndroidManifest.xml"
+     },
+     "javaDirectories": [
+      {
+       "absolute": true,
+       "absolutePath": "/p/app/src/freeRelease/java",
+       "canonicalPath": "/p/app/src/freeRelease/java",
+       "name": "java",
+       "path": "/p/app/src/freeRelease/java"
+      }
+     ],
+     "kotlinDirectories": [
+      {
+       "absolute": true,
+       "absolutePath": "/p/app/src/freeRelease/kotlin",
+       "canonicalPath": "/p/app/src/freeRelease/kotlin",
+       "name": "kotlin",
+       "path": "/p/app/src/freeRelease/kotlin"
+      },
+      {
+       "absolute": true,
+       "absolutePath": "/p/app/src/freeRelease/java",
+       "canonicalPath": "/p/app/src/freeRelease/java",
+       "name": "java",
+       "path": "/p/app/src/freeRelease/java"
+      }
+     ],
+     "resDirectories": [
+      {
+       "absolute": true,
+       "absolutePath": "/p/app/src/freeRelease/res",
+       "canonicalPath": "/p/app/src/freeRelease/res",
+       "name": "res",
+       "path": "/p/app/src/freeRelease/res"
+      }
+     ]
+    },
+    "multiFlavorSourceProvider": null
+   }
   },
   {
    "name": "paidRelease",
    "buildType": "release",
    "productFlavors": [
     "paid"
-   ]
+   ],
+   "mainArtifact": {
+    "variantSourceProvider": {
+     "name": "paidRelease",
+     "manifestFile": {
+      "absolute": true,
+      "absolutePath": "/p/app/src/paidRelease/AndroidManifest.xml",
+      "canonicalPath": "/p/app/src/paidRelease/AndroidManifest.xml",
+      "name": "AndroidManifest.xml",
+      "path": "/p/app/src/paidRelease/AndroidManifest.xml"
+     },
+     "javaDirectories": [
+      {
+       "absolute": true,
+       "absolutePath": "/p/app/src/paidRelease/java",
+       "canonicalPath": "/p/app/src/paidRelease/java",
+       "name": "java",
+       "path": "/p/app/src/paidRelease/java"
+      }
+     ],
+     "kotlinDirectories": [
+      {
+       "absolute": true,
+       "absolutePath": "/p/app/src/paidRelease/kotlin",
+       "canonicalPath": "/p/app/src/paidRelease/kotlin",
+       "name": "kotlin",
+       "path": "/p/app/src/paidRelease/kotlin"
+      },
+      {
+       "absolute": true,
+       "absolutePath": "/p/app/src/paidRelease/java",
+       "canonicalPath": "/p/app/src/paidRelease/java",
+       "name": "java",
+       "path": "/p/app/src/paidRelease/java"
+      }
+     ],
+     "resDirectories": [
+      {
+       "absolute": true,
+       "absolutePath": "/p/app/src/paidRelease/res",
+       "canonicalPath": "/p/app/src/paidRelease/res",
+       "name": "res",
+       "path": "/p/app/src/paidRelease/res"
+      }
+     ]
+    },
+    "multiFlavorSourceProvider": null
+   }
   }
  ],
  "buildName": "n/a"
