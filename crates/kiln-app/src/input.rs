@@ -1,0 +1,140 @@
+//! A one-line text field (the Logcat filter box). Typing goes through the platform input
+//! handler, so IME and dead keys work.
+// ponytail: the caret stays at the end (no arrows, no selection); add them if fields grow.
+
+use std::ops::Range;
+
+use gpui::{
+    Bounds, Context, ElementInputHandler, EntityInputHandler, EventEmitter, FocusHandle, Pixels, SharedString, UTF16Selection,
+    Window, actions, canvas, div, prelude::*, px,
+};
+
+use crate::theme::Theme;
+
+actions!(input, [Erase, Submit, Clear]);
+
+pub fn bindings() -> Vec<gpui::KeyBinding> {
+    let c = Some("LineInput");
+    vec![
+        gpui::KeyBinding::new("backspace", Erase, c),
+        gpui::KeyBinding::new("enter", Submit, c),
+        gpui::KeyBinding::new("escape", Clear, c),
+    ]
+}
+
+/// Emitted on Enter.
+pub struct Submitted(pub String);
+
+pub struct LineInput {
+    pub text: String,
+    placeholder: SharedString,
+    focus: FocusHandle,
+}
+
+impl EventEmitter<Submitted> for LineInput {}
+
+impl LineInput {
+    pub fn new(text: &str, placeholder: &str, cx: &mut Context<Self>) -> Self {
+        Self { text: text.into(), placeholder: SharedString::from(placeholder.to_string()), focus: cx.focus_handle() }
+    }
+
+    pub fn set(&mut self, text: &str, cx: &mut Context<Self>) {
+        self.text = text.into();
+        cx.notify();
+    }
+
+    fn utf16_len(&self) -> usize {
+        self.text.encode_utf16().count()
+    }
+
+    /// Byte offset of a UTF-16 offset.
+    fn byte(&self, utf16: usize) -> usize {
+        let mut n = 0;
+        for (i, c) in self.text.char_indices() {
+            if n >= utf16 {
+                return i;
+            }
+            n += c.len_utf16();
+        }
+        self.text.len()
+    }
+}
+
+impl Render for LineInput {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = cx.global::<Theme>().0;
+        let focused = self.focus.is_focused(window);
+        let entity = cx.entity();
+        let focus = self.focus.clone();
+        let empty = self.text.is_empty();
+        div()
+            .id("line-input")
+            .relative()
+            .flex_1()
+            .min_w(px(0.))
+            .h_full()
+            .flex()
+            .items_center()
+            .overflow_hidden()
+            .whitespace_nowrap()
+            .track_focus(&self.focus)
+            .key_context("LineInput")
+            .on_click(cx.listener(|this, _, window, cx| window.focus(&this.focus, cx)))
+            .on_action(cx.listener(|this, _: &Erase, _, cx| {
+                this.text.pop();
+                cx.notify();
+            }))
+            .on_action(cx.listener(|this, _: &Clear, _, cx| {
+                this.text.clear();
+                cx.emit(Submitted(String::new()));
+                cx.notify();
+            }))
+            .on_action(cx.listener(|this, _: &Submit, _, cx| cx.emit(Submitted(this.text.clone()))))
+            .child(if empty { div().text_color(p.muted).child(self.placeholder.clone()) } else { div().text_color(p.text).child(self.text.clone()) })
+            .when(focused, |d| d.child(div().w(px(1.5)).h(px(14.)).bg(p.accent)))
+            .child(
+                canvas(|_, _, _| {}, move |bounds: Bounds<Pixels>, _, window, cx| window.handle_input(&focus, ElementInputHandler::new(bounds, entity), cx))
+                    .absolute()
+                    .size_full(),
+            )
+    }
+}
+
+impl EntityInputHandler for LineInput {
+    fn text_for_range(&mut self, r: Range<usize>, actual: &mut Option<Range<usize>>, _: &mut Window, _: &mut Context<Self>) -> Option<String> {
+        let (s, e) = (self.byte(r.start), self.byte(r.end));
+        *actual = Some(r);
+        Some(self.text[s..e].to_string())
+    }
+
+    fn selected_text_range(&mut self, _: bool, _: &mut Window, _: &mut Context<Self>) -> Option<UTF16Selection> {
+        let end = self.utf16_len();
+        Some(UTF16Selection { range: end..end, reversed: false })
+    }
+
+    fn marked_text_range(&self, _: &mut Window, _: &mut Context<Self>) -> Option<Range<usize>> {
+        None
+    }
+
+    fn unmark_text(&mut self, _: &mut Window, _: &mut Context<Self>) {}
+
+    fn replace_text_in_range(&mut self, r: Option<Range<usize>>, text: &str, _: &mut Window, cx: &mut Context<Self>) {
+        let end = self.utf16_len();
+        let r = r.unwrap_or(end..end);
+        let (s, e) = (self.byte(r.start), self.byte(r.end));
+        self.text.replace_range(s..e, text);
+        cx.notify();
+    }
+
+    fn replace_and_mark_text_in_range(&mut self, r: Option<Range<usize>>, text: &str, _: Option<Range<usize>>, w: &mut Window, cx: &mut Context<Self>) {
+        self.replace_text_in_range(r, text, w, cx);
+    }
+
+    fn bounds_for_range(&mut self, _: Range<usize>, _: Bounds<Pixels>, _: &mut Window, _: &mut Context<Self>) -> Option<Bounds<Pixels>> {
+        None
+    }
+
+    fn character_index_for_point(&mut self, _: gpui::Point<Pixels>, _: &mut Window, _: &mut Context<Self>) -> Option<usize> {
+        None
+    }
+}

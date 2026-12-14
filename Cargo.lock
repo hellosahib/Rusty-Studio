@@ -2645,6 +2645,7 @@ dependencies = [
  "anyhow",
  "gpui",
  "gpui_platform",
+ "image",
  "kiln-android",
  "kiln-mcp",
  "kiln-proc",

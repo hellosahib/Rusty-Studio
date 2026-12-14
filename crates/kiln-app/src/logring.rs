@@ -18,6 +18,8 @@ pub struct LogRow {
     #[expect(dead_code)]
     pub tid: u32,
     pub level: u8,
+    /// A later line of a joined message (a stack trace): drawn without time and tag.
+    pub cont: bool,
     tag_len: u16,
     /// Tag, then message.
     text: Box<str>,
@@ -37,6 +39,7 @@ impl LogRow {
             pid: e.pid,
             tid: e.tid,
             level: u8::try_from(e.level).unwrap_or(b'?'),
+            cont: false,
             tag_len: tag_len as u16,
             text: text.into_boxed_str(),
         }
@@ -73,6 +76,19 @@ impl LogRing {
             let Some(old) = self.rows.pop_front() else { break };
             self.bytes -= old.cost();
             self.dropped += 1;
+        }
+    }
+
+    /// One row per line of a joined message, so the console keeps uniform rows.
+    pub fn push_entry(&mut self, e: Entry) {
+        if !e.msg.contains('\n') {
+            return self.push(LogRow::new(e));
+        }
+        let lines: Vec<String> = e.msg.lines().map(str::to_string).collect();
+        for (i, msg) in lines.into_iter().enumerate() {
+            let mut row = LogRow::new(Entry { msg, uid: String::new(), tag: e.tag.clone(), ..e });
+            row.cont = i > 0;
+            self.push(row);
         }
     }
 
@@ -149,5 +165,14 @@ mod tests {
         let ring: VecDeque<Entry> = (0..MAX_ROWS).map(entry).collect();
         let after = kiln_proc::footprint(me).unwrap();
         println!("Entry ring: {} rows, +{:.1} MB footprint", ring.len(), (after as f64 - before as f64) / 1048576.);
+    }
+
+    #[test]
+    fn joined_message_becomes_rows() {
+        let mut ring = LogRing::default();
+        ring.push_entry(Entry { msg: "boom\n\tat a.B.c(B.kt:3)".into(), ..entry(0) });
+        assert_eq!(ring.len(), 2);
+        assert!(!ring.get(0).unwrap().cont && ring.get(1).unwrap().cont);
+        assert_eq!((ring.get(1).unwrap().tag(), ring.get(1).unwrap().msg()), ("ActivityTaskManager", "\tat a.B.c(B.kt:3)"));
     }
 }

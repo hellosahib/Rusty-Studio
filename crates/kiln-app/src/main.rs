@@ -4,6 +4,7 @@ mod buffer;
 mod editor;
 mod highlight;
 mod icons;
+mod input;
 mod logring;
 mod services;
 mod theme;
@@ -48,6 +49,12 @@ fn main() {
             "--sync" => job(Job::Sync, true, &mut auto),
             "--module" => auto.module = Some(value()),
             "--variant" => auto.variant = Some(value()),
+            "--avds" => auto.avds = true,
+            "--frames" => {
+                auto.frames = Some(value().parse().unwrap_or_else(|_| usage()));
+                auto.quit_when_done = true;
+            }
+            "--logcat-filter" => auto.logcat_filter = Some(value()),
             "--complete" => auto.complete = Some(parse_pos(&value()).unwrap_or_else(|| usage())),
             "--expect-log" => expect = Some(value()),
             "--mock" => {
@@ -63,8 +70,9 @@ fn main() {
         eprintln!(
             "usage: kiln-app [--project <path>] [--module <:m>] [--variant <v>]\n\
              \x20      [--run | --debug | --build | --build-aab | --test <:module> | --lint | --sync]\n\
-             \x20      [--complete <file>:<line>:<col>] [--mock ok|fail|nodevice] [--expect-log <text>]\n\
-             --build, --build-aab, --test, --lint and --sync quit when done, with 0 on success."
+             \x20      [--complete <file>:<line>:<col>] [--avds] [--frames <n>] [--logcat-filter <query>]\n\
+             \x20      [--mock ok|fail|nodevice] [--expect-log <text>]\n\
+             --build, --build-aab, --test, --lint, --sync, --avds and --frames quit when done, with 0 on success."
         );
         std::process::exit(2);
     }
@@ -80,6 +88,7 @@ fn main() {
 
     gpui_platform::application().with_assets(icons::Icons).run(move |cx: &mut App| {
         cx.bind_keys(editor::bindings());
+        cx.bind_keys(input::bindings());
         cx.bind_keys([
             KeyBinding::new("cmd-r", Run, None),
             KeyBinding::new("cmd-.", Stop, None),

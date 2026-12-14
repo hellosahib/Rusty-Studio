@@ -1,19 +1,26 @@
 //! The main window: toolbar, navigator, editor, console and footer (reference/design/Main.dc.html),
 //! plus the welcome screen when no project is open.
 
+mod devices;
+
+use devices::print_avds;
+
+use std::cell::Cell;
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, channel};
-use std::time::Duration;
+use std::rc::Rc;
+use std::time::{Duration, Instant};
 
 use gpui::{
-    AnyElement, Context, Entity, FontWeight, Hsla, MouseButton, PathPromptOptions, ScrollStrategy, SharedString, Subscription,
+    AnyElement, Bounds, Context, Entity, FontWeight, Pixels, Hsla, MouseButton, PathPromptOptions, ScrollStrategy, SharedString, Subscription,
     Task, UniformListScrollHandle, Window, actions, anchored, deferred, div, point, prelude::*, px, relative, uniform_list,
 };
 use kiln_android::adb::{Device, JdwpForward};
 use kiln_android::build::{OutputKind, Problem, Severity};
+use kiln_android::logcat::{self, Query, SavedFilter};
 use kiln_android::sync::{Model, State};
 use kiln_android::testrun::Status as TestStatus;
 use kiln_mcp::HttpServer;
@@ -21,8 +28,9 @@ use kiln_proc::Kind;
 
 use crate::editor::{Editor, Saved};
 use crate::icons::icon;
+use crate::input::{LineInput, Submitted};
 use crate::logring::{LogRing, LogRow};
-use crate::services::{Config, Done, Ev, Job, Mock, Services};
+use crate::services::{AvdRow, Config, Done, Ev, Job, Mock, Services};
 use crate::theme::{MONO_FONT, Palette, Theme, UI_FONT};
 use crate::tree;
 
@@ -39,7 +47,23 @@ pub struct Auto {
     /// `--complete <file>:<line>:<col>` (1-based): print the XML completions there and quit.
     pub complete: Option<(PathBuf, usize, usize)>,
     pub quit_when_done: bool,
+    /// `--avds`: print the Device Manager's AVD rows and quit.
+    pub avds: bool,
+    /// `--frames <n>`: show Running Devices, print n frames and the rate, quit.
+    pub frames: Option<usize>,
+    /// `--logcat-filter <query>`: the Logcat console's starting query.
+    pub logcat_filter: Option<String>,
 }
+
+#[derive(Clone, Copy, PartialEq)]
+enum Nav {
+    Files,
+    Devices,
+    Screen,
+}
+
+/// The Logcat console's query when none is saved: the app's own lines, as in Studio.
+const DEFAULT_QUERY: &str = "package:mine";
 
 /// Set by SIGTERM/SIGINT so a plain `kill` still runs the quit path (stops logcat, MCP).
 pub static TERM: AtomicBool = AtomicBool::new(false);
@@ -73,6 +97,7 @@ enum Status {
 enum Menu {
     Scheme,
     Actions,
+    Filters,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -117,6 +142,19 @@ pub struct Workspace {
     menu: Option<Menu>,
     xml_requested: bool,
     auto: Auto,
+    nav: Nav,
+    avds: Vec<AvdRow>,
+    /// The latest Running Devices frame: image, device width and height.
+    screen: Option<(Arc<gpui::RenderImage>, u32, u32)>,
+    frame_stop: Option<Arc<AtomicBool>>,
+    frame_serial: Option<String>,
+    frames_seen: Option<(usize, Instant)>,
+    screen_bounds: Rc<Cell<Bounds<Pixels>>>,
+    log_input: Entity<LineInput>,
+    /// The query the stream runs with, and the device it streams from.
+    log_query: String,
+    log_serial: Option<String>,
+    saved_filters: Vec<SavedFilter>,
     app_id: Option<String>,
     running_app: Option<(String, String)>,
     launch_ms: Option<u32>,
@@ -182,6 +220,15 @@ impl Workspace {
                 }
             }),
         ];
+        let log_query = auto.logcat_filter.clone().unwrap_or_else(|| DEFAULT_QUERY.into());
+        let log_input = cx.new(|cx| LineInput::new(&log_query, "Filter: package:mine tag:Foo level:W text", cx));
+        let subs = subs
+            .into_iter()
+            .chain([cx.subscribe(&log_input, |w, _, Submitted(q), cx| {
+                w.log_query = if q.trim().is_empty() { DEFAULT_QUERY.into() } else { q.clone() };
+                w.restart_logcat(cx);
+            })])
+            .collect::<Vec<_>>();
         let weak = cx.weak_entity();
         window.on_window_should_close(cx, move |_, cx| {
             weak.update(cx, |w, cx| w.may_quit(cx)).unwrap_or(true)
@@ -218,6 +265,17 @@ impl Workspace {
             menu: None,
             xml_requested: false,
             auto,
+            nav: Nav::Files,
+            avds: Vec::new(),
+            screen: None,
+            frame_stop: None,
+            frame_serial: None,
+            frames_seen: None,
+            screen_bounds: Rc::default(),
+            log_input,
+            log_query,
+            log_serial: None,
+            saved_filters: Vec::new(),
             app_id: None,
             running_app: None,
             launch_ms: None,
@@ -249,6 +307,7 @@ impl Workspace {
             return;
         }
         self.name = root.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        self.saved_filters = logcat::saved_filters(&root);
         self.branch = git_branch(&root);
         let mut node = tree::Node::root(&root);
         let editor = cx.new(|cx| Editor::new(root.clone(), cx));
@@ -332,9 +391,74 @@ impl Workspace {
             ed.update(cx, |ed, cx| ed.open(&file, Some((line.saturating_sub(1), col.saturating_sub(1))), window, cx));
             self.maybe_load_xml(cx);
         }
+        if self.auto.avds {
+            self.services.avds();
+        }
+        if self.auto.frames.is_some() {
+            self.nav = Nav::Screen;
+            self.start_frames();
+            if self.frame_stop.is_none() {
+                eprintln!("kiln-app: no device for Running Devices");
+                self.finish(false, cx);
+            }
+        }
         if let Some(job) = self.auto.job.take() {
             self.start(job, cx);
+        } else if self.auto.logcat_filter.take().is_some()
+            && let Some(serial) = self.device().map(|d| d.serial.clone())
+        {
+            self.start_logcat(serial, cx);
         }
+    }
+
+    /// (Re)start the Logcat stream on `serial` with the current query; `package:mine` is the
+    /// app id of the picked variant or the last build.
+    fn start_logcat(&mut self, serial: String, cx: &mut Context<Self>) {
+        if let Some(stop) = self.log_stop.take() {
+            stop.store(true, Ordering::Relaxed);
+        }
+        let query = match Query::parse(&self.log_query, self.app_id.as_deref()) {
+            Ok(q) => q,
+            Err(e) => {
+                self.note = Some(format!("Logcat filter: {e}"));
+                return cx.notify();
+            }
+        };
+        eprintln!("kiln-app: logcat on {serial}: {} ({query:?})", self.log_query);
+        let stop = Arc::new(AtomicBool::new(false));
+        self.log_stop = Some(stop.clone());
+        self.logs = LogRing::default();
+        self.log_serial = Some(serial.clone());
+        self.services.logcat(serial, query, stop);
+        cx.notify();
+    }
+
+    fn restart_logcat(&mut self, cx: &mut Context<Self>) {
+        self.menu = None;
+        self.log_input.update(cx, |i, cx| i.set(&self.log_query, cx));
+        if let Some(serial) = self.log_serial.clone().or_else(|| self.device().map(|d| d.serial.clone())) {
+            self.start_logcat(serial, cx);
+        }
+    }
+
+    /// Open the source of a stack frame (`at a.b.C.m(C.kt:12)`), found through the model's
+    /// source sets, else each module's src/main/java and src/main/kotlin.
+    fn open_frame(&mut self, msg: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(frame) = logcat::parse_stack_frame(msg) else { return false };
+        let mut dirs: Vec<PathBuf> = self.model.iter().flat_map(|m| &m.modules).flat_map(|m| m.all_sources().map(Path::to_path_buf)).collect();
+        if let Some(root) = &self.root {
+            for d in std::fs::read_dir(root).into_iter().flatten().flatten() {
+                dirs.extend(["src/main/java", "src/main/kotlin"].map(|s| d.path().join(s)));
+            }
+        }
+        let Some(file) = frame.resolve(&dirs) else {
+            self.note = Some(format!("{} is not in this project's sources", frame.file));
+            cx.notify();
+            return false;
+        };
+        let p = Problem { severity: Severity::Warning, file: Some(file), line: Some(frame.line), col: None, message: String::new(), source: "logcat".into() };
+        self.open_problem(&p, window, cx);
+        true
     }
 
     /// Load the XML schema the first time an XML file is active (it costs a ~600 KB parse).
@@ -416,7 +540,7 @@ impl Workspace {
     }
 
     fn shutdown(&mut self) {
-        for flag in [&self.cancel, &self.log_stop].into_iter().flatten() {
+        for flag in [&self.cancel, &self.log_stop, &self.frame_stop].into_iter().flatten() {
             flag.store(true, Ordering::Relaxed);
         }
         if let Some(fwd) = self.debug.take() {
@@ -492,6 +616,15 @@ impl Workspace {
                     }
                     self.refresh_app_id();
                 }
+                Ev::Avds(rows) => {
+                    if self.auto.avds {
+                        print_avds(&rows);
+                        self.auto.quit_when_done = true;
+                        self.finish(true, cx);
+                    }
+                    self.avds = rows;
+                }
+                Ev::Frame(image, w, h) => self.on_frame(image, w, h, window, cx),
                 Ev::Xml(intel) => {
                     if let Some(ed) = &self.editor {
                         ed.update(cx, |ed, _| ed.xml = Some(intel));
@@ -538,12 +671,19 @@ impl Workspace {
                     if self.logs.len() == 0 {
                         eprintln!("kiln-app: logcat streaming ({} {}: {})", e.level, e.tag, e.msg);
                     }
-                    let row = LogRow::new(e);
-                    let hit = self.expect.as_deref().is_some_and(|w| log_matches(&row, w)).then(|| format!("{}: {}", row.tag(), row.msg()));
-                    self.logs.push(row);
+                    let first = self.logs.len();
+                    self.logs.push_entry(e);
                     new_logs = true;
-                    if let Some(line) = hit {
-                        eprintln!("kiln-app: console shows \"{line}\"");
+                    let hit = self.expect.as_deref().and_then(|want| {
+                        (first..self.logs.len()).filter_map(|i| self.logs.get(i)).find(|r| log_matches(r, want)).map(|r| (r.tag().to_string(), r.msg().to_string()))
+                    });
+                    if let Some((tag, msg)) = hit {
+                        let tags: std::collections::BTreeSet<&str> = (0..self.logs.len()).filter_map(|i| self.logs.get(i)).map(|r| r.tag()).collect();
+                        eprintln!("kiln-app: console shows \"{tag}: {msg}\" ({} rows; tags {tags:?})", self.logs.len());
+                        // A stack frame: open it as a click on the row would.
+                        if self.open_frame(&msg, window, cx) {
+                            eprintln!("kiln-app: opened the frame's source");
+                        }
                         self.expect = None;
                         cx.quit();
                     }
@@ -635,12 +775,9 @@ impl Workspace {
             }
             if let Some(app) = self.app_id.clone() {
                 eprintln!("kiln-app: following {app} in logcat");
-                let stop = Arc::new(AtomicBool::new(false));
-                self.log_stop = Some(stop.clone());
-                self.logs = LogRing::default();
-                self.services.logcat(r.serial.clone(), app.clone(), stop);
-                self.running_app = Some((r.serial, app));
+                self.running_app = Some((r.serial.clone(), app));
             }
+            self.start_logcat(r.serial, cx);
             if self.debug.is_none() {
                 self.pane = Pane::Logcat;
             }
@@ -1095,7 +1232,7 @@ impl Workspace {
     // ---------------------------------------------------------------- navigator
 
     fn navigator(&self, p: &Palette, cx: &mut Context<Self>) -> impl IntoElement {
-        let tabs = [("files", true), ("search", false), ("branch", false), ("phone", false), ("sparkle", false)];
+        let tabs = [("files", Some(Nav::Files)), ("search", None), ("branch", None), ("phone", Some(Nav::Devices)), ("display", Some(Nav::Screen))];
         div()
             .w(px(260.))
             .flex_none()
@@ -1108,8 +1245,10 @@ impl Workspace {
             .border_color(p.hair)
             .rounded(px(16.))
             .shadow(p.shadow())
-            .child(div().flex().gap(px(2.)).children(tabs.map(|(name, on)| {
+            .child(div().flex().gap(px(2.)).children(tabs.map(|(name, nav)| {
+                let on = nav == Some(self.nav);
                 div()
+                    .id(name)
                     .flex_1()
                     .h(px(30.))
                     .flex()
@@ -1117,13 +1256,17 @@ impl Workspace {
                     .justify_center()
                     .rounded(px(8.))
                     .when(on, |d| d.bg(p.ctl))
+                    .when_some(nav, |d, nav| d.on_click(cx.listener(move |w, _, window, cx| w.set_nav(nav, window, cx))))
                     .child(icon(name, 17., if on { p.accent } else { p.muted }))
             })))
-            .child(
-                uniform_list("tree", self.rows.len(), cx.processor(|w, range, _, cx| w.tree_rows(range, cx)))
+            .child(match self.nav {
+                Nav::Files => uniform_list("tree", self.rows.len(), cx.processor(|w, range, _, cx| w.tree_rows(range, cx)))
                     .track_scroll(&self.tree_scroll)
-                    .flex_1(),
-            )
+                    .flex_1()
+                    .into_any_element(),
+                Nav::Devices => self.device_manager(p, cx).into_any_element(),
+                Nav::Screen => self.running_devices(p, cx).into_any_element(),
+            })
             .child(
                 div()
                     .flex()
@@ -1252,7 +1395,21 @@ impl Workspace {
                             .bg(p.ctl)
                             .text_size(px(12.))
                             .child(icon("search", 13., p.muted))
-                            .when(self.pane == Pane::Logcat, |d| d.child(div().text_color(p.text).child("package:mine"))),
+                            .when(self.pane == Pane::Logcat, |d| {
+                                d.child(self.log_input.clone()).child(
+                                    div()
+                                        .relative()
+                                        .child(
+                                            icon_button("filters", "down", 12., p.muted, p)
+                                                .size(px(20.))
+                                                .on_click(cx.listener(|w, _, _, cx| w.toggle_menu(Menu::Filters, cx))),
+                                        )
+                                        .when(self.menu == Some(Menu::Filters), |d| {
+                                            let menu = self.filters_menu(p, cx).into_any_element();
+                                            d.child(self.popover(menu, p, cx))
+                                        }),
+                                )
+                            }),
                     ),
             )
             .child(div().flex_1().min_h(px(0.)).px(px(16.)).pb(px(4.)).child(match self.pane {
@@ -1274,6 +1431,55 @@ impl Workspace {
                     .size_full()
                     .into_any_element(),
             }))
+    }
+
+    /// Saved Logcat filters: apply one, remove one, or save the current query.
+    fn filters_menu(&self, p: &Palette, cx: &mut Context<Self>) -> impl IntoElement {
+        let mut col = div().flex().flex_col().child(menu_header("Saved Filters", p));
+        if self.saved_filters.is_empty() {
+            col = col.child(div().px(px(10.)).py(px(4.)).text_color(p.muted).child("None yet"));
+        }
+        for (ix, f) in self.saved_filters.iter().enumerate() {
+            let q = f.query.clone();
+            let on = q == self.log_query;
+            col = col.child(
+                menu_row(("filter", ix), f.name.clone(), String::new(), on, p)
+                    .on_click(cx.listener(move |w, _, _, cx| {
+                        w.log_query = q.clone();
+                        w.restart_logcat(cx);
+                    }))
+                    .child(
+                        div()
+                            .id(("forget", ix))
+                            .on_click(cx.listener(move |w, _, _, cx| {
+                                cx.stop_propagation();
+                                w.saved_filters.remove(ix);
+                                w.write_filters();
+                                cx.notify();
+                            }))
+                            .child(icon("x", 11., p.muted)),
+                    ),
+            );
+        }
+        let can_save = !self.saved_filters.iter().any(|f| f.query == self.log_query);
+        col.when(can_save, |c| {
+            c.child(menu_row("save-filter", format!("Save \"{}\"", truncate(&self.log_query, 30)), String::new(), false, p).on_click(cx.listener(
+                |w, _, _, cx| {
+                    w.saved_filters.push(SavedFilter { name: w.log_query.clone(), query: w.log_query.clone() });
+                    w.write_filters();
+                    w.menu = None;
+                    cx.notify();
+                },
+            )))
+        })
+    }
+
+    fn write_filters(&mut self) {
+        if let Some(root) = &self.root
+            && let Err(e) = logcat::save_filters(root, &self.saved_filters)
+        {
+            self.note = Some(format!("Saving filters: {e}"));
+        }
     }
 
     fn no_device_mock(&self) -> bool {
@@ -1316,9 +1522,25 @@ impl Workspace {
             .map(|ix| {
                 let row = div().h(px(24.)).flex().items_center().gap(px(14.)).font_family(MONO_FONT).text_size(px(12.)).whitespace_nowrap();
                 if ix < off {
-                    return row.text_color(p.muted).child(format!("{} lines dropped", self.logs.dropped)).into_any_element();
+                    return row.text_color(p.muted).child(logcat::dropped_marker(self.logs.dropped).unwrap_or_default()).into_any_element();
                 }
                 let Some(e) = self.logs.get(ix - off) else { return row.into_any_element() };
+                if e.cont {
+                    // A later line of a stack trace; frames open their source.
+                    let msg = e.msg().to_string();
+                    let frame = logcat::parse_stack_frame(&msg).is_some();
+                    return row
+                        .id(("log", ix))
+                        .pl(px(250.))
+                        .text_color(if frame { p.accent } else { p.text })
+                        .when(frame, |d| {
+                            d.cursor_pointer().on_click(cx.listener(move |w, _, window, cx| {
+                                w.open_frame(&msg, window, cx);
+                            }))
+                        })
+                        .child(e.msg().replace('\t', "    "))
+                        .into_any_element();
+                }
                 let badge = match e.level {
                     b'E' | b'F' | b'A' => p.err_tint,
                     b'W' => p.warn_tint,

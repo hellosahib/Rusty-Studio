@@ -24,6 +24,8 @@ tree-sitter-kotlin-ng = "1.1"
 gpui_platform = { version = "0.3.0", features = ["runtime_shaders", "font-kit"] }
 tree-sitter-java = "0.23.5"
 tree-sitter-xml = "0.7.0"
+# Already built for gpui; decodes and scales Running Devices frames off the UI thread.
+image = { version = "0.25", default-features = false, features = ["png"] }
 
 [dev-dependencies]
 gpui = { version = "0.3.0", features = ["test-support"] }
