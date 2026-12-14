@@ -335,6 +335,38 @@ kotlin { jvmToolchain(17) }
         );
     }
 
+    /// keytool gets the password only through its environment: a fake keytool records its argv
+    /// and the variable `-storepass:env` names.
+    #[test]
+    fn password_never_on_the_command_line() {
+        let dir = std::env::temp_dir().join(format!("kiln-keytool-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("bin")).unwrap();
+        let log = dir.join("log");
+        std::fs::write(
+            dir.join("bin/keytool"),
+            format!("#!/bin/sh\necho \"argv: $*\" > '{0}'\necho \"env: $KILN_KEYTOOL_PASSWORD\" >> '{0}'\n", log.display()),
+        )
+        .unwrap();
+        let st = Command::new("/bin/chmod")
+            .arg("+x")
+            .arg(dir.join("bin/keytool"))
+            .status()
+            .unwrap();
+        assert!(st.success());
+        generate_keystore(&dir, &dir.join("k.jks"), "upload", "CN=T", "s3cret-pass").unwrap();
+        let got = std::fs::read_to_string(&log).unwrap();
+        let (argv, env) = got.split_once('\n').unwrap();
+        assert!(!argv.contains("s3cret-pass"), "{argv}");
+        assert!(
+            argv.contains(
+                "-storepass:env KILN_KEYTOOL_PASSWORD -keypass:env KILN_KEYTOOL_PASSWORD"
+            )
+        );
+        assert_eq!(env.trim(), "env: s3cret-pass");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     /// A keystore from the real keytool, in a temp dir, when a JDK is found through JAVA_HOME.
     #[test]
     fn generates_a_keystore() {
