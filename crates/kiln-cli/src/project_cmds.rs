@@ -1,17 +1,18 @@
-//! Project-model commands: sync, model, test, lint, wrapper, plus the module / variant / AAB
+//! Project-model commands: sync, model, deps, test, lint, wrapper, plus the module / variant / AAB
 //! flags that build and run share.
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 
 use kiln_android::build::{self, OutputKind, Problem, Severity};
-use kiln_android::sync::{self, Model, State};
+use kiln_android::sync::{self, Dep, Model, State};
 use kiln_android::testrun::{self, Status};
 use kiln_android::{Ctx, lint};
 
 use super::{build_line, plural, print_line, secs, short, supervised, take_flag, take_opt};
 
-pub const COMMANDS: [&str; 5] = ["sync", "model", "test", "lint", "wrapper"];
+pub const COMMANDS: [&str; 6] = ["sync", "model", "deps", "test", "lint", "wrapper"];
 
 #[derive(Debug, Default, PartialEq)]
 pub struct Flags {
@@ -19,6 +20,8 @@ pub struct Flags {
     pub variant: Option<String>,
     pub aab: bool,
     pub connected: bool,
+    /// deps: the runtime classpath instead of the compile one.
+    pub runtime: bool,
     pub gradle_version: Option<String>,
     pub gradle: Option<PathBuf>,
 }
@@ -29,6 +32,7 @@ pub fn take_flags(a: &mut Vec<String>) -> Result<Flags, String> {
         variant: take_opt(a, "--variant")?,
         aab: take_flag(a, "--aab"),
         connected: take_flag(a, "--connected"),
+        runtime: take_flag(a, "--runtime"),
         gradle_version: take_opt(a, "--gradle-version")?,
         gradle: take_opt(a, "--gradle")?.map(PathBuf::from),
     })
@@ -36,12 +40,13 @@ pub fn take_flags(a: &mut Vec<String>) -> Result<Flags, String> {
 
 /// Reject a flag given to a command it does not apply to.
 pub fn check(f: &Flags, cmd: &str) -> Result<(), String> {
-    let targets = matches!(cmd, "build" | "run" | "test" | "lint");
+    let targets = matches!(cmd, "build" | "run" | "test" | "lint" | "deps");
     let misplaced = [
         ("--module", f.module.is_some() && !targets),
         ("--variant", f.variant.is_some() && !targets),
         ("--aab", f.aab && cmd != "build"),
         ("--connected", f.connected && cmd != "test"),
+        ("--runtime", f.runtime && cmd != "deps"),
         ("--gradle-version", f.gradle_version.is_some() && cmd != "wrapper"),
         ("--gradle", f.gradle.is_some() && cmd != "wrapper"),
     ];
@@ -83,6 +88,18 @@ pub fn run(cmd: &str, f: &Flags, root: &Path, verbose: bool, cancel: &AtomicBool
                 let (state, model) = sync::state(root);
                 print_model(&state, model.as_ref(), root);
                 Ok(r.success)
+            }
+            "deps" => {
+                let d = sync::dependencies(&ctx, f.module.as_deref(), f.variant.as_deref(), cancel, on_line)?;
+                let (what, tree) = if f.runtime { ("runtime", &d.runtime) } else { ("compile", &d.compile) };
+                println!("{} {} {what} classpath", d.module, d.variant);
+                for l in tree_lines(tree) {
+                    println!("{l}");
+                }
+                for u in &d.unresolved {
+                    println!("unresolved: {u}");
+                }
+                Ok(d.unresolved.is_empty())
             }
             "test" => {
                 let r = testrun::run(&ctx, f.module.as_deref(), f.variant.as_deref(), f.connected, cancel, on_line)?;
@@ -157,6 +174,24 @@ fn problem_line(p: &Problem, root: &Path) -> String {
     if at.is_empty() { format!("{sev}: {} [{id}]", p.message) } else { format!("{sev}: {at}: {} [{id}]", p.message) }
 }
 
+/// Gradle-style: `+--- ` / `\--- ` branches; a subtree already shown is cut short with "(*)".
+fn tree_lines(deps: &[Dep]) -> Vec<String> {
+    fn go<'a>(deps: &'a [Dep], prefix: &str, seen: &mut HashSet<&'a str>, out: &mut Vec<String>) {
+        for (i, d) in deps.iter().enumerate() {
+            let last = i + 1 == deps.len();
+            let repeat = !d.children.is_empty() && !seen.insert(&d.coord);
+            let star = if repeat { " (*)" } else { "" };
+            out.push(format!("{prefix}{}{}{star}", if last { "\\--- " } else { "+--- " }, d.label()));
+            if !repeat {
+                go(&d.children, &format!("{prefix}{}", if last { "     " } else { "|    " }), seen, out);
+            }
+        }
+    }
+    let mut out = Vec::new();
+    go(deps, "", &mut HashSet::new(), &mut out);
+    out
+}
+
 /// Variants list the source directories they compile that exist on disk, lowest priority first.
 fn print_model(state: &State, model: Option<&Model>, root: &Path) {
     let s = match state {
@@ -224,6 +259,25 @@ mod tests {
         assert!(check(&flags(""), "wrapper").is_err());
         assert!(check(&flags("--gradle-version 9.0.0 --gradle /g"), "wrapper").is_ok());
         assert!(check(&flags("--gradle-version 9.0.0"), "build").is_err());
+    }
+
+    #[test]
+    fn dependency_tree() {
+        let dep = |c: &str, r: Option<&str>, children: Vec<Dep>| Dep { coord: c.into(), requested: r.map(String::from), children };
+        let stdlib = |r| dep("k:stdlib:2", r, vec![dep("j:ann:13", None, vec![])]);
+        let tree = [stdlib(None), dep(":core", None, vec![stdlib(Some("k:stdlib:1")), dep("j:ann:13", None, vec![])])];
+        assert_eq!(
+            tree_lines(&tree),
+            [
+                "+--- k:stdlib:2",
+                "|    \\--- j:ann:13",
+                "\\--- :core",
+                "     +--- k:stdlib:1 -> 2 (*)",
+                "     \\--- j:ann:13",
+            ]
+        );
+        assert!(check(&flags("--module :app --variant freeDebug --runtime"), "deps").is_ok());
+        assert!(check(&flags("--runtime"), "build").is_err());
     }
 
     #[test]

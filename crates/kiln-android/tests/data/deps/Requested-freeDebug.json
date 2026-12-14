@@ -1,0 +1,16 @@
+{
+ "compile": [
+  {
+   "from": ":core",
+   "requested": "org.jetbrains.kotlin:kotlin-stdlib:2.0.21",
+   "selected": "org.jetbrains.kotlin:kotlin-stdlib:2.2.20"
+  }
+ ],
+ "runtime": [
+  {
+   "from": ":core",
+   "requested": "org.jetbrains.kotlin:kotlin-stdlib:2.0.21",
+   "selected": "org.jetbrains.kotlin:kotlin-stdlib:2.2.20"
+  }
+ ]
+}

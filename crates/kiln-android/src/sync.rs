@@ -277,51 +277,11 @@ pub fn run(
     on_line: &mut dyn FnMut(&str, &Line),
 ) -> anyhow::Result<Report> {
     let root = &ctx.project.root;
-    let gradlew = build::gradlew(ctx)?;
     // Taken first: a build file edited during the sync leaves the model stale.
     let files = stamps(root);
-    let trace_init =
-        kiln_trace::install_init_script(&cache_dir()).context("writing the Kiln init script")?;
-    let sync_init = install(&cache_dir())?;
-    let args: Vec<String> = vec![
-        "--console=plain".into(),
-        "--no-configuration-cache".into(),
-        format!("-Dorg.gradle.daemon.idletimeout={}", build::DAEMON_IDLE_MS),
-        "--init-script".into(),
-        trace_init.to_string_lossy().into_owned(),
-        "--init-script".into(),
-        sync_init.to_string_lossy().into_owned(),
-        "kilnDumpModels".into(),
-    ];
-    let log = build::log_path(root);
-    fs::create_dir_all(log.parent().unwrap())?;
-    let mut log_file = std::io::BufWriter::new(fs::File::create(&log)?);
     let started = Instant::now();
-    let started_us = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_micros() as u64;
-
-    let mut dumps: Vec<(String, String, PathBuf)> = Vec::new();
-    let mut errors = Vec::new();
-    let attempt = build::attempt(
-        ctx,
-        &gradlew,
-        &args,
-        cancel,
-        &mut log_file,
-        &mut |raw, line| {
-            if let Some(d) = parse_model_line(raw) {
-                dumps.push(d);
-            } else if let Some(e) = raw.strip_prefix("KILN-MODEL-ERROR ") {
-                errors.push(e.to_string());
-            }
-            on_line(raw, line);
-        },
-    )?;
-    log_file.flush()?;
-    build::adopt_gradle_daemon(ctx, attempt.daemon, attempt.daemon_started, started_us);
-    build::adopt_kotlin_daemons(ctx, started_us);
+    let g = gradle(ctx, &["kilnDumpModels".into()], cancel, on_line)?;
+    let (attempt, dumps, errors) = (g.attempt, g.dumps, g.errors);
 
     let mut saved = load(root).unwrap_or_default();
     if cancel.load(Ordering::Relaxed) {
@@ -347,6 +307,76 @@ pub fn run(
         duration_ms: started.elapsed().as_millis() as u64,
         model: saved.model,
         problems: attempt.problems,
+        command: g.command,
+        log: g.log,
+    })
+}
+
+/// What one gradlew run with the sync init script printed.
+struct Dumped {
+    attempt: build::Attempt,
+    /// KILN-MODEL lines: (module path, model, dump file).
+    dumps: Vec<(String, String, PathBuf)>,
+    /// KILN-MODEL-ERROR lines.
+    errors: Vec<String>,
+    command: String,
+    log: PathBuf,
+}
+
+/// `gradlew --no-configuration-cache --init-script <trace> --init-script <sync> <args>`.
+fn gradle(
+    ctx: &Ctx,
+    extra: &[String],
+    cancel: &AtomicBool,
+    on_line: &mut dyn FnMut(&str, &Line),
+) -> anyhow::Result<Dumped> {
+    let root = &ctx.project.root;
+    let gradlew = build::gradlew(ctx)?;
+    let trace_init =
+        kiln_trace::install_init_script(&cache_dir()).context("writing the Kiln init script")?;
+    let sync_init = install(&cache_dir())?;
+    let mut args: Vec<String> = vec![
+        "--console=plain".into(),
+        "--no-configuration-cache".into(),
+        format!("-Dorg.gradle.daemon.idletimeout={}", build::DAEMON_IDLE_MS),
+        "--init-script".into(),
+        trace_init.to_string_lossy().into_owned(),
+        "--init-script".into(),
+        sync_init.to_string_lossy().into_owned(),
+    ];
+    args.extend_from_slice(extra);
+    let log = build::log_path(root);
+    fs::create_dir_all(log.parent().unwrap())?;
+    let mut log_file = std::io::BufWriter::new(fs::File::create(&log)?);
+    let started_us = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_micros() as u64;
+
+    let mut dumps = Vec::new();
+    let mut errors = Vec::new();
+    let attempt = build::attempt(
+        ctx,
+        &gradlew,
+        &args,
+        cancel,
+        &mut log_file,
+        &mut |raw, line| {
+            if let Some(d) = parse_model_line(raw) {
+                dumps.push(d);
+            } else if let Some(e) = raw.strip_prefix("KILN-MODEL-ERROR ") {
+                errors.push(e.to_string());
+            }
+            on_line(raw, line);
+        },
+    )?;
+    log_file.flush()?;
+    build::adopt_gradle_daemon(ctx, attempt.daemon, attempt.daemon_started, started_us);
+    build::adopt_kotlin_daemons(ctx, started_us);
+    Ok(Dumped {
+        attempt,
+        dumps,
+        errors,
         command: format!("{} {}", gradlew.display(), args.join(" ")),
         log,
     })
@@ -365,15 +395,20 @@ fn install(dir: &Path) -> anyhow::Result<PathBuf> {
 }
 
 fn save(root: &Path, s: &Saved) -> anyhow::Result<()> {
+    write_kiln(root, "model.json", &serde_json::to_vec_pretty(s)?)
+}
+
+/// Write `<root>/.kiln/<name>` atomically (temp file + rename).
+fn write_kiln(root: &Path, name: &str, bytes: &[u8]) -> anyhow::Result<()> {
     let dir = root.join(".kiln");
     fs::create_dir_all(&dir)?;
     let ignore = dir.join(".gitignore");
     if !ignore.exists() {
         fs::write(&ignore, "*\n")?;
     }
-    let tmp = dir.join(format!(".model.json.{}", std::process::id()));
-    fs::write(&tmp, serde_json::to_vec_pretty(s)?)?;
-    fs::rename(&tmp, dir.join("model.json"))?;
+    let tmp = dir.join(format!(".{name}.{}", std::process::id()));
+    fs::write(&tmp, bytes)?;
+    fs::rename(&tmp, dir.join(name))?;
     Ok(())
 }
 
@@ -524,6 +559,240 @@ pub fn parse_module(basic: &Value, android: &Value, dsl: Option<&Value>) -> Modu
         res: main.res,
         manifest: main.manifest,
         source_sets,
+    }
+}
+
+/// One module and variant's classpaths, from AGP's VariantDependencies model. Fetched only when
+/// asked ([`dependencies`]): it resolves the classpaths, so it is slow.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Deps {
+    pub module: String,
+    pub variant: String,
+    pub compile: Vec<Dep>,
+    pub runtime: Vec<Dep>,
+    /// By coordinates ("group:name:version", ":core").
+    pub libraries: BTreeMap<String, Library>,
+    /// What Gradle could not resolve (a dependency missing offline): "<name>: <cause>".
+    pub unresolved: Vec<String>,
+    /// The build files the cache was made from.
+    pub files: Vec<Stamp>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Dep {
+    /// Resolved: "group:name:version", or the Gradle path (":core") for a project.
+    pub coord: String,
+    /// What the parent asked for when it differs: "group:name:2.0.21".
+    pub requested: Option<String>,
+    pub children: Vec<Dep>,
+}
+
+impl Dep {
+    /// "g:n:2.0.21 -> 2.2.20" for a version conflict, "g:n:1 -> h:m:2" for a substitution.
+    pub fn label(&self) -> String {
+        let Some(r) = &self.requested else {
+            return self.coord.clone();
+        };
+        let ga = |c: &str| {
+            c.rsplit_once(':')
+                .map_or(c.to_string(), |(ga, _)| ga.to_string())
+        };
+        match self.coord.rsplit_once(':') {
+            Some((g, v)) if ga(r) == g => format!("{r} -> {v}"),
+            _ => format!("{r} -> {}", self.coord),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Library {
+    /// PROJECT, ANDROID_LIBRARY, JAVA_LIBRARY, …
+    pub kind: String,
+    /// The jar or aar; None for a project.
+    pub artifact: Option<PathBuf>,
+}
+
+/// `<root>/.kiln/deps-<module>-<variant>.json`.
+fn deps_cache(root: &Path, module: &str, variant: &str) -> PathBuf {
+    let m = module.trim_start_matches(':').replace(':', "-");
+    root.join(".kiln").join(format!("deps-{m}-{variant}.json"))
+}
+
+/// The dependencies of `module` (default: the app module) for `variant` (default: its first
+/// debuggable variant). Syncs first when needed; served from `.kiln/deps-<module>-<variant>.json`
+/// while the build files are unchanged, else `<module>:kilnDumpDependencies -Pkiln.variant=<v>`.
+pub fn dependencies(
+    ctx: &Ctx,
+    module: Option<&str>,
+    variant: Option<&str>,
+    cancel: &AtomicBool,
+    on_line: &mut dyn FnMut(&str, &Line),
+) -> anyhow::Result<Deps> {
+    ensure(ctx, cancel, on_line)?;
+    let root = &ctx.project.root;
+    let model = state(root).1;
+    let (module, variant) = build::module_variant(&ctx.project, model.as_ref(), module, variant)?;
+    let cache = deps_cache(root, &module, &variant);
+    let files = stamps(root);
+    if let Some(d) = fs::read(&cache)
+        .ok()
+        .and_then(|b| serde_json::from_slice::<Deps>(&b).ok())
+        .filter(|d| d.files == files)
+    {
+        return Ok(d);
+    }
+    let task = format!("{}:kilnDumpDependencies", module.trim_end_matches(':'));
+    // model.only (what Studio's sync passes) makes AGP resolve leniently: a dependency it cannot
+    // get lands in unresolvedDependencies instead of failing the whole model.
+    let args = [
+        task,
+        format!("-Pkiln.variant={variant}"),
+        "-Pandroid.injected.build.model.only=true".into(),
+    ];
+    let g = gradle(ctx, &args, cancel, on_line)?;
+    if cancel.load(Ordering::Relaxed) {
+        anyhow::bail!("cancelled");
+    }
+    if !g.attempt.success {
+        let why = g
+            .attempt
+            .problems
+            .first()
+            .map_or("Gradle failed", |p| &p.message);
+        anyhow::bail!("{why} (log {})", g.log.display());
+    }
+    let dump = |name: String| g.dumps.iter().find(|d| d.1 == name).map(|d| &d.2);
+    let read =
+        |p: &PathBuf| -> anyhow::Result<Value> { Ok(serde_json::from_slice(&fs::read(p)?)?) };
+    let Some(path) = dump(format!("VariantDependencies-{variant}")) else {
+        anyhow::bail!(
+            "no VariantDependencies model for {module} {variant}: {}",
+            if g.errors.is_empty() {
+                "the task printed none".to_string()
+            } else {
+                g.errors.join("; ")
+            }
+        );
+    };
+    let requested = dump(format!("Requested-{variant}")).and_then(|p| read(p).ok());
+    let mut deps = parse_deps(&module, &variant, &read(path)?, requested.as_ref());
+    deps.files = files;
+    write_kiln(
+        root,
+        cache.file_name().unwrap().to_str().unwrap(),
+        &serde_json::to_vec(&deps)?,
+    )?;
+    Ok(deps)
+}
+
+/// The main artifact's compile and runtime trees from a VariantDependencies dump. `requested`
+/// is the init script's `{"compile"|"runtime": [{from, requested, selected}]}`: the edges whose
+/// requested version Gradle changed.
+pub fn parse_deps(module: &str, variant: &str, model: &Value, requested: Option<&Value>) -> Deps {
+    let libs = model["libraries"].as_object();
+    let coord = |key: &str| -> String {
+        let l = libs.and_then(|m| m.get(key)).unwrap_or(&Value::Null);
+        if let Some(p) = l["projectInfo"]["projectPath"].as_str() {
+            return p.to_string();
+        }
+        let i = &l["libraryInfo"];
+        match (
+            i["group"].as_str(),
+            i["name"].as_str(),
+            i["version"].as_str(),
+        ) {
+            (Some(g), Some(n), Some(v)) => format!("{g}:{n}:{v}"),
+            // The key ends with the capability, "group:name:version".
+            _ => key.rsplit('|').next().unwrap_or(key).to_string(),
+        }
+    };
+    let edges = |cp: &str| -> Vec<[String; 3]> {
+        let e = requested
+            .and_then(|r| r[cp].as_array())
+            .into_iter()
+            .flatten();
+        e.filter_map(|e| {
+            let f = |k: &str| e[k].as_str().map(String::from);
+            Some([f("from")?, f("requested")?, f("selected")?])
+        })
+        .collect()
+    };
+    fn tree(
+        items: &Value,
+        parent: &str,
+        coord: &dyn Fn(&str) -> String,
+        edges: &[[String; 3]],
+    ) -> Vec<Dep> {
+        let items = items.as_array().into_iter().flatten();
+        items
+            .map(|g| {
+                let c = coord(g["key"].as_str().unwrap_or_default());
+                let requested = g["requestedCoordinates"]
+                    .as_str()
+                    .filter(|r| *r != c)
+                    .map(String::from)
+                    .or_else(|| {
+                        edges
+                            .iter()
+                            .find(|[f, _, s]| f == parent && *s == c)
+                            .map(|e| e[1].clone())
+                    });
+                Dep {
+                    children: tree(&g["dependencies"], &c, coord, edges),
+                    coord: c,
+                    requested,
+                }
+            })
+            .collect()
+    }
+    let main = &model["mainArtifact"];
+    let mut libraries = BTreeMap::new();
+    for (key, l) in libs.into_iter().flatten() {
+        let c = coord(key);
+        // A module's own entry (":app" for :app) is not one of its dependencies.
+        if c != module {
+            libraries.insert(
+                c,
+                Library {
+                    kind: l["type"].as_str().unwrap_or_default().to_string(),
+                    artifact: l["artifact"]["absolutePath"].as_str().map(PathBuf::from),
+                },
+            );
+        }
+    }
+    let unresolved = main["unresolvedDependencies"]
+        .as_array()
+        .into_iter()
+        .flatten();
+    Deps {
+        module: module.to_string(),
+        variant: variant.to_string(),
+        compile: tree(
+            &main["compileDependencies"],
+            module,
+            &coord,
+            &edges("compile"),
+        ),
+        runtime: tree(
+            &main["runtimeDependencies"],
+            module,
+            &coord,
+            &edges("runtime"),
+        ),
+        libraries,
+        unresolved: unresolved
+            .filter_map(|u| {
+                let name = u["name"].as_str()?;
+                Some(match u["cause"].as_str() {
+                    Some(c) => format!("{name}: {c}"),
+                    None => name.to_string(),
+                })
+            })
+            .collect(),
+        files: Vec::new(),
     }
 }
 
@@ -734,5 +1003,73 @@ mod tests {
         fs::write(root.join("local.properties"), "sdk.dir=/x").unwrap();
         assert_eq!(state(&root).0, State::Stale);
         let _ = fs::remove_dir_all(&root);
+    }
+    #[test]
+    fn dependency_trees_from_dump() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/deps");
+        let read =
+            |f: &str| -> Value { serde_json::from_slice(&fs::read(dir.join(f)).unwrap()).unwrap() };
+        let req = read("Requested-freeDebug.json");
+        let d = parse_deps(
+            ":app",
+            "freeDebug",
+            &read("VariantDependencies-freeDebug.json"),
+            Some(&req),
+        );
+        let flat = |ds: &[Dep]| -> Vec<String> {
+            fn go(ds: &[Dep], depth: usize, out: &mut Vec<String>) {
+                for d in ds {
+                    out.push(format!("{}{}", " ".repeat(depth), d.label()));
+                    go(&d.children, depth + 1, out);
+                }
+            }
+            let mut out = Vec::new();
+            go(ds, 0, &mut out);
+            out
+        };
+        // :core asks for stdlib 2.0.21 and gets 2.2.20; :app's own stdlib edge is no conflict.
+        let want = [
+            "org.jetbrains.kotlin:kotlin-stdlib:2.2.20",
+            " org.jetbrains:annotations:13.0",
+            ":core",
+            " org.jetbrains.kotlin:kotlin-stdlib:2.0.21 -> 2.2.20",
+            "  org.jetbrains:annotations:13.0",
+        ];
+        assert_eq!(flat(&d.compile), want);
+        assert_eq!(flat(&d.runtime), want);
+        assert_eq!(d.libraries[":core"].kind, "PROJECT");
+        let stdlib = &d.libraries["org.jetbrains.kotlin:kotlin-stdlib:2.2.20"];
+        assert_eq!(stdlib.kind, "JAVA_LIBRARY");
+        assert!(
+            stdlib
+                .artifact
+                .as_ref()
+                .unwrap()
+                .ends_with("kotlin-stdlib-2.2.20.jar")
+        );
+        assert!(!d.libraries.contains_key(":app") && d.unresolved.is_empty());
+
+        // Tolerant: no requested edges, a filled requestedCoordinates, a key with no library
+        // entry, an unresolved dependency, and missing fields.
+        let sparse = serde_json::json!({
+            "mainArtifact": {
+                "compileDependencies": [{"key": "a|b|2|x|a:b:2", "requestedCoordinates": "a:b:1"}],
+                "unresolvedDependencies": [{"name": "c:d:3", "cause": "offline"}]
+            }
+        });
+        let d = parse_deps(":lib", "debug", &sparse, None);
+        assert_eq!(flat(&d.compile), ["a:b:1 -> 2"]);
+        assert!(d.runtime.is_empty());
+        assert_eq!(d.unresolved, ["c:d:3: offline"]);
+        let sub = Dep {
+            coord: "h:m:2".into(),
+            requested: Some("g:n:1".into()),
+            children: vec![],
+        };
+        assert_eq!(sub.label(), "g:n:1 -> h:m:2");
+        assert_eq!(
+            deps_cache(Path::new("/p"), ":feature:login", "debug"),
+            Path::new("/p/.kiln/deps-feature-login-debug.json")
+        );
     }
 }
