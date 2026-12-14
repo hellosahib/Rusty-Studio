@@ -375,6 +375,7 @@ pub fn run(
     on_line: &mut dyn FnMut(&str, &Line),
 ) -> anyhow::Result<BuildResult> {
     let root = &ctx.project.root;
+    let gradlew = gradlew(ctx)?;
     let (task, target) = match opts.task.as_deref() {
         Some(t) if t.starts_with(':') => (t.to_string(), None),
         Some(t) => (format!("{}:{t}", ctx.project.app_module), None),
@@ -396,7 +397,6 @@ pub fn run(
         .unwrap_or_default()
         .as_micros() as u64;
 
-    let gradlew = gradlew(ctx)?;
     let mut args = gradle_args(opts, &init, &task, true);
     let mut attempt = attempt(ctx, &gradlew, &args, cancel, &mut log_file, on_line)?;
     // Per attempt: the retry may land on another daemon, which this build did not start.

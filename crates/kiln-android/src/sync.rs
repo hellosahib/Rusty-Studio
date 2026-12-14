@@ -229,6 +229,7 @@ pub fn run(
     on_line: &mut dyn FnMut(&str, &Line),
 ) -> anyhow::Result<Report> {
     let root = &ctx.project.root;
+    let gradlew = build::gradlew(ctx)?;
     // Taken first: a build file edited during the sync leaves the model stale.
     let files = stamps(root);
     let trace_init =
@@ -255,7 +256,6 @@ pub fn run(
 
     let mut dumps: Vec<(String, String, PathBuf)> = Vec::new();
     let mut errors = Vec::new();
-    let gradlew = build::gradlew(ctx)?;
     let attempt = build::attempt(
         ctx,
         &gradlew,
