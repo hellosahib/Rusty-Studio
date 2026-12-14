@@ -623,7 +623,8 @@ fn deps_cache(root: &Path, module: &str, variant: &str) -> PathBuf {
 
 /// The dependencies of `module` (default: the app module) for `variant` (default: its first
 /// debuggable variant). Syncs first when needed; served from `.kiln/deps-<module>-<variant>.json`
-/// while the build files are unchanged, else `<module>:kilnDumpDependencies -Pkiln.variant=<v>`.
+/// while the build files are unchanged and nothing was unresolved, else
+/// `<module>:kilnDumpDependencies -Pkiln.variant=<v>`.
 pub fn dependencies(
     ctx: &Ctx,
     module: Option<&str>,
@@ -680,11 +681,14 @@ pub fn dependencies(
     let requested = dump(format!("Requested-{variant}")).and_then(|p| read(p).ok());
     let mut deps = parse_deps(&module, &variant, &read(path)?, requested.as_ref());
     deps.files = files;
-    write_kiln(
-        root,
-        cache.file_name().unwrap().to_str().unwrap(),
-        &serde_json::to_vec(&deps)?,
-    )?;
+    // Not cached with unresolved dependencies: they may resolve next time without a build edit.
+    if deps.unresolved.is_empty() {
+        write_kiln(
+            root,
+            cache.file_name().unwrap().to_str().unwrap(),
+            &serde_json::to_vec(&deps)?,
+        )?;
+    }
     Ok(deps)
 }
 
