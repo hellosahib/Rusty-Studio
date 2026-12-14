@@ -367,7 +367,8 @@ pub fn target(
 /// <task>` with JAVA_HOME set.
 /// Never edits org.gradle.jvmargs, never runs --stop. Streams parsed lines to `on_line` as
 /// they arrive. Adopts a daemon this build started into the supervisor's ledger. Saves the
-/// result to `<root>/.kiln/last-build.json`. `cancel` makes it walk GRADLEW_LADDER.
+/// result to `<root>/.kiln/last-build.json` (explicit tasks: `last-task.json`). `cancel` makes it
+/// walk GRADLEW_LADDER.
 pub fn run(
     ctx: &Ctx,
     opts: &Opts,
@@ -439,7 +440,9 @@ pub fn run(
         log,
         config_cache_fallback: fallback,
     };
-    save_last(root, &result)?;
+    // Explicit tasks (tests, lint, run_gradle_task) go to last-task.json, so last-build.json
+    // keeps the last app build: its outputs and app id are what run and `package:mine` use.
+    save_last(root, &result, if opts.task.is_some() { "last-task.json" } else { "last-build.json" })?;
     Ok(result)
 }
 
@@ -645,7 +648,7 @@ pub(crate) fn log_path(root: &Path) -> PathBuf {
     dir.join(format!("{ms}.log"))
 }
 
-fn save_last(root: &Path, r: &BuildResult) -> anyhow::Result<()> {
+fn save_last(root: &Path, r: &BuildResult, name: &str) -> anyhow::Result<()> {
     let dir = root.join(".kiln");
     fs::create_dir_all(&dir)?;
     let ignore = dir.join(".gitignore");
@@ -653,9 +656,9 @@ fn save_last(root: &Path, r: &BuildResult) -> anyhow::Result<()> {
         fs::write(&ignore, "*\n")?;
     }
     // Temp file and rename: MCP in another process may be reading it.
-    let tmp = dir.join(format!(".last-build.json.{}", std::process::id()));
+    let tmp = dir.join(format!(".{name}.{}", std::process::id()));
     fs::write(&tmp, serde_json::to_vec_pretty(r)?)?;
-    fs::rename(&tmp, dir.join("last-build.json"))?;
+    fs::rename(&tmp, dir.join(name))?;
     Ok(())
 }
 
@@ -817,7 +820,7 @@ fn normalize(p: &Path) -> PathBuf {
     out
 }
 
-/// `<root>/.kiln/last-build.json`, if a build ran.
+/// `<root>/.kiln/last-build.json`: the last app build (assemble or bundle), if one ran.
 pub fn last(project_root: &Path) -> Option<BuildResult> {
     serde_json::from_slice(&fs::read(project_root.join(".kiln/last-build.json")).ok()?).ok()
 }
