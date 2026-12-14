@@ -34,13 +34,17 @@ pub struct HttpServer {
 }
 
 impl HttpServer {
-    /// Bind 127.0.0.1:0, write mcp.json, serve on a background thread.
+    /// Bind 127.0.0.1:0, write mcp.json, serve on a background thread, with no opt-ins.
     pub fn start(ctx: Arc<Ctx>) -> anyhow::Result<Self> {
+        Self::start_with(ctx, crate::Allow::default())
+    }
+
+    pub fn start_with(ctx: Arc<Ctx>, allow: crate::Allow) -> anyhow::Result<Self> {
         let path = mcp_json_path();
         if let Some(pid) = live_owner(&path) {
             anyhow::bail!("another Kiln MCP server (pid {pid}) owns {}", path.display());
         }
-        let mut server = serve_http_with(Arc::new(move |m| crate::handle(&ctx, m)))?;
+        let mut server = serve_http_with(Arc::new(move |m| crate::handle_with(&ctx, allow, m)))?;
         let pid = std::process::id();
         let info = json!({
             "port": server.addr.port(),
