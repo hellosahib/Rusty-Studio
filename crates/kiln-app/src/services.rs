@@ -5,7 +5,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::Sender;
+use std::sync::mpsc::{Sender, channel};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -17,8 +17,10 @@ use kiln_android::emulator::Avd;
 use kiln_android::logcat::{Entry, Query};
 use kiln_android::sync::{self, Model, State};
 use kiln_android::testrun::TestReport;
-use kiln_android::{Ctx, adb, device, emulator, lint, logcat, ops, testrun};
+use kiln_android::{Ctx, adb, device, emulator, lint, logcat, ops, sdk, testrun};
+use kiln_debug::Where;
 
+use crate::debugger::{self, DbgEv, Debugger};
 use crate::xmlcomplete::{self, Intel};
 use kiln_mcp::HttpServer;
 use kiln_proc::{Kind, Supervisor};
@@ -109,6 +111,13 @@ pub enum Ev {
     Log(Entry),
     Mem(Vec<(Kind, u64)>),
     Note(String),
+    Dbg(DbgEv),
+    /// A line of sdkmanager's output.
+    SdkLine(String),
+    /// sdkmanager waits on this licence until `reply` gets the user's answer.
+    SdkLicence { id: String, text: String, reply: Sender<bool> },
+    /// Success; a declined licence for an install or update counts as failure.
+    SdkDone(Result<bool, String>),
 }
 
 /// An AVD for the Device Manager, with its emulator if one runs.
@@ -270,10 +279,18 @@ impl Services {
         });
     }
 
-    /// Remove a debug session's forward (adb call, so off the UI thread).
-    pub fn end_debug(&self, fwd: JdwpForward) {
+    /// Attach the debugger to a debug launch's forward.
+    pub fn debugger(&self, port: u16, breakpoints: Vec<(Where, i32)>) -> Option<Debugger> {
+        self.mock.is_none().then(|| debugger::start(port, breakpoints, self.tx.clone()))
+    }
+
+    /// Detach the debugger, then remove the session's forward (adb call, so off the UI thread).
+    pub fn end_debug(&self, fwd: JdwpForward, dbg: Option<Debugger>) {
         let tx = self.tx.clone();
         thread::spawn(move || {
+            if let Some(d) = dbg {
+                d.detach(Duration::from_secs(2));
+            }
             let port = fwd.port;
             let note = match fwd.remove() {
                 Ok(()) => format!("Removed debugger forward tcp:{port}"),
@@ -395,6 +412,35 @@ impl Services {
         let _ = self.tx.send(Ev::Note(note));
     }
 
+    /// Run an SDK command the user confirmed. sdkmanager's licences come to the UI one at a
+    /// time as [`Ev::SdkLicence`]; a dropped reply (dialog gone, app quitting) declines.
+    pub fn sdk_run(&self, program: PathBuf, args: Vec<String>, op: sdk::Op) {
+        let Some(ctx) = self.ctx.clone().filter(|_| self.mock.is_none()) else { return };
+        let tx = self.tx.clone();
+        thread::spawn(move || {
+            let mut cmd = ctx.env.command(&program);
+            cmd.args(&args);
+            // A user home set for this run (tests, scripts) must win over the login shell's, so
+            // the tools never write the real ~/.android by mistake.
+            for k in ["ANDROID_USER_HOME", "ANDROID_AVD_HOME"] {
+                if let Some(v) = std::env::var_os(k) {
+                    cmd.env(k, v);
+                }
+            }
+            let mut declined = false;
+            let mut accept = |id: &str, text: &str| {
+                let yes = ask_licence(&tx, id, text);
+                declined |= !yes;
+                yes
+            };
+            let status = sdk::run_with_licences(cmd, &mut accept, &mut |l| drop(tx.send(Ev::SdkLine(l.to_string()))));
+            let res = status
+                .map(|s| s.success() && !(declined && matches!(op, sdk::Op::Install | sdk::Op::Update)))
+                .map_err(|e| format!("{}: {e}", program.display()));
+            let _ = tx.send(Ev::SdkDone(res));
+        });
+    }
+
     /// Only ever called from the "Start Emulator" button.
     pub fn boot_emulator(&self) {
         let Some(ctx) = self.ctx.clone().filter(|_| self.mock.is_none()) else { return };
@@ -415,6 +461,12 @@ impl Services {
             }
         });
     }
+}
+
+/// Show a licence in the UI and block until the user answers; a dropped reply declines.
+fn ask_licence(tx: &Sender<Ev>, id: &str, text: &str) -> bool {
+    let (reply, answer) = channel();
+    tx.send(Ev::SdkLicence { id: id.into(), text: text.into(), reply }).is_ok() && answer.recv().unwrap_or(false)
 }
 
 /// Running state from the emulators' discovery files, else from adb (an emulator started
@@ -558,5 +610,44 @@ fn mock_logcat(stop: &AtomicBool, tx: Sender<Ev>) {
     let _ = tx.send(Ev::Log(entry(0.155, "ActivityTaskManager", "Displayed dev.kiln.hello/.MainActivity: +848ms")));
     while !stop.load(Ordering::Relaxed) {
         thread::sleep(Duration::from_millis(200));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    /// sdkmanager's licence framing from a fake script; the "UI" thread answers or drops the
+    /// dialog, and the script records what it read.
+    #[test]
+    fn licences_go_through_the_ui() {
+        let dir = std::env::temp_dir().join(format!("kiln-app-licence-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let script = dir.join("sdkmanager");
+        let dashes = "-".repeat(39);
+        std::fs::write(&script, format!("#!/bin/sh\nfor i in 1 2; do\nprintf 'License lic-%s:\\n{dashes}\\nTerms %s\\n{dashes}\\nAccept? (y/N): ' $i $i\nread a\necho \"answer $i: $a\"\ndone\n")).unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let ui = thread::spawn(move || {
+            let mut seen = Vec::new();
+            for ev in rx {
+                if let Ev::SdkLicence { id, text, reply } = ev {
+                    seen.push((id.clone(), text));
+                    // The first is accepted by the "user"; the second dialog goes away unanswered.
+                    if id == "lic-1" {
+                        reply.send(true).unwrap();
+                    }
+                }
+            }
+            seen
+        });
+        let mut lines = Vec::new();
+        let status = sdk::run_with_licences(std::process::Command::new(&script), &mut |id, text| ask_licence(&tx, id, text), &mut |l| lines.push(l.to_string())).unwrap();
+        drop(tx);
+        assert!(status.success());
+        assert_eq!(lines, ["answer 1: y", "answer 2: n"]);
+        assert_eq!(ui.join().unwrap(), [("lic-1".to_string(), "Terms 1".to_string()), ("lic-2".to_string(), "Terms 2".to_string())]);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

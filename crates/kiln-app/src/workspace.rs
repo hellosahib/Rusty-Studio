@@ -1,9 +1,13 @@
 //! The main window: toolbar, navigator, editor, console and footer (reference/design/Main.dc.html),
 //! plus the welcome screen when no project is open.
 
+mod debug;
 mod devices;
+mod sdk;
 
 use devices::print_avds;
+pub use debug::dot as breakpoint_dot;
+pub use sdk::{print_sdk, sdk_view};
 
 use std::cell::Cell;
 use std::collections::VecDeque;
@@ -26,15 +30,16 @@ use kiln_android::testrun::Status as TestStatus;
 use kiln_mcp::HttpServer;
 use kiln_proc::Kind;
 
-use crate::editor::{Editor, Saved};
+use crate::editor::{Editor, GutterClick, Saved};
 use crate::icons::icon;
 use crate::input::{LineInput, Submitted};
 use crate::logring::{LogRing, LogRow};
 use crate::services::{AvdRow, Config, Done, Ev, Job, Mock, Services};
 use crate::theme::{MONO_FONT, Palette, Theme, UI_FONT};
+use crate::debugger;
 use crate::tree;
 
-actions!(kiln, [Run, Stop, Quit, Build, Debug, Test, Lint, Sync]);
+actions!(kiln, [Run, Stop, Quit, Build, Debug, Test, Lint, Sync, Resume, StepOver, StepInto, StepOut, ToggleBreakpoint, SdkManager]);
 
 /// What `main` asks for on the command line: a job to start once the project opens (Build,
 /// Test, Lint and Sync then quit with 0 or 1), the run configuration, and `--complete`.
@@ -53,6 +58,15 @@ pub struct Auto {
     pub frames: Option<usize>,
     /// `--logcat-filter <query>`: the Logcat console's starting query.
     pub logcat_filter: Option<String>,
+    /// `--sdk-root <dir>`: the SDK Manager's root instead of the project's SDK.
+    pub sdk_root: Option<PathBuf>,
+    /// `--sdk-install` / `--sdk-uninstall <package>`: plan it, run it, decline every licence.
+    pub sdk_op: Option<(kiln_android::sdk::Op, String)>,
+    /// `--break <File.kt:line>`: breakpoints for `--debug`.
+    pub breaks: Vec<String>,
+    /// `--expect-hit`: quit after the first breakpoint hit (and `--step`), 1 if none in time.
+    pub expect_hit: bool,
+    pub step: Option<kiln_debug::StepKind>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -60,6 +74,7 @@ enum Nav {
     Files,
     Devices,
     Screen,
+    Sdk,
 }
 
 /// The Logcat console's query when none is saved: the app's own lines, as in Studio.
@@ -106,6 +121,7 @@ enum Pane {
     Build,
     Problems,
     Tests,
+    Debug,
 }
 
 pub struct Workspace {
@@ -151,6 +167,9 @@ pub struct Workspace {
     frames_seen: Option<(usize, Instant)>,
     screen_bounds: Rc<Cell<Bounds<Pixels>>>,
     log_input: Entity<LineInput>,
+    dbg: debug::DebugUi,
+    sdk: sdk::SdkUi,
+    sdk_input: Entity<LineInput>,
     /// The query the stream runs with, and the device it streams from.
     log_query: String,
     log_serial: Option<String>,
@@ -222,13 +241,24 @@ impl Workspace {
         ];
         let log_query = auto.logcat_filter.clone().unwrap_or_else(|| DEFAULT_QUERY.into());
         let log_input = cx.new(|cx| LineInput::new(&log_query, "Filter: package:mine tag:Foo level:W text", cx));
+        let sdk_input = cx.new(|cx| LineInput::new("", "Package, e.g. platforms;android-36", cx));
         let subs = subs
             .into_iter()
-            .chain([cx.subscribe(&log_input, |w, _, Submitted(q), cx| {
-                w.log_query = if q.trim().is_empty() { DEFAULT_QUERY.into() } else { q.clone() };
-                w.restart_logcat(cx);
-            })])
+            .chain([
+                cx.subscribe(&log_input, |w, _, Submitted(q), cx| {
+                    w.log_query = if q.trim().is_empty() { DEFAULT_QUERY.into() } else { q.clone() };
+                    w.restart_logcat(cx);
+                }),
+                cx.subscribe(&sdk_input, |w, _, Submitted(q), cx| {
+                    let pkgs: Vec<String> = q.split_whitespace().map(str::to_string).collect();
+                    if !pkgs.is_empty() {
+                        w.sdk_plan(kiln_android::sdk::Op::Install, pkgs, cx);
+                    }
+                }),
+            ])
             .collect::<Vec<_>>();
+        let mut sdk = sdk::SdkUi::default();
+        (sdk.root, sdk.scripted) = (auto.sdk_root.clone(), auto.sdk_op.is_some());
         let weak = cx.weak_entity();
         window.on_window_should_close(cx, move |_, cx| {
             weak.update(cx, |w, cx| w.may_quit(cx)).unwrap_or(true)
@@ -273,6 +303,9 @@ impl Workspace {
             frames_seen: None,
             screen_bounds: Rc::default(),
             log_input,
+            dbg: debug::DebugUi::default(),
+            sdk,
+            sdk_input,
             log_query,
             log_serial: None,
             saved_filters: Vec::new(),
@@ -320,6 +353,7 @@ impl Workspace {
             cx.notify()
         })
         .detach();
+        cx.subscribe(&editor, |w, _, GutterClick(path, line), cx| w.toggle_breakpoint(path.clone(), *line as i32 + 1, cx)).detach();
         cx.subscribe(&editor, |w, _, Saved(path), _| {
             // Spec: editing a build file makes the model stale; sync::state compares stamps.
             w.services.sync_state();
@@ -394,6 +428,34 @@ impl Workspace {
         if self.auto.avds {
             self.services.avds();
         }
+        for spec in std::mem::take(&mut self.auto.breaks) {
+            if !self.add_scripted_breakpoint(&spec, cx) {
+                EXIT_CODE.store(1, Ordering::Relaxed);
+                return cx.quit();
+            }
+        }
+        if self.auto.expect_hit {
+            self._tasks.push(cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(Duration::from_secs(240)).await;
+                let _ = this.update(cx, |w, cx| {
+                    if w.auto.expect_hit {
+                        eprintln!("kiln-app: no breakpoint hit within 240 s");
+                        EXIT_CODE.store(1, Ordering::Relaxed);
+                        cx.quit();
+                    }
+                });
+            }));
+        }
+        if let Some((op, pkg)) = self.auto.sdk_op.take() {
+            self.set_nav(Nav::Sdk, window, cx);
+            self.auto.quit_when_done = true;
+            self.sdk_plan(op, vec![pkg], cx);
+            // Scripted: the command line itself is the user's Run; licences are still declined.
+            if !self.sdk_has_plan() {
+                return self.finish(false, cx);
+            }
+            self.sdk_run(cx);
+        }
         if self.auto.frames.is_some() {
             self.nav = Nav::Screen;
             self.start_frames();
@@ -442,17 +504,21 @@ impl Workspace {
         }
     }
 
-    /// Open the source of a stack frame (`at a.b.C.m(C.kt:12)`), found through the model's
-    /// source sets, else each module's src/main/java and src/main/kotlin.
-    fn open_frame(&mut self, msg: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let Some(frame) = logcat::parse_stack_frame(msg) else { return false };
+    /// The model's source sets, else each module's src/main/java and src/main/kotlin.
+    fn source_dirs(&self) -> Vec<PathBuf> {
         let mut dirs: Vec<PathBuf> = self.model.iter().flat_map(|m| &m.modules).flat_map(|m| m.all_sources().map(Path::to_path_buf)).collect();
         if let Some(root) = &self.root {
             for d in std::fs::read_dir(root).into_iter().flatten().flatten() {
                 dirs.extend(["src/main/java", "src/main/kotlin"].map(|s| d.path().join(s)));
             }
         }
-        let Some(file) = frame.resolve(&dirs) else {
+        dirs
+    }
+
+    /// Open the source of a stack frame (`at a.b.C.m(C.kt:12)`), found through [`Self::source_dirs`].
+    fn open_frame(&mut self, msg: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(frame) = logcat::parse_stack_frame(msg) else { return false };
+        let Some(file) = frame.resolve(&self.source_dirs()) else {
             self.note = Some(format!("{} is not in this project's sources", frame.file));
             cx.notify();
             return false;
@@ -493,9 +559,7 @@ impl Workspace {
             if let Some(stop) = self.log_stop.take() {
                 stop.store(true, Ordering::Relaxed);
             }
-            if let Some(fwd) = self.debug.take() {
-                self.services.end_debug(fwd);
-            }
+            self.end_debug(cx);
         }
         let cancel = Arc::new(AtomicBool::new(false));
         self.cancel = Some(cancel.clone());
@@ -520,9 +584,9 @@ impl Workspace {
         if let Some((serial, app)) = self.running_app.take() {
             self.services.force_stop(serial, app);
         }
-        if let Some(fwd) = self.debug.take() {
-            self.services.end_debug(fwd);
-            if matches!(&self.status, Status::Done { title, .. } if title == DEBUG_TITLE) {
+        if self.debug.is_some() {
+            self.end_debug(cx);
+            if matches!(&self.status, Status::Done { title, .. } if title == DEBUG_TITLE || title.starts_with("Debugger") || title.starts_with("Paused")) {
                 self.status = Status::Cancelled;
             }
         }
@@ -544,6 +608,9 @@ impl Workspace {
         for flag in [&self.cancel, &self.log_stop, &self.frame_stop].into_iter().flatten() {
             flag.store(true, Ordering::Relaxed);
         }
+        // A licence dialog still open declines.
+        self.sdk = sdk::SdkUi::default();
+        self.end_debug_now();
         if let Some(fwd) = self.debug.take() {
             let port = fwd.port;
             match fwd.remove() {
@@ -708,6 +775,13 @@ impl Workspace {
                     eprintln!("kiln-app: {n}");
                     self.note = Some(n);
                 }
+                Ev::Dbg(e) => self.on_dbg(e, window, cx),
+                Ev::SdkLine(l) => {
+                    eprintln!("kiln-app: sdk: {l}");
+                    self.push_line(l)
+                }
+                Ev::SdkLicence { id, text, reply } => self.on_sdk_licence(id, text, reply, window, cx),
+                Ev::SdkDone(res) => self.on_sdk_done(res, cx),
             }
         }
         if new_logs && self.pane == Pane::Logcat {
@@ -775,7 +849,9 @@ impl Workspace {
                 eprintln!("kiln-app: {line}");
                 self.push_line(line);
                 self.status = Status::Done { ok: true, title: DEBUG_TITLE.into(), detail: format!("localhost:{}", fwd.port) };
+                self.attach_debugger(fwd.port);
                 self.debug = Some(fwd);
+                self.pane = Pane::Debug;
             }
             if let Some(app) = self.app_id.clone() {
                 eprintln!("kiln-app: following {app} in logcat");
@@ -1240,7 +1316,7 @@ impl Workspace {
     // ---------------------------------------------------------------- navigator
 
     fn navigator(&self, p: &Palette, cx: &mut Context<Self>) -> impl IntoElement {
-        let tabs = [("files", Some(Nav::Files)), ("search", None), ("branch", None), ("phone", Some(Nav::Devices)), ("display", Some(Nav::Screen))];
+        let tabs = [("files", Some(Nav::Files)), ("search", None), ("branch", None), ("phone", Some(Nav::Devices)), ("display", Some(Nav::Screen)), ("download", Some(Nav::Sdk))];
         div()
             .w(px(260.))
             .flex_none()
@@ -1274,6 +1350,7 @@ impl Workspace {
                     .into_any_element(),
                 Nav::Devices => self.device_manager(p, cx).into_any_element(),
                 Nav::Screen => self.running_devices(p, cx).into_any_element(),
+                Nav::Sdk => self.sdk_manager(p, cx).into_any_element(),
             })
             .child(
                 div()
@@ -1333,7 +1410,7 @@ impl Workspace {
 
     fn console(&self, p: &Palette, cx: &mut Context<Self>) -> impl IntoElement {
         let errors = self.problems.iter().filter(|p| p.severity == Severity::Error).count();
-        let seg = [("Logcat", Some(Pane::Logcat)), ("Build", Some(Pane::Build)), ("Problems", Some(Pane::Problems)), ("Tests", Some(Pane::Tests)), ("Terminal", None)];
+        let seg = [("Logcat", Some(Pane::Logcat)), ("Build", Some(Pane::Build)), ("Problems", Some(Pane::Problems)), ("Tests", Some(Pane::Tests)), ("Debug", Some(Pane::Debug)), ("Terminal", None)];
         div()
             .h(px(210.))
             .flex_none()
@@ -1438,6 +1515,7 @@ impl Workspace {
                     .track_scroll(&self.test_scroll)
                     .size_full()
                     .into_any_element(),
+                Pane::Debug => self.debug_pane(p, cx).into_any_element(),
             }))
     }
 
@@ -1783,6 +1861,15 @@ impl Render for Workspace {
             .on_action(cx.listener(|w, _: &Lint, _, cx| w.start(Job::Lint, cx)))
             .on_action(cx.listener(|w, _: &Sync, _, cx| w.start(Job::Sync, cx)))
             .on_action(cx.listener(|w, _: &Stop, _, cx| w.stop(cx)))
+            .on_action(cx.listener(|w, _: &Resume, _, cx| w.debug_cmd(debugger::Cmd::Resume, cx)))
+            .on_action(cx.listener(|w, _: &StepOver, _, cx| w.debug_cmd(debugger::Cmd::Step(kiln_debug::StepKind::Over), cx)))
+            .on_action(cx.listener(|w, _: &StepInto, _, cx| w.debug_cmd(debugger::Cmd::Step(kiln_debug::StepKind::Into), cx)))
+            .on_action(cx.listener(|w, _: &StepOut, _, cx| w.debug_cmd(debugger::Cmd::Step(kiln_debug::StepKind::Out), cx)))
+            .on_action(cx.listener(|w, _: &ToggleBreakpoint, _, cx| w.toggle_at_cursor(cx)))
+            .on_action(cx.listener(|w, _: &SdkManager, window, cx| {
+                w.nav_open = true;
+                w.set_nav(Nav::Sdk, window, cx)
+            }))
             .on_action(cx.listener(|w, _: &Quit, _, cx| {
                 if w.may_quit(cx) {
                     cx.quit();
@@ -1792,7 +1879,8 @@ impl Render for Workspace {
             return root.child(self.welcome(&p, cx));
         }
         let editor = self.editor.clone();
-        root.child(self.toolbar(&p, cx))
+        root.relative()
+            .child(self.toolbar(&p, cx))
             .children(self.sync_banner(&p, cx))
             .child(
                 div()
@@ -1814,6 +1902,7 @@ impl Render for Workspace {
                     ),
             )
             .child(self.footer(&p))
+            .children(self.licence_dialog(&p, cx))
     }
 }
 

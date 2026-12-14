@@ -51,6 +51,10 @@ impl Workspace {
             }
             Nav::Screen => self.start_frames(),
             Nav::Files => self.stop_frames(window),
+            Nav::Sdk => {
+                self.refresh_sdk();
+                self.stop_frames(window);
+            }
         }
         cx.notify();
     }
