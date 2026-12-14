@@ -35,7 +35,7 @@ pub struct TaskTiming {
     pub path: String,
     pub start_ms: u64,
     pub end_ms: u64,
-    /// The Gradle result class: TaskSuccessResult, TaskSkippedResult, TaskFailureResult...
+    /// EXECUTED, UP-TO-DATE, FROM-CACHE, SKIPPED or FAILED (see kiln.init.gradle.kts).
     pub result: String,
 }
 

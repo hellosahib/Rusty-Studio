@@ -4,7 +4,10 @@ import org.gradle.api.services.BuildServiceParameters
 import org.gradle.build.event.BuildEventsListenerRegistry
 import org.gradle.tooling.events.FinishEvent
 import org.gradle.tooling.events.OperationCompletionListener
+import org.gradle.tooling.events.task.TaskFailureResult
 import org.gradle.tooling.events.task.TaskFinishEvent
+import org.gradle.tooling.events.task.TaskSkippedResult
+import org.gradle.tooling.events.task.TaskSuccessResult
 
 // Kiln's Gradle init script: one KILN-TASK line per task, plus the daemon's pid once per build.
 // Configuration-cache safe: the shared build service is created at execution time, also on reuse.
@@ -13,7 +16,14 @@ abstract class KilnTaskTimer : BuildService<BuildServiceParameters.None>, Operat
   override fun onFinish(event: FinishEvent) {
     if (event is TaskFinishEvent) {
       val r = event.result
-      println("KILN-TASK ${event.descriptor.taskPath} ${r.startTime} ${r.endTime} ${r.javaClass.simpleName}")
+      // UP-TO-DATE and FROM-CACHE feed gate G3 (how often a run did no work).
+      val kind = when (r) {
+        is TaskSkippedResult -> "SKIPPED"
+        is TaskFailureResult -> "FAILED"
+        is TaskSuccessResult -> if (r.isFromCache) "FROM-CACHE" else if (r.isUpToDate) "UP-TO-DATE" else "EXECUTED"
+        else -> r.javaClass.simpleName
+      }
+      println("KILN-TASK ${event.descriptor.taskPath} ${r.startTime} ${r.endTime} $kind")
     }
   }
 }
