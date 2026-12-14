@@ -597,28 +597,32 @@ fn shasum(algo: &str, file: &Path) -> anyhow::Result<String> {
         .to_ascii_lowercase())
 }
 
-/// A licence as sdklib reads it from a manifest, the text it hashes and writes to package.xml:
-/// entities decoded, every whitespace run without a blank line in it made one space, the ends
-/// trimmed. Inferred, not read from sdklib's source: from the current repository2-3.xml this
-/// gives exactly the hash in an existing `licenses/android-sdk-license`, which sdkmanager 19.0
-/// counts as accepted, while the raw text does not.
+/// A licence as sdklib reads it, the text it hashes and writes to package.xml: entities
+/// decoded, then sdklib's `TrimStringAdapter.unmarshal` (read from tools.repository.jar of
+/// cmdline-tools 19.0 with javap): drop spaces and tabs that follow whitespace, turn a lone
+/// newline into a space, collapse runs of spaces, trim. Checked: from the current manifests it
+/// gives the recorded hash for each of the 7 licences an existing SDK had accepted.
 pub fn licence_text(raw: &str) -> String {
-    let text = unescape(raw);
-    let (mut out, mut ws) = (String::with_capacity(text.len()), String::new());
-    for c in text.trim().chars() {
-        if c.is_whitespace() {
-            ws.push(c);
-            continue;
+    let t = unescape(raw);
+    // Java's \s.
+    let ws = |c: char| matches!(c, ' ' | '\t' | '\n' | '\x0B' | '\x0C' | '\r');
+    let mut a: Vec<char> = Vec::with_capacity(t.len());
+    let mut prev = None;
+    for c in t.chars() {
+        if !(matches!(c, ' ' | '\t') && prev.is_some_and(ws)) {
+            a.push(c);
         }
-        if ws.matches('\n').count() >= 2 {
-            out.push_str(&ws);
-        } else if !ws.is_empty() {
-            out.push(' ');
-        }
-        ws.clear();
-        out.push(c);
+        prev = Some(c);
     }
-    out
+    let mut out = String::with_capacity(a.len());
+    for (i, &c) in a.iter().enumerate() {
+        let lone = c == '\n' && (i == 0 || a[i - 1] != '\n') && a.get(i + 1) != Some(&'\n');
+        let c = if lone { ' ' } else { c };
+        if !(c == ' ' && out.ends_with(' ')) {
+            out.push(c);
+        }
+    }
+    out.trim_matches(|c: char| c <= ' ').to_string()
 }
 
 /// The licence hash sdkmanager records in `licenses/<id>`: SHA-1 of [`licence_text`].
@@ -1041,10 +1045,12 @@ echo "1 license not accepted" >&2
 
     #[test]
     fn normalises_licences_like_sdklib() {
+        // Expected values from sdklib's own regexes, run in another engine.
         assert_eq!(
             licence_text("\n  a\n(b)  c &amp;\n\nd\n \n\ne\n"),
-            "a (b) c &\n\nd\n \n\ne"
+            "a (b) c &\n\nd\n\n\ne"
         );
+        assert_eq!(licence_text("x \t y\n\n\nz \n w"), "x y\n\n\nz w");
     }
 
     #[test]
