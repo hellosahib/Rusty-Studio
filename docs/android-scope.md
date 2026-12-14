@@ -19,13 +19,13 @@ is given), **todo**, **deferred** (the spec puts it after v3 or rules it out).
 | A6 | No launcher activity | Says so and offers a component picker | built (activities from dumpsys; `--activity`). Activities with no intent filter are missed |
 | A7 | adb socket client | `host:version`, `host:track-devices` (hotplug), `host-serial:<s>:features`, `shell,v2:` with exit codes, `adb start-server` once on failure; device states | built (std socket client; hotplug, shell v2 exit codes) |
 | A8 | Process tracking | Socket `track-app` (protobuf AppProcesses), `pidof` fallback | built (track-app matched by uid, pidof fallback) |
-| A9 | AVDs and emulator | AVD list from `.ini` + `config.ini` keys; boot flags `-netdelay none -netspeed full -grpc-use-token`; discovery file `pid_<pid>.ini` matched by `avd.id`; ready check; `emu kill` | partly built (list, boot, ready, stop) |
-| A10 | Create AVD | `avdmanager create avd` | todo; unverified (would change the user's AVDs) |
-| A11 | Device interaction | screenshot (`screencap -p`, JPEG q70, ≤1280 px), UI tree (`uiautomator dump`, clickable/text nodes ≤300), tap, swipe, type text | todo |
-| A12 | Logcat parity | filters (done), stack-trace continuation lines, "N lines dropped" marker, package:mine across restarts (done), saved filters, clickable stack traces | partly built |
-| A13 | SDK manager | list from `package.xml`; `sdkmanager` install / uninstall / update; licences shown and accepted one by one; outdated cmdline-tools detected | todo; installs unverified (would change the user's SDK) |
+| A9 | AVDs and emulator | AVD list from `.ini` + `config.ini` keys; boot flags `-netdelay none -netspeed full -grpc-use-token`; discovery file `pid_<pid>.ini` matched by `avd.id`; ready check; `emu kill` | built (`kiln avds`; AVD home honours `ANDROID_AVD_HOME`). Discovery file and `-grpc-use-token` unit-tested only: this emulator wrote no `pid_*.ini`, so boot keeps the `-port` serial as fallback |
+| A10 | Create AVD | `avdmanager create avd` | built (`kiln avd create|delete`, dry run unless `--yes`); verified only against a temp AVD home |
+| A11 | Device interaction | screenshot (`screencap -p`, JPEG q70, ≤1280 px), UI tree (`uiautomator dump`, clickable/text nodes ≤300), tap, swipe, type text | built (`kiln screenshot|ui|tap|swipe|type|key`; 590×1280 JPEG in 0.3 s; tap reached the app) |
+| A12 | Logcat parity | filters (done), stack-trace continuation lines, "N lines dropped" marker, package:mine across restarts (done), saved filters, clickable stack traces | built (`kiln logcat --filter` Studio-style queries, joined stack traces, dropped marker, reconnect with `-T`, saved filters backend). Stack-trace joining is a heuristic, not seen on a real crash |
+| A13 | SDK manager | list from `package.xml`; `sdkmanager` install / uninstall / update; licences shown and accepted one by one; outdated cmdline-tools detected | built (`kiln sdk list|install|uninstall|update|licenses`; list matches `sdkmanager --list_installed`). Installs verified only on temp SDK roots, decline path only; see question Q3 |
 | A14 | Debug launch | `am start -D` plus an adb forward `tcp:<n> jdwp:<pid>` that Kiln owns and removes | built (`kiln run --debug`; jdb attached; forward removed) |
-| A15 | MCP Android tools | `start_emulator`, `stop_emulator`, `screenshot`, `ui_tree`, `tap`/`swipe`/`type_text`, `build {module, variant, kind}`, `install_and_run {module, variant, serial}`, `logcat {level, since}`, `sync_project`, `run_gradle_task`; read-only / side-effecting annotations; destructive steps gated | partly built (6 tools) |
+| A15 | MCP Android tools | `start_emulator`, `stop_emulator`, `screenshot`, `ui_tree`, `tap`/`swipe`/`type_text`, `build {module, variant, kind}`, `install_and_run {module, variant, serial}`, `logcat {level, since}`, `sync_project`, `run_gradle_task`; read-only / side-effecting annotations; destructive steps gated | built (17 tools with annotations; `--allow-device-input`, `--allow-gradle-tasks`, `--allow-first-build`; command log). Emulator start/stop success paths not run |
 | A16 | App UI | variant picker, Build APK / AAB, sync banner, device manager, Gradle tasks, problems click-through, logcat filters, SDK manager | todo |
 | A17 | Android XML | syntax highlighting, schema completion from `attrs.xml`, aapt2 errors after build (done) | partly built: XML highlighting, `res::Schema` (1,882 attrs from attrs.xml); completion UI pending |
 
@@ -43,13 +43,13 @@ is given), **todo**, **deferred** (the spec puts it after v3 or rules it out).
 | # | Feature | Spec contract | Status |
 |---|---|---|---|
 | C1 | Session install | `abb_exec package install-create / install-write / install-commit` with Studio's flags | built (`--session-install`, 72–75 ms vs 81–96 ms for adb install) |
-| C2 | Binary logcat | `logcat -B` (`logger_entry`) | todo |
+| C2 | Binary logcat | `logcat -B` (`logger_entry`) | built (`logcat --binary`; 0 of 5,361 lines missing vs text) |
 | C3 | Delta install | `android run --use-delta-install`, opt-in, only after a stale-install test | built (`kiln run --delta`; 16 KB patch for a 20 MB APK, new code ran) |
 | C4 | Wireless pairing | mDNS `_adb-tls-pairing._tcp` / `_adb-tls-connect._tcp`, six-digit code | built, unverified (no phone; `adb mdns check` works) |
-| C5 | Signing wizard | Writes a `signingConfig`; keystore through `keytool` | todo |
+| C5 | Signing wizard | Writes a `signingConfig`; keystore through `keytool` | built (`kiln signing init`: keytool keystore, `signingConfigs` patch for Kotlin and Groovy DSL; signed release verified with apksigner; password only via env) |
 | C6 | Dependencies view | `VariantDependencies` through a `ModelBuilderParameter` | todo; spec marks it unverified |
-| C7 | Rust SDK and AVD writers | Replace `sdkmanager` / `avdmanager` | todo; unverified (would change the user's SDK) |
-| C8 | Running Devices | Embedded device screen; spec: gRPC `streamScreenshot` | todo; see question Q1 |
+| C7 | Rust SDK and AVD writers | Replace `sdkmanager` / `avdmanager` | built (zip installer with repository checksum, licence hashes; Rust AVD writer). Temp roots only; Rust-written AVDs never booted |
+| C8 | Running Devices | Embedded device screen; spec: gRPC `streamScreenshot` | frame source built (`screencap` frames, 3.8 fps); UI pending; see question Q1 |
 | C9 | Resource index | Own `res/values` index for XML intelligence | backend built (`res::ResIndex`); UI pending |
 
 ## v3
@@ -69,3 +69,8 @@ App Inspection, Layout and Database Inspector (non-goals), Firebase and Play int
   runtime, which D2 avoided. Default: a Running Devices view built from `screencap` frames over adb,
   with no gRPC; gRPC waits for your call.
 - **Q2. NDK and C++** (clangd, LLDB) has no release in the spec. Default: not built.
+- **Q3. Which tool installs SDK packages.** The brief prefers the Android CLI, but its 1.1 jar
+  writes licence files itself, with no per-licence prompt, against the spec's "licences shown
+  and accepted one by one". Default: `sdkmanager` for install and update, with Kiln showing each
+  licence; the Android CLI only for uninstall, or (after a warning) when there is no
+  `sdkmanager`.
