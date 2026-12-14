@@ -47,6 +47,7 @@ const USAGE: &str = "usage: kiln [--project <path>] [-v] <command>
   emulator start <avd> [--headless] | emulator stop <serial>
   daemons [stop]                        Kiln-managed processes and their memory
   mcp [--http]                          MCP server on stdio, or on 127.0.0.1
+      [--allow-device-input] [--allow-gradle-tasks] [--allow-first-build]   agent opt-ins
   debug --port <p> --break <File.kt|class>:<line> [--step over|into|out] [--timeout <s>]
   screenshot [--serial S]               JPEG (1280 px, q70) of the screen
   ui [--serial S]                       clickable and text nodes with bounds
@@ -77,7 +78,7 @@ enum Cmd {
     EmulatorStart { avd: String, headless: bool },
     EmulatorStop { serial: String },
     Daemons { stop: bool },
-    Mcp { http: bool },
+    Mcp { http: bool, allow: kiln_mcp::Allow },
     Device(device_cmds::Cmd),
     Debug(Vec<String>),
     Project(String),
@@ -137,6 +138,7 @@ fn parse(mut a: Vec<String>) -> Result<Args, String> {
     };
     let headless = take_flag(&mut a, "--headless");
     let http = take_flag(&mut a, "--http");
+    let allow = kiln_mcp::Allow::take_flags(&mut a);
     if let Some(opt) = a.iter().find(|x| x.starts_with('-')) {
         return Err(format!("unknown option {opt}"));
     }
@@ -152,7 +154,7 @@ fn parse(mut a: Vec<String>) -> Result<Args, String> {
         ["emulator", "stop", s] => Cmd::EmulatorStop { serial: s.to_string() },
         ["daemons"] => Cmd::Daemons { stop: false },
         ["daemons", "stop"] => Cmd::Daemons { stop: true },
-        ["mcp"] => Cmd::Mcp { http },
+        ["mcp"] => Cmd::Mcp { http, allow },
         [c] if project_cmds::COMMANDS.contains(c) => Cmd::Project(c.to_string()),
         [] => return Err("missing command".into()),
         _ => return Err(format!("unknown command `{}`", pos.join(" "))),
@@ -163,6 +165,7 @@ fn parse(mut a: Vec<String>) -> Result<Args, String> {
         ("--timeout", timeout.is_some() && !matches!(cmd, Cmd::Logcat { .. })),
         ("--headless", headless && !matches!(cmd, Cmd::EmulatorStart { .. })),
         ("--http", http && !matches!(cmd, Cmd::Mcp { .. })),
+        ("--allow-…", allow != Default::default() && !matches!(cmd, Cmd::Mcp { .. })),
     ];
     if let Some((opt, _)) = misplaced.iter().find(|(_, bad)| *bad) {
         return Err(format!("{opt} does not apply to `{}`", pos.join(" ")));
@@ -335,15 +338,15 @@ fn run(args: Args, root: &Path) -> anyhow::Result<bool> {
             catch_signals();
             project_cmds::run(&c, &flags, root, verbose, &INTERRUPTED)
         }
-        Cmd::Mcp { http: false } => supervised(|sup| {
+        Cmd::Mcp { http: false, allow } => supervised(|sup| {
             // stdout belongs to JSON-RPC; default signal handling, so a client's SIGTERM ends us.
-            kiln_mcp::serve_stdio(Arc::new(ctx(sup)?))?;
+            kiln_mcp::serve_stdio_with(Arc::new(ctx(sup)?), allow)?;
             Ok(true)
         }),
-        Cmd::Mcp { http: true } => {
+        Cmd::Mcp { http: true, allow } => {
             catch_signals();
             supervised(|sup| {
-                let server = kiln_mcp::HttpServer::start(Arc::new(ctx(sup)?))?;
+                let server = kiln_mcp::HttpServer::start_with(Arc::new(ctx(sup)?), allow)?;
                 // The token goes only to the 0600 file, never to stdout.
                 println!("MCP on http://{}/mcp (token in {})", server.addr, kiln_mcp::mcp_json_path().display());
                 let _ = std::io::stdout().flush();
@@ -539,7 +542,7 @@ mod tests {
         assert_eq!(cmd("emulator start Pixel --headless"), Cmd::EmulatorStart { avd: "Pixel".into(), headless: true });
         assert_eq!(cmd("emulator stop emulator-5556"), Cmd::EmulatorStop { serial: "emulator-5556".into() });
         assert_eq!(cmd("daemons stop"), Cmd::Daemons { stop: true });
-        assert_eq!(cmd("mcp --http"), Cmd::Mcp { http: true });
+        assert_eq!(cmd("mcp --http"), Cmd::Mcp { http: true, allow: Default::default() });
         assert_eq!(cmd("--help"), Cmd::Help);
         let a = p("build --project /tmp/x -v").unwrap();
         assert_eq!((a.project, a.verbose, a.cmd), (Some(PathBuf::from("/tmp/x")), true, Cmd::Build));
