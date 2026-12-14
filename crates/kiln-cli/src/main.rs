@@ -202,7 +202,7 @@ fn run(args: Args, root: &Path) -> anyhow::Result<bool> {
     match args.cmd {
         Cmd::Help => Ok(true),
         Cmd::Device(cmd) => device_cmds::run(cmd, root, verbose),
-        Cmd::Debug(a) => debug_cmds::run(&a),
+        Cmd::Debug(a) => debug_cmds::run(&a, root),
         Cmd::Env => {
             let e = env::detect(root)?;
             println!("SDK  {}  ({})", e.sdk.display(), e.sdk_source);
