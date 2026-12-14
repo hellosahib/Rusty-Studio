@@ -304,7 +304,8 @@ impl Conn {
     pub fn connect(port: u16) -> Result<(Conn, Receiver<Vec<u8>>)> {
         let mut s = TcpStream::connect(("127.0.0.1", port)).with_context(|| format!("connect 127.0.0.1:{port}"))?;
         s.set_nodelay(true)?;
-        s.set_read_timeout(Some(Duration::from_secs(10)))?;
+        // ART answers a debugger that attaches right after another detached only 10-15 s later.
+        s.set_read_timeout(Some(Duration::from_secs(30)))?;
         s.write_all(HANDSHAKE)?;
         let mut h = [0u8; HANDSHAKE.len()];
         s.read_exact(&mut h).context(
