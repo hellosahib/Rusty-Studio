@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
-use kiln_debug::{Event, Session, StepKind, Where};
+use kiln_debug::{BpState, Event, Session, StepKind, Where};
 
 struct Opts {
     port: u16,
@@ -57,18 +57,23 @@ fn parse(a: &[String]) -> Result<Opts> {
 fn resolve(at: Where, root: &Path) -> Result<Where> {
     let Where::File { name, .. } = at else { return Ok(at) };
     let file = Path::new(&name).file_name().map_or(name.clone(), |f| f.to_string_lossy().into_owned());
+    // The synced model's source roots when there is one, else the whole tree.
+    let roots = kiln_android::sync::load(root).and_then(|s| s.model).map(|m| m.modules.into_iter().flat_map(|m| m.sources).collect::<Vec<_>>());
     let paths = if name.contains('/') {
         vec![PathBuf::from(&name)]
     } else {
         let mut found = Vec::new();
-        find_files(root, &file, &mut found);
+        for dir in roots.clone().unwrap_or_else(|| vec![root.to_path_buf()]) {
+            find_files(&root.join(dir), &file, &mut found);
+        }
         found
     };
     let packages: BTreeSet<String> =
         paths.iter().filter_map(|p| std::fs::read_to_string(p).ok()).map(|src| kiln_debug::package_of(&src)).collect();
     let package = match packages.len() {
         0 => {
-            println!("note: {name} not found under {}; matching loaded classes by file name", root.display());
+            let place = if roots.is_some() { "in the synced source roots" } else { "under the project" };
+            println!("note: {name} not found {place} ({}); matching loaded classes by file name", root.display());
             None
         }
         1 => packages.into_iter().next(),
@@ -98,23 +103,26 @@ pub fn run(args: &[String], root: &Path) -> Result<bool> {
     let (desc, vm) = s.version()?;
     println!("attached: {vm} ({})", desc.lines().next().unwrap_or_default());
     let bp = s.set_breakpoint(&o.at, o.line)?;
-    match &o.at {
+    let (label, what) = match &o.at {
         Where::File { name, package } => {
             let pkg = package.as_ref().map_or(String::new(), |p| format!(" (package {})", if p.is_empty() { "<default>" } else { p }));
-            print!("breakpoint {name}:{}{pkg}: ", o.line);
-            if bp.pending() {
-                println!("pending: no loaded class compiled from {name} yet");
-            }
+            (format!("{name}:{}{pkg}", o.line), name.clone())
         }
-        Where::Class(c) => {
-            print!("breakpoint {c}:{}: ", o.line);
-            if bp.pending() {
-                println!("pending: {c} not loaded yet");
-            }
+        Where::Class(c) => (format!("{c}:{}", o.line), c.clone()),
+    };
+    let status = match bp.state {
+        BpState::Pending if matches!(o.at, Where::File { .. }) => format!("pending: no loaded class compiled from {what} yet"),
+        BpState::Pending => format!("pending: {what} not loaded yet"),
+        BpState::NoCode { nearest } => {
+            let near = nearest.map_or(String::new(), |n| format!(" (nearest: {n})"));
+            format!("no code on line {} of {what}{near}", o.line)
         }
-    }
-    if !bp.pending() {
-        println!("{} location(s)", bp.locations);
+        BpState::Set { locations } => format!("{locations} location(s)"),
+    };
+    println!("breakpoint {label}: {status}");
+    if matches!(bp.state, BpState::NoCode { .. }) {
+        s.detach()?;
+        return Ok(false);
     }
     s.resume()?;
     let Some(thread) = wait(&mut s, o.timeout, true)? else {
@@ -211,6 +219,17 @@ mod tests {
         std::fs::create_dir_all(root.join("lib/a/c")).unwrap();
         std::fs::write(root.join("lib/a/c/Main.kt"), "package a.c\n").unwrap();
         assert!(resolve(file("Main.kt"), &root).is_err());
+
+        // With a synced model only its source roots count, so lib/ no longer makes it ambiguous.
+        let model = format!(
+            r#"{{"model":{{"agp":null,"errors":[],"modules":[{{"path":":app","kind":"APPLICATION","namespace":null,
+            "variants":[],"sources":[{:?}],"res":[],"manifest":null}}]}},"files":[],"failed":null}}"#,
+            root.join("app/src/main/java")
+        );
+        std::fs::create_dir_all(root.join(".kiln")).unwrap();
+        std::fs::write(root.join(".kiln/model.json"), model).unwrap();
+        assert!(kiln_android::sync::load(&root).and_then(|s| s.model).is_some());
+        assert_eq!(resolve(file("Main.kt"), &root).unwrap(), got);
         std::fs::remove_dir_all(&root).unwrap();
     }
 }
