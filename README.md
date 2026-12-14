@@ -81,6 +81,29 @@ target/Kiln.app/Contents/MacOS/kiln-app --project fixtures/hello
 
 The app also starts the MCP server on a random loopback port.
 
+## Install on other Macs (DMG)
+
+```sh
+scripts/dmg.sh        # target/Kiln-<version>-arm64.dmg, with Kiln.app and the kiln CLI inside
+```
+
+Testers drag Kiln.app to Applications. It needs an Apple-silicon Mac on macOS 11 or later, the
+Android SDK, and JDK 21 (or Android Studio, whose bundled JBR Kiln uses). The CLI is at
+`/Applications/Kiln.app/Contents/MacOS/kiln`.
+
+By default the app is signed ad hoc, so Gatekeeper blocks it on first open on other Macs. Testers
+allow it once, either way:
+
+- open it, then System Settings → Privacy & Security → Open Anyway;
+- or, in a terminal: `xattr -dr com.apple.quarantine /Applications/Kiln.app`.
+
+To skip that, sign with a Developer ID Application certificate and notarize:
+
+```sh
+xcrun notarytool store-credentials kiln-notary      # once: Apple ID, team, app-specific password
+KILN_SIGN_ID="Developer ID Application: <name> (<team>)" KILN_NOTARY_PROFILE=kiln-notary scripts/dmg.sh
+```
+
 ## Agents (MCP)
 
 ```sh
