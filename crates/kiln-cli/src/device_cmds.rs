@@ -21,15 +21,22 @@ pub enum Cmd {
 
 const RUN_FLAGS: [&str; 4] = ["--activity", "--debug", "--reinstall", "--session-install"];
 
-/// `shell <serial> <command…>`, before any other parsing: the command is passed verbatim, so
-/// its own options (`-l`, `-v`) stay its own.
-pub fn parse_shell(a: &[String]) -> Result<Option<Cmd>, String> {
-    match a {
-        [shell, serial, cmd @ ..] if shell == "shell" && !cmd.is_empty() => {
-            Ok(Some(Cmd::Shell { serial: serial.clone(), cmd: cmd.join(" ") }))
+/// `[--project P] [-v] shell <serial> <command…>`, before any other parsing: takes `shell…`
+/// off `a`, so the command's own options (`-l`, `-v`) stay its own.
+pub fn parse_shell(a: &mut Vec<String>) -> Result<Option<Cmd>, String> {
+    let mut i = 0;
+    while let Some(x) = a.get(i) {
+        match x.as_str() {
+            "--project" => i += 2,
+            "-v" | "--verbose" => i += 1,
+            "shell" => break,
+            _ => return Ok(None),
         }
-        [shell, ..] if shell == "shell" => Err("usage: kiln shell <serial> <command>".into()),
-        _ => Ok(None),
+    }
+    match &a.split_off(i.min(a.len()))[..] {
+        [_, serial, cmd @ ..] if !cmd.is_empty() => Ok(Some(Cmd::Shell { serial: serial.clone(), cmd: cmd.join(" ") })),
+        [] => Ok(None),
+        _ => Err("usage: kiln shell <serial> <command>".into()),
     }
 }
 
@@ -77,13 +84,16 @@ pub fn run(cmd: Cmd, root: &Path, verbose: bool) -> anyhow::Result<bool> {
         Cmd::Pid { serial, app_id } => {
             let env = env::detect(root)?;
             let serial = only_device(&env, serial)?;
-            let started = Instant::now();
+            if verbose {
+                // Each source on its own, to compare them.
+                let started = Instant::now();
+                let tracked = adb::track_app_pid(&env, &serial, &app_id, Duration::from_secs(2));
+                eprintln!("track-app: {tracked:?} in {} ms", started.elapsed().as_millis());
+                eprintln!("pidof: {:?}", adb::pidof(&env, &serial, &app_id));
+            }
             match adb::app_pid(&env, &serial, &app_id, Duration::from_secs(2)) {
                 Some(pid) => {
                     println!("{pid}");
-                    if verbose {
-                        eprintln!("found in {} ms", started.elapsed().as_millis());
-                    }
                     Ok(true)
                 }
                 None => {
@@ -196,12 +206,18 @@ mod tests {
 
     #[test]
     fn parses() {
-        assert_eq!(
-            parse_shell(&args("shell emulator-5554 ls -l /data")).unwrap(),
-            Some(Cmd::Shell { serial: "emulator-5554".into(), cmd: "ls -l /data".into() })
-        );
-        assert!(parse_shell(&args("shell emulator-5554")).is_err());
-        assert_eq!(parse_shell(&args("devices")).unwrap(), None);
+        let shell = |s: &str| {
+            let mut a = args(s);
+            parse_shell(&mut a).map(|c| (c, a))
+        };
+        let ls = Cmd::Shell { serial: "emulator-5554".into(), cmd: "ls -l /data".into() };
+        assert_eq!(shell("shell emulator-5554 ls -l /data").unwrap(), (Some(ls), vec![]));
+        let (c, rest) = shell("--project /p -v shell s echo -v").unwrap();
+        assert_eq!((c, rest), (Some(Cmd::Shell { serial: "s".into(), cmd: "echo -v".into() }), args("--project /p -v")));
+        assert!(shell("shell emulator-5554").is_err());
+        assert_eq!(shell("devices").unwrap(), (None, args("devices")));
+        assert_eq!(shell("run --activity shell").unwrap().0, None);
+        assert_eq!(shell("-v").unwrap(), (None, args("-v")));
         let p = |s: &str| parse(&mut args(s));
         assert_eq!(p("devices --watch").unwrap(), Some(Cmd::Watch));
         assert_eq!(p("devices").unwrap(), None);

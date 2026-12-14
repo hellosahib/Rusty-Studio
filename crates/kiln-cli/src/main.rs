@@ -82,15 +82,13 @@ fn take_opt(a: &mut Vec<String>, name: &str) -> Result<Option<String>, String> {
 }
 
 fn parse(mut a: Vec<String>) -> Result<Args, String> {
-    if let Some(cmd) = device_cmds::parse_shell(&a)? {
-        return Ok(Args { project: None, verbose: false, cmd: Cmd::Device(cmd) });
-    }
+    let shell = device_cmds::parse_shell(&mut a)?;
     let project = take_opt(&mut a, "--project")?.map(PathBuf::from);
     let verbose = take_flag(&mut a, "-v") | take_flag(&mut a, "--verbose");
     if take_flag(&mut a, "-h") | take_flag(&mut a, "--help") || a.first().is_some_and(|c| c == "help") {
         return Ok(Args { project, verbose, cmd: Cmd::Help });
     }
-    if let Some(cmd) = device_cmds::parse(&mut a)? {
+    if let Some(cmd) = shell.map_or_else(|| device_cmds::parse(&mut a), |c| Ok(Some(c)))? {
         return Ok(Args { project, verbose, cmd: Cmd::Device(cmd) });
     }
     let serial = take_opt(&mut a, "--serial")?;

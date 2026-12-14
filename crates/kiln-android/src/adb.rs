@@ -68,10 +68,11 @@ fn sock(env: &env::Env, timeout: Duration) -> io::Result<Conn> {
 }
 
 /// `cmd` in a device shell: shell v2 over the socket, else `adb shell` (whose exit status is
-/// the command's on shell-v2 devices).
+/// the command's on shell-v2 devices). The fallback runs only if the socket never handed the
+/// command over, so a command never runs twice.
 pub fn shell(env: &env::Env, serial: &str, cmd: &str) -> anyhow::Result<ShellOutput> {
-    if let Ok(out) = sock(env, TIMEOUT).and_then(|c| adbsock::shell(c, serial, cmd)) {
-        return Ok(out);
+    if let Ok(c) = sock(env, TIMEOUT).and_then(|c| adbsock::open_shell(c, serial, cmd)) {
+        return Ok(c.shell_output()?);
     }
     let out = adb_raw(env, Some(serial), &["shell", cmd], TIMEOUT)?;
     Ok(ShellOutput {
@@ -726,7 +727,9 @@ pub fn app_pid(env: &env::Env, serial: &str, app_id: &str, timeout: Duration) ->
         .or_else(|| pidof(env, serial, app_id))
 }
 
-fn track_app_pid(
+/// track-app alone, no pidof: `Ok(None)` when no process matched within `timeout` (or
+/// several unnamed ones share the package's uid).
+pub fn track_app_pid(
     env: &env::Env,
     serial: &str,
     app_id: &str,

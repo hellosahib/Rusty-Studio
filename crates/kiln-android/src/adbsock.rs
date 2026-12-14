@@ -199,11 +199,23 @@ pub fn read_shell_v2(r: &mut impl Read) -> io::Result<ShellOutput> {
 }
 
 /// `shell,v2,raw:<cmd>` on `serial`: stdout, stderr and the exit code. Stdin is closed at once.
-pub fn shell(mut c: Conn, serial: &str, cmd: &str) -> io::Result<ShellOutput> {
+pub fn shell(c: Conn, serial: &str, cmd: &str) -> io::Result<ShellOutput> {
+    open_shell(c, serial, cmd)?.shell_output()
+}
+
+/// The first half of [`shell`]: once this returns, the device has the command.
+pub fn open_shell(mut c: Conn, serial: &str, cmd: &str) -> io::Result<Conn> {
     c.transport(serial)?;
     c.request(&format!("shell,v2,raw:{cmd}"))?;
     c.0.write_all(&[CLOSE_STDIN, 0, 0, 0, 0])?;
-    read_shell_v2(&mut c.0)
+    Ok(c)
+}
+
+impl Conn {
+    /// The second half of [`shell`].
+    pub fn shell_output(mut self) -> io::Result<ShellOutput> {
+        read_shell_v2(&mut self.0)
+    }
 }
 
 /// `exec:<cmd>`: raw stdout, no exit code, until the device closes the stream.
@@ -523,5 +535,15 @@ mod tests {
             &format!("host-serial:{serial}:features"),
         );
         assert!(features.unwrap().contains("shell_v2"));
+        let devices = host_query(connect().unwrap(), "host:devices-l").unwrap();
+        assert!(devices.starts_with(&serial), "{devices}");
+        // The first track-app message decodes (it may list no process).
+        let mut got = None;
+        track_app(connect().unwrap(), &serial, &|| false, &mut |p| {
+            got = Some(p.len());
+            false
+        })
+        .unwrap();
+        assert!(got.is_some());
     }
 }
