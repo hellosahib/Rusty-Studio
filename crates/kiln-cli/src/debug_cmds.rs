@@ -57,8 +57,8 @@ fn parse(a: &[String]) -> Result<Opts> {
 fn resolve(at: Where, root: &Path) -> Result<Where> {
     let Where::File { name, .. } = at else { return Ok(at) };
     let file = Path::new(&name).file_name().map_or(name.clone(), |f| f.to_string_lossy().into_owned());
-    // The synced model's source roots when there is one, else the whole tree.
-    let roots = kiln_android::sync::load(root).and_then(|s| s.model).map(|m| m.modules.into_iter().flat_map(|m| m.sources).collect::<Vec<_>>());
+    // Every source set's roots (main, flavours, build types) from the synced model, else the tree.
+    let roots = kiln_android::sync::load(root).and_then(|s| s.model).map(|m| m.modules.iter().flat_map(|m| m.all_sources().map(Path::to_path_buf)).collect::<Vec<_>>());
     let paths = if name.contains('/') {
         vec![PathBuf::from(&name)]
     } else {

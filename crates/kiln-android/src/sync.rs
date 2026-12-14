@@ -107,10 +107,12 @@ impl Module {
     }
 
     /// Every java and kotlin directory of every source set.
+    /// Every source root of every source set; just main's for a model saved before source
+    /// sets were recorded.
     pub fn all_sources(&self) -> impl Iterator<Item = &Path> {
-        self.source_sets
-            .iter()
-            .flat_map(|s| s.sources.iter().map(PathBuf::as_path))
+        let sets = self.source_sets.iter().flat_map(|s| s.sources.iter());
+        let main = self.sources.iter().filter(|_| self.source_sets.is_empty());
+        sets.chain(main).map(PathBuf::as_path)
     }
 
     /// The variants that compile `file`.
