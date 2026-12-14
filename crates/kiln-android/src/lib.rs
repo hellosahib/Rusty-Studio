@@ -14,6 +14,7 @@ use kiln_proc::Supervisor;
 
 pub mod adb;
 pub mod adbsock;
+pub mod avd;
 pub mod build;
 pub mod delta;
 pub mod device;
