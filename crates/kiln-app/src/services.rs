@@ -9,10 +9,16 @@ use std::sync::mpsc::Sender;
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use kiln_android::adb::Device;
-use kiln_android::build::{Line, Problem, Severity};
+use anyhow::Context as _;
+use kiln_android::adb::{Device, JdwpForward};
+use kiln_android::build::{BuildResult, Line, Opts, OutputKind, Problem, Severity};
+use kiln_android::lint::LintReport;
 use kiln_android::logcat::{Entry, Filter};
-use kiln_android::{Ctx, adb, emulator, logcat, ops};
+use kiln_android::sync::{self, Model, State};
+use kiln_android::testrun::TestReport;
+use kiln_android::{Ctx, adb, emulator, lint, logcat, ops, testrun};
+
+use crate::xmlcomplete::{self, Intel};
 use kiln_mcp::HttpServer;
 use kiln_proc::{Kind, Supervisor};
 
@@ -47,6 +53,40 @@ pub struct RunSummary {
     pub app_id: Option<String>,
     pub serial: String,
     pub launch_ms: Option<u32>,
+    /// A debug launch: the app waits for a debugger on this forward.
+    pub debug: Option<JdwpForward>,
+}
+
+/// The run configuration: module, variant and output kind (`ops` defaults when None).
+#[derive(Clone, Debug, Default)]
+pub struct Config {
+    pub module: Option<String>,
+    pub variant: Option<String>,
+    pub kind: OutputKind,
+}
+
+impl Config {
+    pub fn opts(&self) -> Opts {
+        Opts { module: self.module.clone(), variant: self.variant.clone(), kind: self.kind, ..Default::default() }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Job {
+    Run,
+    Debug,
+    Build,
+    Test,
+    Lint,
+    Sync,
+}
+
+/// The result of a job other than Run and Debug.
+pub enum Done {
+    Build(BuildResult),
+    Test(TestReport),
+    Lint(LintReport),
+    Sync(sync::Report),
 }
 
 pub enum Ev {
@@ -59,6 +99,9 @@ pub enum Ev {
     /// Gradle printed BUILD SUCCESSFUL or BUILD FAILED; install and launch come next.
     BuildFinished(bool),
     RunDone(Result<RunSummary, String>),
+    JobDone(Result<Done, String>),
+    SyncState(State, Option<Model>),
+    Xml(Arc<Intel>),
     Log(Entry),
     Mem(Vec<(Kind, u64)>),
     Note(String),
@@ -116,7 +159,11 @@ impl Services {
             if let Some(n) = total {
                 let _ = tx.send(Ev::BuildTotal(n));
             }
+            let ctx = opened.as_ref().ok().map(|o| o.ctx.clone());
             let _ = tx.send(Ev::Opened(opened.map_err(|e| format!("{e:#}"))));
+            if let Some(ctx) = ctx {
+                send_state(&ctx, &tx);
+            }
         });
     }
 
@@ -138,7 +185,9 @@ impl Services {
         }
     }
 
-    pub fn run(&self, serial: Option<String>, cancel: Arc<AtomicBool>) {
+    /// Run, Debug, Build, Test, Lint or Sync on a worker thread. One at a time: the caller
+    /// guards on its building state, so two gradlews never overlap.
+    pub fn job(&self, job: Job, cfg: Config, serial: Option<String>, cancel: Arc<AtomicBool>) {
         let tx = self.tx.clone();
         if let Some(m) = self.mock {
             let root = self.root.clone();
@@ -150,28 +199,71 @@ impl Services {
             return;
         };
         thread::spawn(move || {
-            let mut on_line = |raw: &str, line: &Line| {
+            let tx2 = tx.clone();
+            let mut on_line = move |raw: &str, line: &Line| {
                 let (task, problem) = match line {
                     Line::Task(t) => (Some(t.path.clone()), None),
                     Line::Problem(p) => (None, Some(p.clone())),
                     Line::Finished { success } => {
-                        let _ = tx.send(Ev::BuildFinished(*success));
+                        let _ = tx2.send(Ev::BuildFinished(*success));
                         (None, None)
                     }
                     _ => (None, None),
                 };
-                let _ = tx.send(Ev::BuildLine { text: raw.to_string(), task, problem });
+                let _ = tx2.send(Ev::BuildLine { text: raw.to_string(), task, problem });
             };
-            let res = ops::run(&ctx, &Default::default(), serial.as_deref(), &cancel, &mut on_line).map(|r| RunSummary {
-                success: r.build.success,
-                cancelled: r.build.cancelled,
-                duration_ms: r.build.duration_ms,
-                problems: r.build.problems,
-                app_id: r.build.application_id.or_else(|| ctx.project.application_id.clone()),
-                serial: r.serial,
-                launch_ms: r.launch.and_then(|l| l.total_time_ms).filter(|ms| *ms > 0),
-            });
-            let _ = tx.send(Ev::RunDone(res.map_err(|e| format!("{e:#}"))));
+            let (module, variant) = (cfg.module.as_deref(), cfg.variant.as_deref());
+            let err = |e: anyhow::Error| format!("{e:#}");
+            let done = match job {
+                Job::Run | Job::Debug => {
+                    let res = if job == Job::Run {
+                        ops::run(&ctx, &cfg.opts(), serial.as_deref(), &cancel, &mut on_line).map(|r| summary(&ctx, r.build, r.serial, r.launch, None))
+                    } else {
+                        debug_run(&ctx, &cfg, serial.as_deref(), &cancel, &mut on_line)
+                    };
+                    let _ = tx.send(Ev::RunDone(res.map_err(err)));
+                    return send_state(&ctx, &tx);
+                }
+                Job::Build => ops::build(&ctx, &cfg.opts(), &cancel, &mut on_line).map(|(b, _)| Done::Build(b)),
+                Job::Test => testrun::run(&ctx, module, variant, false, &cancel, &mut on_line).map(Done::Test),
+                Job::Lint => lint::run(&ctx, module, variant, &cancel, &mut on_line).map(Done::Lint),
+                Job::Sync => sync::run(&ctx, &cancel, &mut on_line).map(Done::Sync),
+            };
+            let _ = tx.send(Ev::JobDone(done.map_err(err)));
+            send_state(&ctx, &tx);
+        });
+    }
+
+    /// Re-read the sync state (hashes the build files, so off the UI thread).
+    pub fn sync_state(&self) {
+        let (Some(ctx), None) = (self.ctx.clone(), self.mock) else { return };
+        let tx = self.tx.clone();
+        thread::spawn(move || send_state(&ctx, &tx));
+    }
+
+    /// Load the platform schema and the resource index, the first time an XML file opens and
+    /// after a resource file is saved.
+    pub fn load_xml(&self) {
+        let Some(ctx) = self.ctx.clone() else { return };
+        let tx = self.tx.clone();
+        thread::spawn(move || {
+            let dirs = xmlcomplete::res_dirs(&ctx.project.root);
+            let intel = Intel::load(&ctx.env.sdk, &dirs);
+            eprintln!("kiln-app: XML schema {} attributes, {} resources", intel.schema.attrs.len(), intel.res.entries.len());
+            let _ = tx.send(Ev::Xml(Arc::new(intel)));
+        });
+    }
+
+    /// Remove a debug session's forward (adb call, so off the UI thread).
+    pub fn end_debug(&self, fwd: JdwpForward) {
+        let tx = self.tx.clone();
+        thread::spawn(move || {
+            let port = fwd.port;
+            let note = match fwd.remove() {
+                Ok(()) => format!("Removed debugger forward tcp:{port}"),
+                Err(e) => format!("adb forward --remove tcp:{port}: {e:#}"),
+            };
+            let _ = tx.send(Ev::Note(note));
         });
     }
 
@@ -222,6 +314,39 @@ impl Services {
     }
 }
 
+fn send_state(ctx: &Ctx, tx: &Sender<Ev>) {
+    let (state, model) = sync::state(&ctx.project.root);
+    let _ = tx.send(Ev::SyncState(state, model));
+}
+
+fn summary(ctx: &Ctx, b: BuildResult, serial: String, launch: Option<adb::Launch>, debug: Option<JdwpForward>) -> RunSummary {
+    RunSummary {
+        success: b.success,
+        cancelled: b.cancelled,
+        duration_ms: b.duration_ms,
+        problems: b.problems,
+        app_id: b.application_id.or_else(|| ctx.project.application_id.clone()),
+        serial,
+        launch_ms: launch.and_then(|l| l.total_time_ms).filter(|ms| *ms > 0),
+        debug,
+    }
+}
+
+/// Build the APK for the device, install, then `am start -D` with a JDWP forward (as `kiln run
+/// --debug` does).
+fn debug_run(ctx: &Ctx, cfg: &Config, serial: Option<&str>, cancel: &AtomicBool, on_line: &mut dyn FnMut(&str, &Line)) -> anyhow::Result<RunSummary> {
+    let device = ops::pick_device(ctx, serial)?;
+    let opts = Opts { kind: OutputKind::Apk, device_api: device.api, device_abi: device.abi.clone(), ..cfg.opts() };
+    let (b, _) = ops::build(ctx, &opts, cancel, on_line)?;
+    if !b.success || cancel.load(Ordering::Relaxed) {
+        return Ok(summary(ctx, b, device.serial, None, None));
+    }
+    let app_id = b.application_id.clone().context("no application id: set a literal applicationId")?;
+    adb::install(&ctx.env, &device.serial, &b.apks, &app_id)?;
+    let (launch, fwd) = adb::launch_debug(&ctx.env, &device.serial, &app_id, None)?;
+    Ok(summary(ctx, b, device.serial, Some(launch), Some(fwd)))
+}
+
 /// One footprint chip per daemon, emulator and logcat in the ledger, every 2 s.
 fn memory_loop(sup: Arc<Supervisor>, tx: Sender<Ev>) {
     loop {
@@ -262,7 +387,7 @@ fn mock_run(m: Mock, root: &Path, cancel: &AtomicBool, tx: Sender<Ev>) {
     let tasks = ["preBuild", "generateDebugBuildConfig", "processDebugResources", "compileDebugKotlin", "dexBuilderDebug", "packageDebug", "assembleDebug"];
     for i in 0..36 {
         if cancel.load(Ordering::Relaxed) {
-            let _ = tx.send(Ev::RunDone(Ok(RunSummary { success: false, cancelled: true, duration_ms: start.elapsed().as_millis() as u64, problems: vec![], app_id: None, serial: String::new(), launch_ms: None })));
+            let _ = tx.send(Ev::RunDone(Ok(RunSummary { success: false, cancelled: true, duration_ms: start.elapsed().as_millis() as u64, problems: vec![], app_id: None, serial: String::new(), launch_ms: None, debug: None })));
             return;
         }
         thread::sleep(Duration::from_millis(150));
@@ -289,6 +414,7 @@ fn mock_run(m: Mock, root: &Path, cancel: &AtomicBool, tx: Sender<Ev>) {
         app_id: Some("dev.kiln.hello".into()),
         serial: "emulator-5554".into(),
         launch_ms: (!fail).then_some(848),
+        debug: None,
     })));
 }
 

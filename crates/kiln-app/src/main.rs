@@ -1,4 +1,4 @@
-//! Kiln desktop app (gpui). `kiln-app [--project <path>] [--run] [--mock ok|fail|nodevice] [--expect-log <text>]`.
+//! Kiln desktop app (gpui). See `usage()` for the command line.
 
 mod buffer;
 mod editor;
@@ -9,28 +9,49 @@ mod services;
 mod theme;
 mod tree;
 mod workspace;
+mod xmlcomplete;
 
 use std::path::PathBuf;
 
-use gpui::{App, Bounds, KeyBinding, TitlebarOptions, WindowBounds, WindowOptions, point, prelude::*, px, size};
+use gpui::{App, Bounds, KeyBinding, Menu, MenuItem, TitlebarOptions, WindowBounds, WindowOptions, point, prelude::*, px, size};
 
-use crate::services::Mock;
+use crate::services::{Job, Mock};
 use crate::theme::Theme;
-use crate::workspace::{Quit, Run, Stop, Workspace, palette_for};
+use crate::workspace::{Auto, Build, Debug, Lint, Quit, Run, Stop, Sync, Test, Workspace, palette_for};
 
 fn main() {
     let mut project = None;
-    let mut run = false;
+    let mut auto = Auto::default();
     let mut mock = None;
     let mut expect = None;
     let mut args = std::env::args().skip(1);
+    let job = |j: Job, quit: bool, auto: &mut Auto| {
+        auto.job = Some(j);
+        auto.quit_when_done = quit;
+    };
     while let Some(a) = args.next() {
+        let mut value = || args.next().unwrap_or_else(|| usage());
         match a.as_str() {
-            "--project" => project = args.next().map(PathBuf::from),
-            "--run" => run = true,
-            "--expect-log" => expect = Some(args.next().unwrap_or_else(|| usage())),
+            "--project" => project = Some(PathBuf::from(value())),
+            "--run" => job(Job::Run, false, &mut auto),
+            "--debug" => job(Job::Debug, false, &mut auto),
+            "--build" => job(Job::Build, true, &mut auto),
+            "--build-aab" => {
+                auto.aab = true;
+                job(Job::Build, true, &mut auto)
+            }
+            "--test" => {
+                auto.module = Some(value());
+                job(Job::Test, true, &mut auto)
+            }
+            "--lint" => job(Job::Lint, true, &mut auto),
+            "--sync" => job(Job::Sync, true, &mut auto),
+            "--module" => auto.module = Some(value()),
+            "--variant" => auto.variant = Some(value()),
+            "--complete" => auto.complete = Some(parse_pos(&value()).unwrap_or_else(|| usage())),
+            "--expect-log" => expect = Some(value()),
             "--mock" => {
-                mock = args.next().as_deref().and_then(Mock::parse);
+                mock = Mock::parse(&value());
                 if mock.is_none() {
                     usage();
                 }
@@ -39,7 +60,12 @@ fn main() {
         }
     }
     fn usage() -> ! {
-        eprintln!("usage: kiln-app [--project <path>] [--run] [--mock ok|fail|nodevice] [--expect-log <text>]");
+        eprintln!(
+            "usage: kiln-app [--project <path>] [--module <:m>] [--variant <v>]\n\
+             \x20      [--run | --debug | --build | --build-aab | --test <:module> | --lint | --sync]\n\
+             \x20      [--complete <file>:<line>:<col>] [--mock ok|fail|nodevice] [--expect-log <text>]\n\
+             --build, --build-aab, --test, --lint and --sync quit when done, with 0 on success."
+        );
         std::process::exit(2);
     }
 
@@ -58,6 +84,21 @@ fn main() {
             KeyBinding::new("cmd-r", Run, None),
             KeyBinding::new("cmd-.", Stop, None),
             KeyBinding::new("cmd-q", Quit, None),
+            KeyBinding::new("cmd-b", Build, None),
+            KeyBinding::new("cmd-u", Test, None),
+        ]);
+        cx.set_menus([
+            Menu::new("Kiln").items([MenuItem::action("Quit Kiln", Quit)]),
+            Menu::new("Product").items([
+                MenuItem::action("Run", Run),
+                MenuItem::action("Run with Debugger Port", Debug),
+                MenuItem::action("Build", Build),
+                MenuItem::action("Run Unit Tests", Test),
+                MenuItem::action("Run Lint", Lint),
+                MenuItem::action("Stop", Stop),
+                MenuItem::separator(),
+                MenuItem::action("Sync Project", Sync),
+            ]),
         ]);
         cx.on_window_closed(|cx, _| cx.quit()).detach();
         let bounds = Bounds::centered(None, size(px(1440.), px(880.)), cx);
@@ -75,10 +116,17 @@ fn main() {
             },
             move |window, cx| {
                 cx.set_global(Theme(palette_for(window)));
-                cx.new(|cx| Workspace::new(project, run, mock, expect, window, cx))
+                cx.new(|cx| Workspace::new(project, auto, mock, expect, window, cx))
             },
         )
         .detach();
         cx.activate(true);
     });
+}
+
+/// `<file>:<line>:<col>`, 1-based.
+fn parse_pos(s: &str) -> Option<(PathBuf, usize, usize)> {
+    let (rest, col) = s.rsplit_once(':')?;
+    let (file, line) = rest.rsplit_once(':')?;
+    Some((PathBuf::from(file), line.parse().ok()?, col.parse().ok()?))
 }
