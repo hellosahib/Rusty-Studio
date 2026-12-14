@@ -242,17 +242,24 @@ pub fn command_line(
 #[derive(Debug, PartialEq)]
 pub enum Event {
     Line(String),
-    /// "Review licenses that have not been accepted (y/N)?": answering y only shows them.
+    /// "N of M SDK package licenses not accepted.", which sdkmanager follows with "Review
+    /// licenses that have not been accepted (y/N)?": answering y only shows them.
     Review,
-    /// "Accept? (y/N): " after a licence's text.
+    /// A licence's full text: sdkmanager now waits on "Accept? (y/N): ".
     Licence {
         id: String,
         text: String,
     },
 }
 
-/// Splits sdkmanager's output into lines and licence prompts. Observed on cmdline-tools 19.0
-/// (`--licenses`, prompts answered n): each licence is
+/// The prompts sdkmanager prints without a newline; they are dropped from the output.
+const PROMPTS: [&str; 2] = [
+    "Accept? (y/N): ",
+    "Review licenses that have not been accepted (y/N)? ",
+];
+
+/// Splits sdkmanager's output into lines and licence prompts. Observed on cmdline-tools 19.0,
+/// every prompt answered n: each licence is
 ///
 /// ```text
 /// 1/8: License android-sdk-license:
@@ -262,14 +269,14 @@ pub enum Event {
 /// Accept? (y/N):
 /// ```
 ///
-/// and the prompt has no newline after it, so this works on raw chunks, not lines. During an
-/// install the header has no `1/8: ` counter (from sdkmanager's source, not observed).
+/// With `--licenses` the header carries the `1/8: ` counter. During an install it has none and
+/// follows a progress bar after a `\r`, and "Accept? (y/N): " is not flushed until sdkmanager
+/// has read the answer. So the licence is complete, and answerable, at its closing dashes.
 #[derive(Default)]
 pub struct LicenceParser {
     tail: String,
     id: String,
     text: Option<Vec<String>>,
-    in_text: bool,
 }
 
 impl LicenceParser {
@@ -278,45 +285,56 @@ impl LicenceParser {
         let mut ev = Vec::new();
         while let Some(nl) = self.tail.find('\n') {
             let line: String = self.tail.drain(..=nl).collect();
-            self.line(line.trim_end_matches(['\n', '\r']), &mut ev);
-        }
-        if self.tail.ends_with("Accept? (y/N): ") && !self.id.is_empty() {
-            let text = self.text.take().unwrap_or_default().join("\n");
-            ev.push(Event::Licence {
-                id: std::mem::take(&mut self.id),
-                text,
-            });
-            self.tail.clear();
-        } else if self.tail.starts_with("Review licenses") && self.tail.ends_with("(y/N)? ") {
-            ev.push(Event::Review);
-            self.tail.clear();
+            self.line(&line, &mut ev);
         }
         ev
     }
 
     /// Output left without a newline at the end.
     pub fn finish(&mut self) -> Option<String> {
-        Some(std::mem::take(&mut self.tail)).filter(|t| !t.is_empty())
+        let t = std::mem::take(&mut self.tail);
+        Some(visible(&t).to_string()).filter(|t| !t.is_empty())
     }
 
     fn line(&mut self, line: &str, ev: &mut Vec<Event>) {
+        let line = visible(line.trim_end_matches(['\n', '\r']));
         let dashes = line.len() >= 10 && line.bytes().all(|b| b == b'-');
-        if self.in_text {
-            if dashes {
-                self.in_text = false;
-            } else if let Some(t) = &mut self.text {
-                t.push(line.to_string());
+        match &mut self.text {
+            Some(text) if dashes => {
+                let text = text.join("\n");
+                self.text = None;
+                ev.push(Event::Licence {
+                    id: std::mem::take(&mut self.id),
+                    text,
+                });
             }
-        } else if let Some(id) = licence_header(line) {
-            self.id = id.to_string();
-            self.text = None;
-        } else if dashes && !self.id.is_empty() && self.text.is_none() {
-            self.in_text = true;
-            self.text = Some(Vec::new());
-        } else {
-            ev.push(Event::Line(line.to_string()));
+            Some(text) => text.push(line.to_string()),
+            None if dashes && !self.id.is_empty() => self.text = Some(Vec::new()),
+            None => match licence_header(line) {
+                Some(id) => self.id = id.to_string(),
+                None if line.is_empty() => {}
+                None => {
+                    ev.push(Event::Line(line.to_string()));
+                    if line.starts_with(|c: char| c.is_ascii_digit())
+                        && line.contains(" SDK package licens")
+                        && line.ends_with("not accepted.")
+                    {
+                        ev.push(Event::Review);
+                    }
+                }
+            },
         }
     }
+}
+
+/// What a terminal would show of a line: the part after the last `\r` (progress bars redraw
+/// with it), without the prompts printed ahead of it.
+fn visible(line: &str) -> &str {
+    let mut l = line.rsplit('\r').next().unwrap_or(line);
+    while let Some(rest) = PROMPTS.iter().find_map(|p| l.strip_prefix(p)) {
+        l = rest;
+    }
+    l
 }
 
 /// `License <id>:`, optionally after a `3/8: ` counter.
@@ -334,10 +352,10 @@ fn licence_header(line: &str) -> Option<&str> {
     (!id.is_empty() && !id.contains(char::is_whitespace)).then_some(id)
 }
 
-/// Run `cmd` (sdkmanager), passing its output to `out` line by line. Every licence prompt goes
-/// to `accept(id, text)`, and Kiln writes `y` only when it returns true; nothing is ever
-/// accepted on the user's behalf. The review question gets `y`, which only shows the licences.
-/// A prompt this does not recognise is not answered, so the tool waits until it is stopped.
+/// Run `cmd` (sdkmanager), passing its output to `out` line by line. Every licence goes to
+/// `accept(id, text)`, and Kiln writes `y` only when it returns true; nothing is ever accepted
+/// on the user's behalf. The review question gets `y`, which only shows the licences. A prompt
+/// this does not recognise is not answered, so the tool waits until it is stopped.
 pub fn run_with_licences(
     mut cmd: Command,
     accept: &mut dyn FnMut(&str, &str) -> bool,
@@ -897,25 +915,26 @@ mod tests {
     }
 
     #[test]
-    fn licence_parser_handles_split_chunks() {
+    fn licence_parser_handles_both_framings() {
+        // `--licenses` framing, then install framing: header after a progress bar's \r, and no
+        // "Accept?" until the answer has been read.
         let out = "2 of 2 SDK package licenses not accepted.\nReview licenses that have not been accepted (y/N)? \
                    \n1/2: License lic-a:\n---------------------------------------\nText A\n\nline 3\n\
-                   ---------------------------------------\nAccept? (y/N): \nLicense lic-b:\n\
-                   ---------------------------------------\nB\n---------------------------------------\nAccept? (y/N): done\n";
-        // Feed one byte at a time: prompts must still be found at the tail.
+                   ---------------------------------------\nAccept? (y/N): \n[==   ] 10% Computing updates...  \rLicense lic-b:\n\
+                   ---------------------------------------\nB\n---------------------------------------\n";
+        // One byte at a time: nothing may depend on how reads split the output.
         let mut p = LicenceParser::default();
-        let ev: Vec<Event> = out.chars().flat_map(|c| p.feed(&c.to_string())).collect();
+        let mut ev: Vec<Event> = out.chars().flat_map(|c| p.feed(&c.to_string())).collect();
+        ev.extend(p.feed("Accept? (y/N): done\n"));
         assert_eq!(
             ev,
             [
                 Event::Line("2 of 2 SDK package licenses not accepted.".into()),
                 Event::Review,
-                Event::Line(String::new()),
                 Event::Licence {
                     id: "lic-a".into(),
                     text: "Text A\n\nline 3".into()
                 },
-                Event::Line(String::new()),
                 Event::Licence {
                     id: "lic-b".into(),
                     text: "B".into()
@@ -923,11 +942,13 @@ mod tests {
                 Event::Line("done".into()),
             ]
         );
+        assert_eq!(p.feed("Accept? (y/N): "), []);
+        assert_eq!(p.finish(), None);
         assert_eq!(licence_header("License Agreement text:"), None);
     }
 
-    /// A fake sdkmanager that prints the observed prompt framing with `printf` (no newline after
-    /// the prompts) and records each answer it reads.
+    /// A fake sdkmanager that prints the observed framings with `printf` (no newline after the
+    /// prompts; the install prompt only after its read) and records each answer it reads.
     #[test]
     fn licence_driver_answers_only_what_the_callback_accepts() {
         let dir = tempdir("lic");
@@ -941,8 +962,9 @@ printf '2 of 2 SDK package licenses not accepted.\nReview licenses that have not
 read a; echo "review=$a" >> "$1"
 printf '\n1/2: License lic-a:\n%s\nText A\n%s\nAccept? (y/N): ' $dashes $dashes
 read a; echo "lic-a=$a" >> "$1"
-printf '\n2/2: License lic-b:\n%s\nText B\n%s\nAccept? (y/N): ' $dashes $dashes
-read a; echo "lic-b=$a" >> "$1"
+# Install framing: progress bar, \r, header; the prompt is printed only after the read.
+printf '\n[==  ] 10%% Computing updates...  \rLicense lic-b:\n%s\nText B\n%s\n' $dashes $dashes
+read a; printf 'Accept? (y/N): '; echo "lic-b=$a" >> "$1"
 echo "1 license not accepted" >&2
 "#,
         )
