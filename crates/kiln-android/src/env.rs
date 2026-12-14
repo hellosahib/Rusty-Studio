@@ -42,8 +42,8 @@ impl std::fmt::Debug for Env {
 
 /// SDK: local.properties sdk.dir, then ANDROID_HOME / ANDROID_SDK_ROOT, then
 /// ~/Library/Android/sdk. JDK, first hit wins: gradle/gradle-daemon-jvm.properties,
-/// org.gradle.java.home, .idea/gradle.xml gradleJvm, `java_home -v 21` (verified 21), then
-/// `-v 17` (verified) with a warning, else error.
+/// org.gradle.java.home, .idea/gradle.xml gradleJvm, `java_home -v 21` (verified 21), Android
+/// Studio's bundled JBR 21 (D5), then `-v 17` (verified) with a warning, else error.
 pub fn detect(project_root: &Path) -> anyhow::Result<Env> {
     let mut warnings = Vec::new();
     let vars = match login_env() {
@@ -189,6 +189,9 @@ fn find_jdk(
     if let Some(h) = java_home_v(21) {
         return Ok((h, 21, "java_home -v 21".into()));
     }
+    if let Some(h) = studio_jbr(&[PathBuf::from("/Applications"), home().join("Applications")]) {
+        return Ok((h, 21, "Android Studio JBR".into()));
+    }
     if let Some(h) = java_home_v(17) {
         warnings.push("JDK 21 not found; building with JDK 17".into());
         return Ok((h, 17, "java_home -v 17".into()));
@@ -206,6 +209,25 @@ fn java_home_v(n: u32) -> Option<PathBuf> {
     .ok()?;
     let home = PathBuf::from(String::from_utf8_lossy(&out.stdout).trim());
     (out.status.success() && release_major(&home) == Some(n)).then_some(home)
+}
+
+/// The JBR 21 bundled in `Android Studio*.app` under `dirs`, stable Studio first, then other
+/// channels by name. A JBR whose `release` file is not 21 is skipped.
+fn studio_jbr(dirs: &[PathBuf]) -> Option<PathBuf> {
+    let mut apps: Vec<PathBuf> = dirs
+        .iter()
+        .filter_map(|d| fs::read_dir(d).ok())
+        .flatten()
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .filter(|p| {
+            let n = p.file_name().unwrap_or_default().to_string_lossy();
+            n.starts_with("Android Studio") && n.ends_with(".app")
+        })
+        .collect();
+    apps.sort_by_key(|p| (!p.ends_with("Android Studio.app"), p.clone()));
+    apps.into_iter()
+        .map(|a| a.join("Contents/jbr/Contents/Home"))
+        .find(|h| release_major(h) == Some(21))
 }
 
 fn release_major(home: &Path) -> Option<u32> {
@@ -305,6 +327,25 @@ mod tests {
         };
         let s = format!("{e:?}");
         assert!(!s.contains("hunter2") && !s.contains("SECRET"), "{s}");
+    }
+
+    #[test]
+    fn studio_jbr_prefers_stable_and_checks_release() {
+        let dir = std::env::temp_dir().join(format!("kiln-jbr-{}", std::process::id()));
+        let jbr = |app: &str, v: &str| {
+            let h = dir.join(app).join("Contents/jbr/Contents/Home");
+            fs::create_dir_all(&h).unwrap();
+            fs::write(h.join("release"), format!("JAVA_VERSION=\"{v}\"\n")).unwrap();
+            h
+        };
+        assert_eq!(studio_jbr(std::slice::from_ref(&dir)), None);
+        let preview = jbr("Android Studio Preview.app", "21.0.10");
+        assert_eq!(studio_jbr(std::slice::from_ref(&dir)), Some(preview.clone()));
+        jbr("Android Studio.app", "17.0.9");
+        assert_eq!(studio_jbr(std::slice::from_ref(&dir)), Some(preview), "17 is skipped");
+        let stable = jbr("Android Studio.app", "21.0.6");
+        assert_eq!(studio_jbr(std::slice::from_ref(&dir)), Some(stable));
+        let _ = fs::remove_dir_all(&dir);
     }
 
     /// On a machine with a JDK, detection resolves one whose release file matches its rung.

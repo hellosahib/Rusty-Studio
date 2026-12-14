@@ -138,9 +138,9 @@ of M1 (toolbelt) and a thin part of M2 (editor shell).
 
 Each of these is recorded in `docs/decisions.md`, with the safer default chosen.
 
-1. **D5, JDK.** This Mac has no JDK 21 that `java_home` can find; `java_home -v 21` silently
-   returns JDK 17. Kiln checks each candidate's `release` file and falls back to 17 with a warning.
-   Android Studio bundles a JBR 21, but the spec's ladder doesn't include it. Should it?
+1. **D5, JDK. Decided: use Android Studio's JBR 21.** `java_home -v 21` silently returns JDK 17
+   on this Mac. Kiln now takes Studio's bundled JBR 21 before falling back to 17, and the fixture
+   builds with it (11.6 s with a new daemon).
 2. **D8, logcat ring.** The spec's 200,000 entries and ≤ 16 MB can't both hold with real lines of
    about 110 bytes. Memory wins, which keeps about 100k lines. Is that enough?
 3. **D3, crates.** The spec says one crate until compile times force a split. The team brief said

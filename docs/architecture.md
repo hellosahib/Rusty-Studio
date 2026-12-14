@@ -46,7 +46,8 @@ this slice needs (see `docs/decisions.md`).
 - SDK: `local.properties` `sdk.dir`, then `ANDROID_HOME`/`ANDROID_SDK_ROOT`, then
   `~/Library/Android/sdk`.
 - Gradle's JDK, first hit wins: `gradle/gradle-daemon-jvm.properties`, `org.gradle.java.home`,
-  `.idea/gradle.xml` `gradleJvm`, `/usr/libexec/java_home -v 21`, then `-v 17` with a warning.
+  `.idea/gradle.xml` `gradleJvm`, `/usr/libexec/java_home -v 21`, Android Studio's bundled JBR 21
+  (D5), then `-v 17` with a warning.
   Each candidate's major version is read from its `release` file: on this Mac `java_home -v 21`
   exits 0 and prints a JDK 17 home.
 - Children get the login-shell environment (`$SHELL -l -i -c '/usr/bin/env -0'`, 5 s timeout),

@@ -39,14 +39,17 @@ every step stays a command a user could run by hand.
 
 - Reopen: device hotplug in the UI, and a faster logcat path.
 
-## D5. Studio's bundled JBR 21 is not in the JDK ladder
+## D5. Android Studio's bundled JBR 21 is a rung of the JDK ladder
 
 On this Mac, `/usr/libexec/java_home -v 21` exits 0 and prints a JDK 17 home. Kiln reads each
-candidate's `release` file and accepts only the version it asked for. Android Studio ships a
-JBR 21, but the spec's ladder does not include it, so Kiln does not use it silently: it falls back
-to JDK 17 with a warning.
+candidate's `release` file and accepts only the version it asked for.
 
-- Owner question: should the ladder include Android Studio's bundled JBR?
+- Owner decision (2026-12-15): use Android Studio's JBR 21. It sits after `java_home -v 21` and
+  before the JDK 17 fallback.
+- Kiln looks in `/Applications` and `~/Applications` for `Android Studio*.app`, stable Studio
+  first, then other channels by name, and takes the first JBR whose `release` says 21.
+- `kiln env` names the rung as "Android Studio JBR". On this Mac it picks the Preview's JBR 21.0.10,
+  and the fixture builds with it.
 
 ## D6. MCP hand-rolled over JSON-RPC
 

@@ -25,8 +25,8 @@ See [`docs/architecture.md`](docs/architecture.md) for how the crates fit togeth
   Metal Toolchain is not needed.
 - An Android SDK at `~/Library/Android/sdk`, or `ANDROID_HOME`, or `sdk.dir` in
   `local.properties`.
-- A JDK 21 or 17 that `/usr/libexec/java_home` can find. Kiln prefers 21 and falls back to 17 with
-  a warning.
+- JDK 21: one that `/usr/libexec/java_home` can find, or the JBR bundled with Android Studio.
+  Kiln falls back to JDK 17 with a warning.
 
 ## Build
 
