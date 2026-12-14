@@ -16,6 +16,7 @@ pub mod adb;
 pub mod adbsock;
 pub mod build;
 pub mod delta;
+pub mod device;
 pub mod emulator;
 pub mod env;
 pub mod lint;
