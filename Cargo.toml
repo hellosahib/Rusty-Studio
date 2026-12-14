@@ -28,3 +28,9 @@ panic = "abort"      # spec: a caught panic could leave shared state half-change
 lto = "thin"
 codegen-units = 4
 strip = true
+
+# PNG decode and scaling for the Running Devices view is ~600 ms a frame unoptimised.
+[profile.dev.package.image]
+opt-level = 3
+[profile.dev.package.png]
+opt-level = 3
