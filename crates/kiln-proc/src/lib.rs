@@ -6,10 +6,11 @@
 //! caused (the Gradle and Kotlin daemons) are recorded with [`Supervisor::adopt`].
 //!
 //! The ledger is shared by every Kiln process of this user (the CLI, the app, `kiln mcp`), so
-//! every read-modify-write holds an `flock` on the ledger file.
+//! every read-modify-write holds an `flock` on `ledger.json.lock` and replaces the ledger by an
+//! fsynced rename, so a crash leaves the old or the new ledger, never half of each.
 
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, Read, Seek, Write};
+use std::io::{self, Write};
 use std::mem::{MaybeUninit, size_of};
 use std::os::fd::AsRawFd;
 use std::os::unix::process::CommandExt;
@@ -271,32 +272,56 @@ impl Supervisor {
         })
     }
 
-    /// Read-modify-write under `flock(LOCK_EX)`. Never call it from inside `f`: each call opens
-    /// its own fd, so nesting deadlocks.
+    /// Read-modify-write under `flock(LOCK_EX)` on `ledger.json.lock`. Never call it from inside
+    /// `f`: each call opens its own fd, so nesting deadlocks.
     fn with_ledger<R>(&self, f: impl FnOnce(&mut Vec<Entry>) -> R) -> io::Result<R> {
-        let mut file = OpenOptions::new()
-            .read(true)
+        // The lock lives on its own stable file, so ledger.json itself can be replaced by rename.
+        let lock_file = OpenOptions::new()
             .write(true)
             .create(true)
             .truncate(false)
-            .open(&self.ledger)?;
-        lock(&file)?;
-        let mut text = String::new();
-        file.read_to_string(&mut text)?;
-        let before: Vec<Entry> = if text.trim().is_empty() {
-            Vec::new()
-        } else {
-            serde_json::from_str(&text)?
+            .open(self.sibling(".lock"))?;
+        lock(&lock_file)?;
+        let before: Vec<Entry> = match fs::read(&self.ledger) {
+            Ok(b) if b.trim_ascii().is_empty() => Vec::new(),
+            Ok(b) => match serde_json::from_slice(&b) {
+                Ok(v) => v,
+                Err(e) => {
+                    // Unknown ownership: set it aside and start empty, so nothing in it is ever
+                    // signalled (its pids may have been reused).
+                    let ts = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .unwrap_or_default()
+                        .as_secs();
+                    let aside = self.sibling(&format!(".corrupt-{ts}"));
+                    fs::rename(&self.ledger, &aside)?;
+                    eprintln!("kiln: unreadable ledger ({e}) moved to {}", aside.display());
+                    Vec::new()
+                }
+            },
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Vec::new(),
+            Err(e) => return Err(e),
         };
         let mut entries = before.clone();
         let r = f(&mut entries);
         if entries != before {
-            // In place, not write-and-rename: the lock lives on this inode.
-            file.set_len(0)?;
-            file.rewind()?;
+            let tmp = self.sibling(".tmp");
+            let mut file = File::create(&tmp)?;
             file.write_all(&serde_json::to_vec_pretty(&entries)?)?;
+            file.sync_all()?;
+            fs::rename(&tmp, &self.ledger)?;
+            if let Some(dir) = self.ledger.parent() {
+                File::open(dir)?.sync_all()?;
+            }
         }
-        Ok(r) // the lock is released when `file` closes
+        Ok(r) // the lock is released when `lock_file` closes
+    }
+
+    /// `ledger.json` + `suffix`, next to it.
+    fn sibling(&self, suffix: &str) -> PathBuf {
+        let mut p = self.ledger.clone().into_os_string();
+        p.push(suffix);
+        p.into()
     }
 }
 
@@ -542,6 +567,57 @@ mod tests {
             "persistent orphan adopted"
         );
         assert!(sup2.stop(emu, TERM_LADDER));
+    }
+
+    #[test]
+    fn open_skips_recycled_pid() {
+        let path = ledger("reap-recycled");
+        let sup = Supervisor::open(path.clone()).unwrap();
+        let mut child = sleep("30").spawn().unwrap();
+        sup.adopt(Kind::Other, child.id()).unwrap();
+        let mut entries = sup.entries();
+        entries[0].start_time += 1; // same pid, different process
+        entries[0].owner = (std::process::id(), 1); // dead owner
+        fs::write(&path, serde_json::to_vec(&entries).unwrap()).unwrap();
+
+        let sup2 = Supervisor::open(path).unwrap();
+        assert!(start_time(child.id()).is_some(), "must not be signalled");
+        assert!(sup2.entries().is_empty());
+        child.kill().unwrap();
+        child.wait().unwrap();
+    }
+
+    #[test]
+    fn corrupt_ledger_is_set_aside() {
+        let path = ledger("corrupt");
+        let dir = path.parent().unwrap().to_path_buf();
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let mut child = sleep("30").spawn().unwrap();
+        let st = start_time(child.id()).unwrap();
+        // A valid-looking entry for a live process with a dead owner, then garbage.
+        let text = format!(
+            r#"[{{"kind":"Other","pid":{},"start_time":{st},"exe":"/bin/sleep","argv":[],"cwd":"/","owner":[{},1]}}] junk"#,
+            child.id(),
+            std::process::id()
+        );
+        fs::write(&path, &text).unwrap();
+
+        let sup = Supervisor::open(path.clone()).unwrap();
+        assert!(
+            start_time(child.id()).is_some(),
+            "corrupt ledger must kill nothing"
+        );
+        assert!(sup.entries().is_empty());
+        let aside: Vec<_> = fs::read_dir(&dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .filter(|n| n.starts_with("ledger.json.corrupt-"))
+            .collect();
+        assert_eq!(aside.len(), 1);
+        assert_eq!(fs::read_to_string(dir.join(&aside[0])).unwrap(), text);
+        child.kill().unwrap();
+        child.wait().unwrap();
     }
 
     #[test]
