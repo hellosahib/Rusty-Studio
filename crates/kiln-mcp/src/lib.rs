@@ -29,7 +29,7 @@ mod http;
 mod tools;
 pub use http::{Handler, HttpServer, check_request, mcp_json_path, serve_http_with};
 pub use tools::{
-    Allow, BadCall, Call, DIAGNOSTICS_MAX, Done, LOGCAT_MAX_LINES, Outcome, TEST_FAILURES_MAX, TYPE_TEXT_MAX,
+    Allow, BadCall, Call, DIAGNOSTICS_MAX, Done, LOGCAT_MAX_LINES, Outcome, Ran, TEST_FAILURES_MAX, TYPE_TEXT_MAX,
     UI_MAX_NODES, exec, gate, parse_call, tools,
 };
 
@@ -70,10 +70,12 @@ pub fn call_tool(
         Err(BadCall::Args(m)) => Err(m),
         Ok(c) => gate(name, allow, built).map(|()| c),
     };
-    let ran = call.and_then(|c| exec(c).map_err(|e| format!("{e:#}")));
+    let ran = call.map_err(|m| (m, None)).and_then(|c| {
+        exec(c).map_err(|e| (format!("{e:#}"), e.downcast_ref::<Ran>().map(|r| r.0.clone())))
+    });
     let (result, command, ok, err) = match ran {
         Ok(d) => (tool_result(&d), d.command, !d.failed, None),
-        Err(m) => (text_error(&m), None, false, Some(m)),
+        Err((m, command)) => (text_error(&m), command, false, Some(m)),
     };
     let record = json!({"tool": name, "args": args, "command": command, "ok": ok, "error": err});
     Some((result, record))
@@ -309,6 +311,16 @@ mod tests {
         let (r, rec) = call_tool("build", &Map::new(), Allow::default(), true, &exec).unwrap();
         assert_eq!((r["isError"].as_bool(), rec["ok"].as_bool(), rec["command"].as_str()), (Some(true), Some(false), Some("gradlew")));
         assert!(call_tool("nope", &Map::new(), ALL, true, &no_exec).is_none());
+    }
+
+    #[test]
+    fn failed_commands_are_logged() {
+        use anyhow::Context;
+        let exec = |_: Call| -> Outcome { Err(anyhow::anyhow!("device offline")).context(Ran("adb -s e input tap 1 2".into())) };
+        let args = json!({"x": 1, "y": 2});
+        let (r, rec) = call_tool("tap", args.as_object().unwrap(), ALL, true, &exec).unwrap();
+        assert_eq!(r["content"][0]["text"], "`adb -s e input tap 1 2` failed: device offline");
+        assert_eq!((rec["command"].as_str(), rec["ok"].as_bool()), (Some("adb -s e input tap 1 2"), Some(false)));
     }
 
     #[test]
