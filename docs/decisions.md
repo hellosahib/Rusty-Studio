@@ -60,14 +60,17 @@ Kiln passes `-Dorg.gradle.daemon.idletimeout=900000` on every build.
 
 - Observed: with the value set to 30000, the daemon that build started exited 31 s after the
   build.
-- The timeout is not part of daemon compatibility. A daemon started without the flag was reused by
-  a build with it, and kept its own timeout. So the terminal's daemon is never replaced or cut
-  short, and `org.gradle.jvmargs` stays untouched.
+- The timeout looks not to be part of daemon compatibility: a build with the flag reused an
+  existing daemon rather than starting a new one. Inferred, not confirmed: I didn't establish
+  whether that daemon had been started without the flag. If it holds, the terminal's daemon is
+  never replaced or cut short. `org.gradle.jvmargs` stays untouched either way.
 - Configuration-cache reuse still works with the flag.
 - This uses Gradle's own idleness, which counts terminal builds too, rather than a Kiln timer that
   could stop a daemon in the middle of someone else's build.
-- Not verified: whether the Kotlin compile daemon exits with its Gradle daemon. The Kotlin daemon
-  has its own idle shutdown, and Kiln still stops ledger daemons by pid with `kiln daemons stop`.
+- Partly verified: whether the Kotlin compile daemon exits with its Gradle daemon. Right after
+  `kiln daemons stop` stopped the Gradle daemon, no Kotlin daemon was running, but when it exited
+  wasn't observed. The Kotlin daemon has its own idle shutdown, and Kiln stops ledger daemons by
+  pid with `kiln daemons stop`.
 
 ## D8. The Logcat console ring is bounded by memory first
 
