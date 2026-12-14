@@ -473,7 +473,7 @@ pub fn install_zip(
         })
         .transpose()?;
     if let Some((id, raw)) = licence {
-        let text = unescape(raw);
+        let text = licence_text(raw);
         let hash = sha1_text(&text)?;
         let file = sdk.join("licenses").join(id);
         let known = fs::read_to_string(&file).unwrap_or_default();
@@ -550,7 +550,11 @@ fn local_package_xml(
     let path = attr(open, "path").context("remotePackage without a path")?;
     let obsolete = attr(open, "obsolete").unwrap_or("false");
     let licence = licence.map_or_else(String::new, |(id, raw)| {
-        format!("\n    <license id=\"{id}\" type=\"text\">{raw}</license>")
+        let text = licence_text(raw)
+            .replace('&', "&amp;")
+            .replace('<', "&lt;")
+            .replace('>', "&gt;");
+        format!("\n    <license id=\"{id}\" type=\"text\">{text}</license>")
     });
     Ok(format!(
         "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n\
@@ -593,8 +597,31 @@ fn shasum(algo: &str, file: &Path) -> anyhow::Result<String> {
         .to_ascii_lowercase())
 }
 
-/// The licence hash sdkmanager records in `licenses/<id>`: SHA-1 of the licence text with XML
-/// entities decoded (checked against an existing `licenses/android-sdk-license`).
+/// A licence as sdklib reads it from a manifest, the text it hashes and writes to package.xml:
+/// entities decoded, every whitespace run without a blank line in it made one space, the ends
+/// trimmed. Inferred, not read from sdklib's source: from the current repository2-3.xml this
+/// gives exactly the hash in an existing `licenses/android-sdk-license`, which sdkmanager 19.0
+/// counts as accepted, while the raw text does not.
+pub fn licence_text(raw: &str) -> String {
+    let text = unescape(raw);
+    let (mut out, mut ws) = (String::with_capacity(text.len()), String::new());
+    for c in text.trim().chars() {
+        if c.is_whitespace() {
+            ws.push(c);
+            continue;
+        }
+        if ws.matches('\n').count() >= 2 {
+            out.push_str(&ws);
+        } else if !ws.is_empty() {
+            out.push(' ');
+        }
+        ws.clear();
+        out.push(c);
+    }
+    out
+}
+
+/// The licence hash sdkmanager records in `licenses/<id>`: SHA-1 of [`licence_text`].
 pub fn sha1_text(text: &str) -> anyhow::Result<String> {
     let mut child = Command::new("/usr/bin/shasum")
         .args(["-a", "1"])
@@ -1013,6 +1040,14 @@ echo "1 license not accepted" >&2
     }
 
     #[test]
+    fn normalises_licences_like_sdklib() {
+        assert_eq!(
+            licence_text("\n  a\n(b)  c &amp;\n\nd\n \n\ne\n"),
+            "a (b) c &\n\nd\n \n\ne"
+        );
+    }
+
+    #[test]
     fn unescapes_entities() {
         assert_eq!(
             unescape("a &lt;b&gt; &amp;&quot;&apos; &#8217;&#x41; &bogus; &"),
@@ -1040,7 +1075,9 @@ echo "1 license not accepted" >&2
                 r#"<?xml version='1.0' encoding='utf-8'?>
 <!-- a <comment> first -->
 <sdk:sdk-repository xmlns:sdk="http://schemas.android.com/sdk/android/repo/repository2/03" xmlns:common="http://schemas.android.com/repository/android/common/02" xmlns:generic="http://schemas.android.com/repository/android/generic/02" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
-  <license id="test-license" type="text">Say &quot;yes&quot;</license>
+  <license id="test-license" type="text">Say
+    &quot;yes&quot; &lt;now&gt;
+  </license>
   <channel id="channel-0">stable</channel>
   <remotePackage path="test-tools;1.0">
     <type-details xsi:type="generic:genericDetailsType"/>
@@ -1086,7 +1123,7 @@ echo "1 license not accepted" >&2
             },
         )
         .unwrap();
-        assert_eq!(asked, ["test-license: Say \"yes\""]);
+        assert_eq!(asked, ["test-license: Say \"yes\" <now>"]);
         assert!(dest.join("bin/tool").is_file());
         let pkgs = installed(&sdk);
         assert_eq!(pkgs.len(), 1);
@@ -1099,11 +1136,12 @@ echo "1 license not accepted" >&2
             ("test-tools;1.0", "1.0.2", "Test Tools")
         );
         let xml = fs::read_to_string(dest.join("package.xml")).unwrap();
+        assert!(xml.contains(">Say \"yes\" &lt;now&gt;</license>"), "{xml}");
         assert!(
             !xml.contains("archives") && !xml.contains("channelRef"),
             "{xml}"
         );
-        let hash = sha1_text("Say \"yes\"").unwrap();
+        let hash = sha1_text("Say \"yes\" <now>").unwrap();
         assert_eq!(
             fs::read_to_string(sdk.join("licenses/test-license")).unwrap(),
             format!("\n{hash}")
