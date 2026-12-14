@@ -61,6 +61,7 @@ fn main() {
                 auto.quit_when_done = true;
             }
             "--logcat-filter" => auto.logcat_filter = Some(value()),
+            "--nav" => auto.nav = Some(value()).filter(|n| matches!(n.as_str(), "files" | "devices" | "screen" | "sdk")).or_else(|| usage()),
             "--sdk-list" => sdk_list = true,
             "--sdk-root" => auto.sdk_root = Some(std::path::absolute(value()).unwrap_or_else(|_| usage())),
             "--sdk-install" => auto.sdk_op = Some((Op::Install, value())),
@@ -91,7 +92,7 @@ fn main() {
             "usage: kiln-app [--project <path>] [--module <:m>] [--variant <v>]\n\
              \x20      [--run | --debug | --build | --build-aab | --test <:module> | --lint | --sync]\n\
              \x20      [--complete <file>:<line>:<col>] [--avds] [--frames <n>] [--logcat-filter <query>]\n\
-             \x20      [--mock ok|fail|nodevice] [--expect-log <text>]\n\
+             \x20      [--mock ok|fail|nodevice] [--expect-log <text>] [--nav files|devices|screen|sdk]\n\
              \x20      [--debug --break <File.kt>:<line> [--step over|into|out] --expect-hit]\n\
              \x20      [--sdk-list | --sdk-install <package> | --sdk-uninstall <package>] [--sdk-root <dir>]\n\
              --build, --build-aab, --test, --lint, --sync, --avds and --frames quit when done, with 0 on success.\n\

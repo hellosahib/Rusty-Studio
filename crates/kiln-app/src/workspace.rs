@@ -56,6 +56,8 @@ pub struct Auto {
     pub avds: bool,
     /// `--frames <n>`: show Running Devices, print n frames and the rate, quit.
     pub frames: Option<usize>,
+    /// `--nav files|devices|screen|sdk`: the sidebar tab to open with (stays open).
+    pub nav: Option<String>,
     /// `--logcat-filter <query>`: the Logcat console's starting query.
     pub logcat_filter: Option<String>,
     /// `--sdk-root <dir>`: the SDK Manager's root instead of the project's SDK.
@@ -445,6 +447,15 @@ impl Workspace {
                     }
                 });
             }));
+        }
+        if let Some(nav) = self.auto.nav.take() {
+            let nav = match nav.as_str() {
+                "devices" => Nav::Devices,
+                "screen" => Nav::Screen,
+                "sdk" => Nav::Sdk,
+                _ => Nav::Files,
+            };
+            self.set_nav(nav, window, cx);
         }
         if let Some((op, pkg)) = self.auto.sdk_op.take() {
             self.set_nav(Nav::Sdk, window, cx);
