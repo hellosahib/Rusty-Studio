@@ -97,7 +97,11 @@ allow it once, either way:
 - open it, then System Settings → Privacy & Security → Open Anyway;
 - or, in a terminal: `xattr -dr com.apple.quarantine /Applications/Kiln.app`.
 
-To skip that, sign with a Developer ID Application certificate and notarize:
+These steps follow Apple's documented behaviour; they haven't been tried on a second Mac yet.
+
+To skip that, sign with a Developer ID Application certificate and notarize. That needs a
+Developer ID Application identity (Apple Development and Apple Distribution certificates can't be
+used for apps shipped outside the App Store):
 
 ```sh
 xcrun notarytool store-credentials kiln-notary      # once: Apple ID, team, app-specific password

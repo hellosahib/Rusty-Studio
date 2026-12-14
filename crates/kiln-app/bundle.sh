@@ -4,9 +4,12 @@
 # trusts it without a prompt).
 set -eu
 cd "$(dirname "$0")/../.."
-TARGET="${CARGO_TARGET_DIR:-target}"
+# A separate target dir, so the remap flags don't invalidate the everyday release build.
+# The remap keeps the builder's home path out of binaries that leave this Mac.
+TARGET=target-dist
 VERSION=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
-cargo build --release -p kiln-app -p kiln-cli
+RUSTFLAGS="--remap-path-prefix=$HOME=~ --remap-path-prefix=$PWD=." \
+  CARGO_TARGET_DIR=$TARGET cargo build --release -p kiln-app -p kiln-cli
 APP=target/Kiln.app
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS"
@@ -29,7 +32,9 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 </plist>
 PLIST
 SIGN_ID="${KILN_SIGN_ID:--}"
-codesign --force --options runtime --timestamp=none -s "$SIGN_ID" "$APP/Contents/MacOS/kiln"
-codesign --force --options runtime --timestamp=none -s "$SIGN_ID" "$APP"
+# Notarization needs a secure timestamp; an ad hoc signature can't have one.
+if [ "$SIGN_ID" = "-" ]; then TS=--timestamp=none; else TS=--timestamp; fi
+codesign --force --options runtime $TS -s "$SIGN_ID" "$APP/Contents/MacOS/kiln"
+codesign --force --options runtime $TS -s "$SIGN_ID" "$APP"
 codesign --verify --strict "$APP"
 echo "$APP"
