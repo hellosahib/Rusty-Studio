@@ -68,7 +68,7 @@ pub fn run(cmd: &str, f: &Flags, root: &Path, verbose: bool, cancel: &AtomicBool
     if cmd == "model" {
         // Reads .kiln/model.json and stamps only: never starts a JVM.
         let (state, model) = sync::state(root);
-        print_model(&state, model.as_ref());
+        print_model(&state, model.as_ref(), root);
         return Ok(true);
     }
     supervised(|sup| {
@@ -81,7 +81,7 @@ pub fn run(cmd: &str, f: &Flags, root: &Path, verbose: bool, cancel: &AtomicBool
                 println!("SYNC {status} in {} · log {}", secs(r.duration_ms), r.log.display());
                 print_problems(&r.problems);
                 let (state, model) = sync::state(root);
-                print_model(&state, model.as_ref());
+                print_model(&state, model.as_ref(), root);
                 Ok(r.success)
             }
             "test" => {
@@ -157,7 +157,8 @@ fn problem_line(p: &Problem, root: &Path) -> String {
     if at.is_empty() { format!("{sev}: {} [{id}]", p.message) } else { format!("{sev}: {at}: {} [{id}]", p.message) }
 }
 
-fn print_model(state: &State, model: Option<&Model>) {
+/// Variants list the source directories they compile that exist on disk, lowest priority first.
+fn print_model(state: &State, model: Option<&Model>, root: &Path) {
     let s = match state {
         State::NeverSynced => "never synced (run `kiln sync`)".to_string(),
         State::Synced => "synced".into(),
@@ -190,6 +191,10 @@ fn print_model(state: &State, model: Option<&Model>) {
                 line.push_str("  unsigned");
             }
             println!("{line}");
+            let dirs: Vec<_> = module.variant_sources(v).into_iter().filter(|d| d.is_dir()).map(|d| short(d, root)).collect();
+            if !dirs.is_empty() {
+                println!("      sources: {}", dirs.join(", "));
+            }
         }
     }
     for e in &m.errors {
