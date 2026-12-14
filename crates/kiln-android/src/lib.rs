@@ -19,6 +19,7 @@ pub mod emulator;
 pub mod env;
 pub mod logcat;
 pub mod ops;
+pub mod pairing;
 pub mod project;
 pub mod res;
 
