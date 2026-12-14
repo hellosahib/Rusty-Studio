@@ -19,6 +19,7 @@ pub mod env;
 pub mod logcat;
 pub mod ops;
 pub mod project;
+pub mod res;
 
 /// Everything an operation needs.
 pub struct Ctx {
