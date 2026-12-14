@@ -58,6 +58,8 @@ fn parse(mut a: Vec<String>) -> Result<Args, String> {
     let project = take_opt(&mut a, "--project")?.map(PathBuf::from);
     let sdk_root = take_opt(&mut a, "--sdk-root")?.map(PathBuf::from);
     let yes = take_flag(&mut a, "--yes");
+    // Accepted like every kiln command; these print the same either way.
+    let _ = take_flag(&mut a, "-v") | take_flag(&mut a, "--verbose");
     let rust = take_flag(&mut a, "--rust");
     let opt = |a: &mut Vec<String>, n: &str| take_opt(a, n);
     let (repo, package, image, device) = (opt(&mut a, "--repo")?, opt(&mut a, "--package")?, opt(&mut a, "--image")?, opt(&mut a, "--device")?);
@@ -169,7 +171,7 @@ fn run(args: Args) -> anyhow::Result<bool> {
                 }
                 Tool::AndroidCli(_) => {
                     if matches!(op, Op::Install | Op::Update)
-                        && !confirm("There is no sdkmanager, and the Android CLI accepts package licences without showing them. Continue? [y/N] ")?
+                        && !confirm("There is no sdkmanager. The Android CLI may accept package licences without showing them (unverified). Continue? [y/N] ")?
                     {
                         return Ok(false);
                     }
@@ -383,6 +385,7 @@ mod tests {
         assert_eq!((a.sdk_root, a.yes), (Some(PathBuf::from("/t")), true));
         assert_eq!(p("sdk update").unwrap().cmd, Cmd::SdkRun { op: Op::Update, packages: vec![] });
         assert!(!p("sdk uninstall x").unwrap().yes);
+        assert_eq!(p("-v sdk list").unwrap().cmd, Cmd::SdkList);
         assert_eq!(
             p("avd create T --image system-images;android-35;default;arm64-v8a --device pixel_6").unwrap().cmd,
             Cmd::AvdCreate { name: "T".into(), image: "system-images;android-35;default;arm64-v8a".into(), device: Some("pixel_6".into()), rust: false }
