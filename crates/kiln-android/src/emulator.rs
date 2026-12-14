@@ -10,13 +10,25 @@ use kiln_proc::{Kind, TERM_LADDER};
 
 use crate::{Ctx, adb, cache_dir, home, output_timeout, property};
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Avd {
     pub name: String,
     pub dir: PathBuf,
+    /// `avd.ini.displayname`, e.g. "Pixel 6 Pro".
+    pub display_name: Option<String>,
+    /// `abi.type`, e.g. arm64-v8a.
+    pub abi: Option<String>,
+    /// `hw.lcd.width`, `hw.lcd.height`, `hw.lcd.density`.
+    pub lcd: Option<(u32, u32, u32)>,
+    /// `hw.ramSize` in MB.
+    pub ram_mb: Option<u32>,
+    pub play_store: bool,
+    /// From `image.sysdir.1` (`system-images/android-35/...`), else the `.ini`'s `target`: "35",
+    /// "36.1", or a codename.
+    pub api: Option<String>,
 }
 
-/// From ~/.android/avd/*.ini.
+/// From ~/.android/avd/*.ini and each `<name>.avd/config.ini`.
 pub fn avds() -> Vec<Avd> {
     avds_in(&home().join(".android/avd"))
 }
@@ -33,14 +45,61 @@ fn avds_in(dir: &Path) -> Vec<Avd> {
             }
             let name = p.file_stem()?.to_string_lossy().into_owned();
             let ini = fs::read_to_string(&p).unwrap_or_default();
+            // `path` is absolute and goes stale when the home folder moves; `path.rel` is
+            // relative to ~/.android.
             let avd_dir = property(&ini, "path")
                 .map(PathBuf::from)
+                .filter(|d| d.is_dir())
+                .or_else(|| {
+                    let rel = property(&ini, "path.rel")?;
+                    Some(dir.parent()?.join(rel)).filter(|d| d.is_dir())
+                })
                 .unwrap_or_else(|| dir.join(format!("{name}.avd")));
-            Some(Avd { name, dir: avd_dir })
+            let config = fs::read_to_string(avd_dir.join("config.ini")).unwrap_or_default();
+            Some(details(name, avd_dir, &ini, &config))
         })
         .collect();
     out.sort_by(|a, b| a.name.cmp(&b.name));
     out
+}
+
+fn details(name: String, dir: PathBuf, ini: &str, config: &str) -> Avd {
+    let num = |k: &str| -> Option<u32> {
+        let v = property(config, k)?;
+        let digits: String = v.chars().take_while(char::is_ascii_digit).collect();
+        let n: u32 = digits.parse().ok()?;
+        // hw.ramSize is MB, sometimes written "2G" or "2048M".
+        Some(if v[digits.len()..].trim().eq_ignore_ascii_case("G") {
+            n * 1024
+        } else {
+            n
+        })
+    };
+    let api_of = |s: &str| {
+        s.split(['/', '\\'])
+            .find_map(|seg| seg.strip_prefix("android-"))
+            .map(|a| a.split('-').next().unwrap_or(a).to_string())
+            .filter(|a| !a.is_empty())
+    };
+    Avd {
+        display_name: property(config, "avd.ini.displayname"),
+        abi: property(config, "abi.type"),
+        lcd: (|| {
+            Some((
+                num("hw.lcd.width")?,
+                num("hw.lcd.height")?,
+                num("hw.lcd.density")?,
+            ))
+        })(),
+        ram_mb: num("hw.ramSize"),
+        play_store: property(config, "PlayStore.enabled")
+            .is_some_and(|v| v == "true" || v == "yes"),
+        api: property(config, "image.sysdir.1")
+            .and_then(|s| api_of(&s))
+            .or_else(|| property(ini, "target").and_then(|t| api_of(&t))),
+        name,
+        dir,
+    }
 }
 
 fn boot_args(avd: &str, port: u16, headless: bool) -> Vec<String> {
@@ -54,6 +113,7 @@ fn boot_args(avd: &str, port: u16, headless: bool) -> Vec<String> {
         "none",
         "-netspeed",
         "full",
+        "-grpc-use-token",
     ];
     if headless {
         a.extend(["-no-window", "-read-only"]);
@@ -72,16 +132,19 @@ fn serial_port(serial: &str) -> Option<u16> {
     serial.strip_prefix("emulator-")?.parse().ok()
 }
 
-/// Boot `-avd <name> -netdelay none -netspeed full` (plus `-no-window -read-only` when
-/// headless) through the supervisor as Kind::Emulator, wait until sys.boot_completed is 1
-/// (180 s), and return the serial.
+/// Boot `-avd <name> -port <free> -netdelay none -netspeed full -grpc-use-token` (plus
+/// `-no-window -read-only` when headless) through the supervisor as Kind::Emulator, wait until
+/// sys.boot_completed is 1 (180 s), and return the serial. The serial comes from the emulator's
+/// discovery file, matched by `avd.id`; `-port` stays as the fallback, because an emulator that
+/// writes no discovery file (seen on this Mac without `-grpc-use-token`) still gets a known one.
 pub fn boot(ctx: &Ctx, avd: &str, headless: bool) -> anyhow::Result<String> {
     let serials: Vec<String> = adb::devices(&ctx.env)?
         .into_iter()
         .map(|d| d.serial)
         .collect();
     let port = free_port(&serials).context("no free emulator port")?;
-    let serial = format!("emulator-{port}");
+    let mut serial = format!("emulator-{port}");
+    let before: Vec<u32> = running(&ctx.env).iter().map(|r| r.pid).collect();
     // The emulator talks a lot; its output goes to a file, not a pipe nobody drains.
     let log = cache_dir().join(format!("emulator-{port}.log"));
     fs::create_dir_all(cache_dir())?;
@@ -92,10 +155,15 @@ pub fn boot(ctx: &Ctx, avd: &str, headless: bool) -> anyhow::Result<String> {
         .stderr(Stdio::from(out));
     let mut child = ctx.sup.spawn(Kind::Emulator, &mut cmd)?;
     let deadline = Instant::now() + Duration::from_secs(180);
+    let mut discovered = false;
     loop {
         if let Some(status) = child.try_wait()? {
             ctx.sup.forget(child.id());
             bail!("the emulator exited ({status}); see {}", log.display());
+        }
+        if !discovered && let Some(r) = ours(&running(&ctx.env), avd, child.id(), &before) {
+            serial = r.serial();
+            discovered = true;
         }
         let mut c = ctx.env.command(ctx.env.adb());
         c.args(["-s", &serial, "shell", "getprop", "sys.boot_completed"]);
@@ -114,35 +182,86 @@ pub fn boot(ctx: &Ctx, avd: &str, headless: bool) -> anyhow::Result<String> {
     Ok(serial)
 }
 
-/// `pid_<pid>.ini` discovery files: (pid, port.serial).
-fn running() -> Vec<(u32, u16)> {
-    let dir = home().join("Library/Caches/TemporaryItems/avd/running");
-    let Ok(rd) = fs::read_dir(dir) else {
-        return Vec::new();
-    };
-    rd.filter_map(|e| {
-        let p = e.ok()?.path();
-        let pid = p
-            .file_stem()?
-            .to_str()?
-            .strip_prefix("pid_")?
-            .parse()
-            .ok()?;
-        let port = property(&fs::read_to_string(&p).ok()?, "port.serial")?
-            .parse()
-            .ok()?;
-        Some((pid, port))
+/// A running emulator's discovery file, `pid_<pid>.ini`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Running {
+    pub pid: u32,
+    /// `avd.id`: the AVD's id (the `.ini` file's stem).
+    pub avd_id: String,
+    pub avd_name: Option<String>,
+    /// `port.serial`: the console port, so the adb serial is `emulator-<port>`.
+    pub port: u16,
+    pub adb_port: Option<u16>,
+    pub grpc_port: Option<u16>,
+}
+
+impl Running {
+    pub fn serial(&self) -> String {
+        format!("emulator-{}", self.port)
+    }
+}
+
+fn parse_discovery(pid: u32, text: &str) -> Option<Running> {
+    let port = |k: &str| property(text, k).and_then(|v| v.parse().ok());
+    Some(Running {
+        pid,
+        avd_id: property(text, "avd.id")?,
+        avd_name: property(text, "avd.name"),
+        port: port("port.serial")?,
+        adb_port: port("port.adb"),
+        grpc_port: port("grpc.port"),
     })
-    .collect()
+}
+
+/// The discovery file of the emulator we just started: our child's pid, or failing that (a
+/// launcher that forks) a file for `avd` that was not there before we spawned.
+fn ours<'a>(running: &'a [Running], avd: &str, child: u32, before: &[u32]) -> Option<&'a Running> {
+    running.iter().find(|r| r.pid == child).or_else(|| {
+        running
+            .iter()
+            .find(|r| r.avd_id == avd && !before.contains(&r.pid))
+    })
+}
+
+/// Discovery files of live emulators. The emulator writes them under `$XDG_RUNTIME_DIR` when
+/// that is set, else `~/Library/Caches/TemporaryItems`; both are read. A file whose pid is gone
+/// is stale and skipped.
+pub fn running(env: &crate::env::Env) -> Vec<Running> {
+    let xdg = env
+        .vars
+        .iter()
+        .find(|(k, _)| k == "XDG_RUNTIME_DIR")
+        .map(|(_, v)| PathBuf::from(v));
+    let dirs = xdg
+        .into_iter()
+        .chain([home().join("Library/Caches/TemporaryItems")])
+        .map(|d| d.join("avd/running"));
+    let mut out: Vec<Running> = Vec::new();
+    for dir in dirs {
+        let Ok(rd) = fs::read_dir(dir) else { continue };
+        for p in rd.filter_map(|e| Some(e.ok()?.path())) {
+            let pid = p
+                .file_stem()
+                .and_then(|s| s.to_str()?.strip_prefix("pid_")?.parse().ok());
+            let Some(r) = pid.and_then(|pid| parse_discovery(pid, &fs::read_to_string(&p).ok()?))
+            else {
+                continue;
+            };
+            if kiln_proc::start_time(r.pid).is_some() && !out.iter().any(|o| o.pid == r.pid) {
+                out.push(r);
+            }
+        }
+    }
+    out
 }
 
 /// `adb -s <serial> emu kill`, only for an emulator in Kiln's ledger.
 pub fn kill(ctx: &Ctx, serial: &str) -> anyhow::Result<()> {
     let port = serial_port(serial).with_context(|| format!("{serial} is not an emulator"))?;
-    let discovered: Vec<u32> = running()
+    let discovered: Vec<u32> = running(&ctx.env)
         .into_iter()
-        .filter(|(_, p)| *p == port)
-        .map(|(pid, _)| pid)
+        .filter(|r| r.port == port)
+        .map(|r| r.pid)
         .collect();
     let port_arg = port.to_string();
     let Some(entry) = ctx.sup.entries().into_iter().find(|e| {
@@ -177,7 +296,7 @@ mod tests {
     fn args() {
         assert_eq!(
             boot_args("Some_AVD", 5556, false).join(" "),
-            "-avd Some_AVD -port 5556 -netdelay none -netspeed full"
+            "-avd Some_AVD -port 5556 -netdelay none -netspeed full -grpc-use-token"
         );
         assert!(boot_args("a", 5554, true).ends_with(&["-no-window".into(), "-read-only".into()]));
         assert_eq!(free_port(&[]), Some(5554));
@@ -192,23 +311,86 @@ mod tests {
     #[test]
     fn reads_avd_inis() {
         let dir = std::env::temp_dir().join(format!("kiln-avd-{}", std::process::id()));
-        fs::create_dir_all(&dir).unwrap();
+        let avd = dir.join("avd");
+        fs::create_dir_all(avd.join("A.avd")).unwrap();
+        fs::create_dir_all(avd.join("B.avd")).unwrap();
+        // B's absolute path is stale (a moved home folder): path.rel wins.
         fs::write(
-            dir.join("B.ini"),
-            "avd.ini.encoding=UTF-8\npath=/x/B.avd\ntarget=android-35\n",
+            avd.join("B.ini"),
+            "avd.ini.encoding=UTF-8\npath=/nowhere/B.avd\npath.rel=avd/B.avd\ntarget=android-34\n",
         )
         .unwrap();
-        fs::write(dir.join("A.ini"), "target=android-35\n").unwrap();
-        fs::write(dir.join("notes.txt"), "").unwrap();
-        let a = avds_in(&dir);
+        fs::write(
+            avd.join("B.avd/config.ini"),
+            "AvdId=B\nPlayStore.enabled=true\nabi.type=arm64-v8a\navd.ini.displayname=Phone B\n\
+             hw.lcd.density=420\nhw.lcd.height=2400\nhw.lcd.width=1080\nhw.ramSize=2G\n\
+             image.sysdir.1=system-images/android-36.1/google_apis_playstore/arm64-v8a/\n",
+        )
+        .unwrap();
+        fs::write(avd.join("A.ini"), "target=android-35\n").unwrap();
+        fs::write(
+            avd.join("A.avd/config.ini"),
+            "hw.ramSize=4096\nhw.lcd.width=1440\n",
+        )
+        .unwrap();
+        fs::write(avd.join("notes.txt"), "").unwrap();
+        let a = avds_in(&avd);
         assert_eq!(
             a.iter().map(|a| a.name.as_str()).collect::<Vec<_>>(),
             ["A", "B"]
         );
+        assert_eq!(a[0].dir, avd.join("A.avd"));
+        // A: no image.sysdir, so the API comes from target; an incomplete lcd is none.
         assert_eq!(
-            (a[0].dir.clone(), a[1].dir.clone()),
-            (dir.join("A.avd"), PathBuf::from("/x/B.avd"))
+            (a[0].api.as_deref(), a[0].ram_mb, a[0].lcd, a[0].play_store),
+            (Some("35"), Some(4096), None, false)
+        );
+        let b = &a[1];
+        assert_eq!(b.dir, dir.join("avd/B.avd"));
+        assert_eq!(
+            (
+                b.display_name.as_deref(),
+                b.abi.as_deref(),
+                b.api.as_deref()
+            ),
+            (Some("Phone B"), Some("arm64-v8a"), Some("36.1"))
+        );
+        assert_eq!(
+            (b.lcd, b.ram_mb, b.play_store),
+            (Some((1080, 2400, 420)), Some(2048), true)
         );
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn discovery_files() {
+        let text = "avd.id=Some_AVD\navd.name=Some_AVD\navd.dir=/x/Some_AVD.avd\n\
+                    port.serial=5556\nport.adb=5557\ngrpc.port=8556\ngrpc.token=secret\n\
+                    cmdline=\"emulator\" \"-avd\" \"Some_AVD\"\n";
+        let r = parse_discovery(42, text).unwrap();
+        assert_eq!(
+            (r.pid, r.avd_id.as_str(), r.port, r.adb_port, r.grpc_port),
+            (42, "Some_AVD", 5556, Some(5557), Some(8556))
+        );
+        assert_eq!(r.serial(), "emulator-5556");
+        assert_eq!(parse_discovery(1, "avd.id=x\n"), None);
+
+        let other = |pid, id: &str, port| Running {
+            pid,
+            avd_id: id.into(),
+            avd_name: None,
+            port,
+            adb_port: None,
+            grpc_port: None,
+        };
+        let all = [
+            other(10, "A", 5554),
+            other(11, "B", 5556),
+            other(12, "A", 5558),
+        ];
+        // Our child's own file first; else a new file for the AVD; an older one never.
+        assert_eq!(ours(&all, "A", 12, &[10, 11]).unwrap().port, 5558);
+        assert_eq!(ours(&all, "A", 99, &[10, 11]).unwrap().port, 5558);
+        assert_eq!(ours(&all, "A", 99, &[10, 11, 12]), None);
     }
 }
