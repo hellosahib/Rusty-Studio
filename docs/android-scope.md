@@ -1,0 +1,71 @@
+# Android feature scope (v1, v1.5, v2, v3)
+
+The owner asked for every Android feature the spec places in v1, v1.5, v2 or v3. This file is the
+working list, taken from the spec's prose (feature inventory, non-goals, subsystem specs, panel
+decision, roadmap). The status column is kept current as work lands.
+
+Legend: **built** (verified by running it), **built, unverified** (code and unit tests only; why
+is given), **todo**, **deferred** (the spec puts it after v3 or rules it out).
+
+## v1
+
+| # | Feature | Spec contract | Status |
+|---|---|---|---|
+| A1 | Project sync and model | Init script dumps AGP v2 models (BasicAndroidProject, AndroidProject, AndroidDsl, Versions) to `build/kiln/<Model>.json`, prints `KILN-MODEL` / `KILN-MODEL-ERROR`; states never-synced, syncing, synced, failed, stale; build-file edits make it stale; a failed sync keeps the last good model | todo |
+| A2 | Variants and run configurations | Module + variant picked from the model; build.api / build.abi from the device | todo |
+| A3 | Build APK and AAB | `assembleTaskName` / `bundleInfo.bundleTaskName`, outputs through each redirect file | todo |
+| A4 | Projects without a wrapper | Never writes one silently: use a Gradle the user picks, or `gradle wrapper` after confirmation | todo |
+| A5 | Install failures | `INSTALL_FAILED_*` shown with a fix; signature mismatch → uninstall and retry, with confirmation | todo |
+| A6 | No launcher activity | Says so and offers a component picker | todo |
+| A7 | adb socket client | `host:version`, `host:track-devices` (hotplug), `host-serial:<s>:features`, `shell,v2:` with exit codes, `adb start-server` once on failure; device states | todo |
+| A8 | Process tracking | Socket `track-app` (protobuf AppProcesses), `pidof` fallback | todo |
+| A9 | AVDs and emulator | AVD list from `.ini` + `config.ini` keys; boot flags `-netdelay none -netspeed full -grpc-use-token`; discovery file `pid_<pid>.ini` matched by `avd.id`; ready check; `emu kill` | partly built (list, boot, ready, stop) |
+| A10 | Create AVD | `avdmanager create avd` | todo; unverified (would change the user's AVDs) |
+| A11 | Device interaction | screenshot (`screencap -p`, JPEG q70, ≤1280 px), UI tree (`uiautomator dump`, clickable/text nodes ≤300), tap, swipe, type text | todo |
+| A12 | Logcat parity | filters (done), stack-trace continuation lines, "N lines dropped" marker, package:mine across restarts (done), saved filters, clickable stack traces | partly built |
+| A13 | SDK manager | list from `package.xml`; `sdkmanager` install / uninstall / update; licences shown and accepted one by one; outdated cmdline-tools detected | todo; installs unverified (would change the user's SDK) |
+| A14 | Debug launch | `am start -D` plus an adb forward `tcp:<n> jdwp:<pid>` that Kiln owns and removes | todo |
+| A15 | MCP Android tools | `start_emulator`, `stop_emulator`, `screenshot`, `ui_tree`, `tap`/`swipe`/`type_text`, `build {module, variant, kind}`, `install_and_run {module, variant, serial}`, `logcat {level, since}`, `sync_project`, `run_gradle_task`; read-only / side-effecting annotations; destructive steps gated | partly built (6 tools) |
+| A16 | App UI | variant picker, Build APK / AAB, sync banner, device manager, Gradle tasks, problems click-through, logcat filters, SDK manager | todo |
+| A17 | Android XML | syntax highlighting, schema completion from `attrs.xml`, aapt2 errors after build (done) | partly built |
+
+## v1.5
+
+| # | Feature | Spec contract | Status |
+|---|---|---|---|
+| B1 | Debugger | JDWP over the adb forward: attach, line breakpoints, step, threads, locals | todo |
+| B2 | Unit tests | `test<Variant>UnitTest`, JUnit XML results | todo |
+| B3 | Instrumented tests | `connected<Variant>AndroidTest`, JUnit XML | todo; unverified offline (needs the AndroidX test runner) |
+| B4 | Lint | `lint<Variant>`, report parsed into problems | todo |
+
+## v2 (Android depth)
+
+| # | Feature | Spec contract | Status |
+|---|---|---|---|
+| C1 | Session install | `abb_exec package install-create / install-write / install-commit` with Studio's flags | todo |
+| C2 | Binary logcat | `logcat -B` (`logger_entry`) | todo |
+| C3 | Delta install | `android run --use-delta-install`, opt-in, only after a stale-install test | todo |
+| C4 | Wireless pairing | mDNS `_adb-tls-pairing._tcp` / `_adb-tls-connect._tcp`, six-digit code | todo; unverified (no physical device) |
+| C5 | Signing wizard | Writes a `signingConfig`; keystore through `keytool` | todo |
+| C6 | Dependencies view | `VariantDependencies` through a `ModelBuilderParameter` | todo; spec marks it unverified |
+| C7 | Rust SDK and AVD writers | Replace `sdkmanager` / `avdmanager` | todo; unverified (would change the user's SDK) |
+| C8 | Running Devices | Embedded device screen; spec: gRPC `streamScreenshot` | todo; see question Q1 |
+| C9 | Resource index | Own `res/values` index for XML intelligence | todo |
+
+## v3
+
+Flutter on Android devices runs through `flutter run --machine`; it belongs with the Flutter
+work, not here.
+
+## Deferred by the spec
+
+Apply Changes (after v3), Compose Live Edit (not planned), Compose and XML preview, profilers,
+App Inspection, Layout and Database Inspector (non-goals), Firebase and Play integrations.
+
+## Questions for the owner
+
+- **Q1. Embedded emulator timing and transport.** The command contract puts the embedded display
+  in v2, while the roadmap keeps the embedded emulator until after v3. gRPC also needs an async
+  runtime, which D2 avoided. Default: a Running Devices view built from `screencap` frames over adb,
+  with no gRPC; gRPC waits for your call.
+- **Q2. NDK and C++** (clangd, LLDB) has no release in the spec. Default: not built.
