@@ -27,6 +27,7 @@ pub mod pairing;
 pub mod project;
 pub mod res;
 pub mod sdk;
+pub mod signing;
 pub mod sync;
 pub mod testrun;
 mod xml;
