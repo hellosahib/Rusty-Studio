@@ -26,14 +26,14 @@ is given), **todo**, **deferred** (the spec puts it after v3 or rules it out).
 | A13 | SDK manager | list from `package.xml`; `sdkmanager` install / uninstall / update; licences shown and accepted one by one; outdated cmdline-tools detected | built (`kiln sdk list|install|uninstall|update|licenses`; list matches `sdkmanager --list_installed`). Installs verified only on temp SDK roots, decline path only; see question Q3 |
 | A14 | Debug launch | `am start -D` plus an adb forward `tcp:<n> jdwp:<pid>` that Kiln owns and removes | built (`kiln run --debug`; jdb attached; forward removed) |
 | A15 | MCP Android tools | `start_emulator`, `stop_emulator`, `screenshot`, `ui_tree`, `tap`/`swipe`/`type_text`, `build {module, variant, kind}`, `install_and_run {module, variant, serial}`, `logcat {level, since}`, `sync_project`, `run_gradle_task`; read-only / side-effecting annotations; destructive steps gated | built (17 tools with annotations; `--allow-device-input`, `--allow-gradle-tasks`, `--allow-first-build`; command log). Emulator start/stop success paths not run |
-| A16 | App UI | variant picker, Build APK / AAB, sync banner, device manager, Gradle tasks, problems click-through, logcat filters, SDK manager | built (variant picker, Build APK/AAB, sync banner, device manager, tests, lint, problems click-through, logcat filters, debug launch). Visuals not seen (no screenshots); SDK manager panel not built (CLI only) |
+| A16 | App UI | variant picker, Build APK / AAB, sync banner, device manager, Gradle tasks, problems click-through, logcat filters, SDK manager | built (variant picker, Build APK/AAB, sync banner, device manager, SDK Manager panel with licence dialog, tests, lint, problems click-through, logcat filters, debug launch). Visuals not seen (no screenshots) |
 | A17 | Android XML | syntax highlighting, schema completion from `attrs.xml`, aapt2 errors after build (done) | built (XML highlighting; completion of attributes, values and `@string/…` from `res::Schema` and `res::ResIndex`; aapt2 errors) |
 
 ## v1.5
 
 | # | Feature | Spec contract | Status |
 |---|---|---|---|
-| B1 | Debugger | JDWP over the adb forward: attach, line breakpoints, step, threads, locals | built (`kiln debug`: breakpoints, step, frames, locals on the emulator) |
+| B1 | Debugger | JDWP over the adb forward: attach, line breakpoints, step, threads, locals | built (`kiln debug`, and in the app: gutter breakpoints with Pending / NoCode / Set, threads, frames, locals, resume and step; hit at `Counter.next` with `n = 1`, step over `m = 2`) |
 | B2 | Unit tests | `test<Variant>UnitTest`, JUnit XML results | built (JUnit XML; pass and fail runs checked) |
 | B3 | Instrumented tests | `connected<Variant>AndroidTest`, JUnit XML | built, unverified (no androidTest in the fixture; would install a .test package) |
 | B4 | Lint | `lint<Variant>`, report parsed into problems | built (lint XML into problems; 2 warnings on the fixture) |
