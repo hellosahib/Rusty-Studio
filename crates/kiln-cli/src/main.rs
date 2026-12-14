@@ -1,6 +1,7 @@
 //! `kiln`: the headless toolbelt.
 //!
 //! kiln [--project <path>] env | devices | build | run [--serial S] |
+//!      sync | model | test | lint | wrapper (see project_cmds) |
 //!      logcat [--serial S] [--until <text>] [--timeout <s>] | trace |
 //!      emulator start <avd> [--headless] | emulator stop <serial> |
 //!      daemons [stop] | mcp [--http]
@@ -16,11 +17,18 @@ use kiln_android::build::{BuildResult, Line, Severity};
 use kiln_android::{Ctx, adb, emulator, env, logcat, ops};
 use kiln_proc::Supervisor;
 
+mod project_cmds;
+
 const USAGE: &str = "usage: kiln [--project <path>] [-v] <command>
   env                                   SDK and JDK Kiln will use
   devices                               connected devices
-  build                                 assembleDebug, traced
-  run [--serial S]                      build, install, launch
+  build [--module :m] [--variant v] [--aab]   build an APK (or AAB), traced; syncs first if needed
+  run [--serial S] [--module :m] [--variant v] build, install, launch
+  sync                                  read the project model from Gradle
+  model                                 modules, variants and sync state (no Gradle)
+  test [--module :m] [--variant v] [--connected]   unit (or instrumented) tests
+  lint [--module :m] [--variant v]      Android lint
+  wrapper --gradle-version <v> [--gradle <path>]   write a Gradle wrapper (only when asked)
   logcat [--serial S] [--until <text>] [--timeout <s>]
   trace                                 summary of the newest trace
   emulator start <avd> [--headless] | emulator stop <serial>
@@ -43,6 +51,7 @@ enum Cmd {
     EmulatorStop { serial: String },
     Daemons { stop: bool },
     Mcp { http: bool },
+    Project(String),
 }
 
 #[derive(Debug, PartialEq)]
@@ -50,6 +59,7 @@ struct Args {
     project: Option<PathBuf>,
     verbose: bool,
     cmd: Cmd,
+    flags: project_cmds::Flags,
 }
 
 fn take_flag(a: &mut Vec<String>, name: &str) -> bool {
@@ -75,7 +85,7 @@ fn parse(mut a: Vec<String>) -> Result<Args, String> {
     let project = take_opt(&mut a, "--project")?.map(PathBuf::from);
     let verbose = take_flag(&mut a, "-v") | take_flag(&mut a, "--verbose");
     if take_flag(&mut a, "-h") | take_flag(&mut a, "--help") || a.first().is_some_and(|c| c == "help") {
-        return Ok(Args { project, verbose, cmd: Cmd::Help });
+        return Ok(Args { project, verbose, cmd: Cmd::Help, flags: Default::default() });
     }
     let serial = take_opt(&mut a, "--serial")?;
     let until = take_opt(&mut a, "--until")?;
@@ -88,6 +98,7 @@ fn parse(mut a: Vec<String>) -> Result<Args, String> {
     };
     let headless = take_flag(&mut a, "--headless");
     let http = take_flag(&mut a, "--http");
+    let flags = project_cmds::take_flags(&mut a)?;
     if let Some(opt) = a.iter().find(|x| x.starts_with('-')) {
         return Err(format!("unknown option {opt}"));
     }
@@ -104,6 +115,7 @@ fn parse(mut a: Vec<String>) -> Result<Args, String> {
         ["daemons"] => Cmd::Daemons { stop: false },
         ["daemons", "stop"] => Cmd::Daemons { stop: true },
         ["mcp"] => Cmd::Mcp { http },
+        [c] if project_cmds::COMMANDS.contains(c) => Cmd::Project(c.to_string()),
         [] => return Err("missing command".into()),
         _ => return Err(format!("unknown command `{}`", pos.join(" "))),
     };
@@ -117,7 +129,8 @@ fn parse(mut a: Vec<String>) -> Result<Args, String> {
     if let Some((opt, _)) = misplaced.iter().find(|(_, bad)| *bad) {
         return Err(format!("{opt} does not apply to `{}`", pos.join(" ")));
     }
-    Ok(Args { project, verbose, cmd })
+    project_cmds::check(&flags, pos[0])?;
+    Ok(Args { project, verbose, cmd, flags })
 }
 
 /// Set by SIGINT/SIGTERM; doubles as the cancel flag for builds and the stop flag for logcat.
@@ -178,6 +191,7 @@ fn supervised(f: impl FnOnce(&Arc<Supervisor>) -> anyhow::Result<bool>) -> anyho
 
 fn run(args: Args, root: &Path) -> anyhow::Result<bool> {
     let verbose = args.verbose;
+    let flags = args.flags;
     let ctx = |sup: &Arc<Supervisor>| Ctx::open(root, sup.clone());
     match args.cmd {
         Cmd::Help => Ok(true),
@@ -204,7 +218,7 @@ fn run(args: Args, root: &Path) -> anyhow::Result<bool> {
             catch_signals();
             supervised(|sup| {
                 let ctx = ctx(sup)?;
-                let (b, trace) = ops::build(&ctx, &INTERRUPTED, &mut |raw, line| print_line(verbose, raw, line))?;
+                let (b, trace) = ops::build(&ctx, &project_cmds::opts(&flags), &INTERRUPTED, &mut |raw, line| print_line(verbose, raw, line))?;
                 println!("{}", build_line(&b, trace.as_deref(), root));
                 Ok(b.success)
             })
@@ -213,7 +227,7 @@ fn run(args: Args, root: &Path) -> anyhow::Result<bool> {
             catch_signals();
             supervised(|sup| {
                 let ctx = ctx(sup)?;
-                let r = ops::run(&ctx, serial.as_deref(), &INTERRUPTED, &mut |raw, line| print_line(verbose, raw, line))?;
+                let r = ops::run(&ctx, &project_cmds::opts(&flags), serial.as_deref(), &INTERRUPTED, &mut |raw, line| print_line(verbose, raw, line))?;
                 println!("{}", build_line(&r.build, r.trace.as_deref(), root));
                 if let Some(i) = r.install {
                     let what = if i == adb::Install::Skipped { "skipped (unchanged)" } else { "installed" };
@@ -270,6 +284,10 @@ fn run(args: Args, root: &Path) -> anyhow::Result<bool> {
             }
             Ok(true)
         }),
+        Cmd::Project(c) => {
+            catch_signals();
+            project_cmds::run(&c, &flags, root, verbose, &INTERRUPTED)
+        }
         Cmd::Mcp { http: false } => supervised(|sup| {
             // stdout belongs to JSON-RPC; default signal handling, so a client's SIGTERM ends us.
             kiln_mcp::serve_stdio(Arc::new(ctx(sup)?))?;
@@ -390,7 +408,8 @@ fn build_line(b: &BuildResult, trace: Option<&Path>, root: &Path) -> String {
         parts.push(plural(warnings, "warning"));
     }
     if let Some(apk) = b.apks.first().and_then(|a| a.file_name()) {
-        parts.push(format!("apk {}", apk.to_string_lossy()));
+        let kind = if apk.to_string_lossy().ends_with(".aab") { "aab" } else { "apk" };
+        parts.push(format!("{kind} {}", apk.to_string_lossy()));
     }
     if let Some(t) = trace {
         parts.push(format!("trace {}", short(t, root)));
