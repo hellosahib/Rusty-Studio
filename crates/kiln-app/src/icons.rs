@@ -27,6 +27,7 @@ const ICONS: &[(&str, f32, &str)] = &[
     ("xcircle", 1.8, r#"<circle cx="12" cy="12" r="8.5"/><path d="M9 9l6 6M15 9l-6 6"/>"#),
     ("warn", 1.8, r#"<path d="M12 4l9 16H3z"/><path d="M12 10v4M12 17h.01"/>"#),
     ("plus", 1.6, r#"<path d="M12 5v14M5 12h14"/>"#),
+    ("display", 1.6, r#"<rect x="3.5" y="4.5" width="17" height="12" rx="2"/><path d="M9 20h6M12 16.5V20"/>"#),
     ("download", 1.6, r#"<path d="M12 4v11M7 10l5 5 5-5M5 20h14"/>"#),
 ];
 

@@ -4,11 +4,13 @@ use std::cell::Cell;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::Arc;
 
 use gpui::{
-    App, Bounds, ClipboardItem, Context, ElementInputHandler, EntityInputHandler, FocusHandle, Focusable, FontWeight,
+    App, Bounds, ClipboardItem, Context, ElementInputHandler, EntityInputHandler, EventEmitter, FocusHandle, Focusable, FontWeight,
     HighlightStyle, MouseButton, MouseDownEvent, MouseMoveEvent, Pixels, ScrollStrategy, SharedString, StyledText,
-    UTF16Selection, UniformListScrollHandle, Window, actions, canvas, div, font, prelude::*, px, uniform_list,
+    UTF16Selection, UniformListScrollHandle, Window, actions, anchored, canvas, deferred, div, font, point, prelude::*, px,
+    uniform_list,
 };
 use tree_sitter::Tree;
 
@@ -16,12 +18,13 @@ use crate::buffer::Buffer;
 use crate::highlight::{Highlighter, Kind, Lang};
 use crate::icons::icon;
 use crate::theme::{MONO_FONT, Palette, Theme};
+use crate::xmlcomplete::{self, Completion, Intel};
 
 actions!(
     editor,
     [
         Backspace, Delete, Newline, Indent, Left, Right, Up, Down, SelectLeft, SelectRight, SelectUp, SelectDown, Home,
-        End, SelectHome, SelectEnd, SelectAll, Save, Copy, Cut, Paste
+        End, SelectHome, SelectEnd, SelectAll, Save, Copy, Cut, Paste, Cancel
     ]
 );
 
@@ -54,6 +57,7 @@ pub fn bindings() -> Vec<gpui::KeyBinding> {
         K::new("cmd-c", Copy, c),
         K::new("cmd-x", Cut, c),
         K::new("cmd-v", Paste, c),
+        K::new("escape", Cancel, c),
     ]
 }
 
@@ -83,7 +87,16 @@ pub struct Editor {
     /// A build error to show inline: (file, 0-based line, message).
     pub error: Option<(PathBuf, usize, String)>,
     pub note: Option<String>,
+    /// Schema and resources for XML completion, once loaded.
+    pub xml: Option<Arc<Intel>>,
+    /// The open completion popup and its selected row.
+    completion: Option<(Completion, usize)>,
 }
+
+/// Emitted after a file is written.
+pub struct Saved(pub PathBuf);
+
+impl EventEmitter<Saved> for Editor {}
 
 impl Editor {
     pub fn new(root: PathBuf, cx: &mut Context<Self>) -> Self {
@@ -100,6 +113,8 @@ impl Editor {
             root,
             error: None,
             note: None,
+            xml: None,
+            completion: None,
         }
     }
 
@@ -107,12 +122,27 @@ impl Editor {
         self.tabs.get(self.active).map(|t| t.buf.path.as_path())
     }
 
+    pub fn active_is_xml(&self) -> bool {
+        self.tabs.get(self.active).is_some_and(|t| t.lang == Some(Lang::Xml))
+    }
+
+    /// Cursor position, 0-based line and column.
+    pub fn line_col(&self) -> Option<(usize, usize)> {
+        self.buf().map(Buffer::line_col)
+    }
+
+    /// The popup's choices for the cursor (`--complete` and tests).
+    pub fn completions(&self) -> Option<Completion> {
+        let b = self.buf()?;
+        xmlcomplete::at(&b.rope.slice(..b.cursor).to_string(), self.xml.as_deref()?)
+    }
+
     pub fn has_unsaved(&self) -> bool {
         self.tabs.iter().any(|t| t.buf.dirty)
     }
 
-    /// Open (or switch to) `path`, with the cursor on `line` (0-based) if given.
-    pub fn open(&mut self, path: &Path, line: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {
+    /// Open (or switch to) `path`, with the cursor at `(line, col)` (0-based) if given.
+    pub fn open(&mut self, path: &Path, pos: Option<(usize, usize)>, window: &mut Window, cx: &mut Context<Self>) {
         let ix = match self.tabs.iter().position(|t| t.buf.path == path) {
             Some(ix) => ix,
             None => match Buffer::open(path) {
@@ -132,8 +162,9 @@ impl Editor {
         };
         self.active = ix;
         self.marked = None;
-        if let Some(line) = line {
-            self.tabs[ix].buf.set_cursor(line, 0, false);
+        self.completion = None;
+        if let Some((line, col)) = pos {
+            self.tabs[ix].buf.set_cursor(line, col, false);
             self.scroll.scroll_to_item(line, ScrollStrategy::Center);
         }
         window.focus(&self.focus, cx);
@@ -155,19 +186,44 @@ impl Editor {
         let Some(tab) = self.tabs.get_mut(self.active) else { return };
         let version = tab.buf.version;
         f(&mut tab.buf);
-        if tab.buf.version != version {
+        let changed = tab.buf.version != version;
+        if changed {
             reparse(&mut self.hl, tab);
         }
         self.scroll.scroll_to_item(tab.buf.line_col().0, ScrollStrategy::Nearest);
         self.note = None;
+        // Typing in XML opens or narrows the popup; moving the cursor closes it.
+        self.completion = if changed && self.active_is_xml() { self.completions().map(|c| (c, 0)) } else { None };
         cx.notify();
     }
 
+    /// Tab or Enter with the popup open: replace the typed prefix with the selected item. An
+    /// attribute name lands with the cursor between its quotes.
+    fn accept(&mut self, cx: &mut Context<Self>) {
+        let Some((c, sel)) = self.completion.take() else { return };
+        let Some(item) = c.items.get(sel).cloned() else { return };
+        self.edit(cx, |b| {
+            b.replace(b.cursor - c.replace.min(b.cursor)..b.cursor, &item.insert);
+            if item.insert.ends_with("\"\"") {
+                b.left(false);
+            }
+        });
+    }
+
+    fn move_selection(&mut self, down: bool, cx: &mut Context<Self>) -> bool {
+        let Some((c, sel)) = &mut self.completion else { return false };
+        let n = c.items.len();
+        *sel = if down { (*sel + 1) % n } else { (*sel + n - 1) % n };
+        cx.notify();
+        true
+    }
+
     /// Save every changed tab (before a build).
-    pub fn save_all(&mut self) {
+    pub fn save_all(&mut self, cx: &mut Context<Self>) {
         for t in self.tabs.iter_mut().filter(|t| t.buf.dirty) {
-            if let Err(e) = t.buf.save() {
-                self.note = Some(format!("Save failed: {e}"));
+            match t.buf.save() {
+                Ok(()) => cx.emit(Saved(t.buf.path.clone())),
+                Err(e) => self.note = Some(format!("Save failed: {e}")),
             }
         }
     }
@@ -181,6 +237,7 @@ impl Editor {
         self.note = match tab.buf.save() {
             Ok(()) => {
                 eprintln!("kiln-app: saved {}", tab.buf.path.display());
+                cx.emit(Saved(tab.buf.path.clone()));
                 None
             }
             Err(e) => Some(format!("Save failed: {e}")),
@@ -342,6 +399,9 @@ impl Editor {
                             })
                             .when(current && focused && sel_cols.is_none(), |d| {
                                 d.child(div().absolute().top(px(2.)).left(cw * cur_col as f32).w(px(2.)).h(px(LINE_H - 4.)).bg(p.accent))
+                            })
+                            .when_some(self.completion.as_ref().filter(|_| current), |d, (c, sel)| {
+                                d.child(popup(&p, c, *sel, cw * cur_col.saturating_sub(c.replace) as f32))
                             }),
                     )
                     .into_any_element()
@@ -366,6 +426,33 @@ impl Editor {
         }
         parts.join(" › ")
     }
+}
+
+/// Ten rows of the completion list around the selection, under the cursor.
+fn popup(p: &Palette, c: &Completion, sel: usize, x: Pixels) -> impl IntoElement {
+    const ROWS: usize = 10;
+    let first = sel.saturating_sub(ROWS - 1);
+    let list = div()
+        .min_w(px(220.))
+        .py(px(4.))
+        .flex()
+        .flex_col()
+        .bg(p.glass)
+        .border_1()
+        .border_color(p.hair)
+        .rounded(px(8.))
+        .shadow(p.shadow())
+        .children(c.items.iter().enumerate().skip(first).take(ROWS).map(|(ix, it)| {
+            div()
+                .h(px(22.))
+                .px(px(10.))
+                .flex()
+                .items_center()
+                .text_color(if ix == sel { p.on_accent } else { p.text })
+                .when(ix == sel, |d| d.bg(p.accent))
+                .child(it.label.clone())
+        }));
+    deferred(anchored().offset(point(x, px(LINE_H))).snap_to_window().child(list)).with_priority(1)
 }
 
 fn reparse(hl: &mut Highlighter, tab: &mut Tab) {
@@ -449,12 +536,36 @@ impl Render for Editor {
             .key_context("Editor")
             .on_action(cx.listener(|ed, _: &Backspace, _, cx| ed.edit(cx, Buffer::backspace)))
             .on_action(cx.listener(|ed, _: &Delete, _, cx| ed.edit(cx, Buffer::delete)))
-            .on_action(cx.listener(|ed, _: &Newline, _, cx| ed.edit(cx, Buffer::newline)))
-            .on_action(cx.listener(|ed, _: &Indent, _, cx| ed.edit(cx, |b| b.insert("    "))))
+            .on_action(cx.listener(|ed, _: &Newline, _, cx| {
+                if ed.completion.is_some() {
+                    ed.accept(cx)
+                } else {
+                    ed.edit(cx, Buffer::newline)
+                }
+            }))
+            .on_action(cx.listener(|ed, _: &Indent, _, cx| {
+                if ed.completion.is_some() {
+                    ed.accept(cx)
+                } else {
+                    ed.edit(cx, |b| b.insert("    "))
+                }
+            }))
+            .on_action(cx.listener(|ed, _: &Cancel, _, cx| {
+                ed.completion = None;
+                cx.notify();
+            }))
             .on_action(cx.listener(|ed, _: &Left, _, cx| ed.edit(cx, |b| b.left(false))))
             .on_action(cx.listener(|ed, _: &Right, _, cx| ed.edit(cx, |b| b.right(false))))
-            .on_action(cx.listener(|ed, _: &Up, _, cx| ed.edit(cx, |b| b.vertical(false, false))))
-            .on_action(cx.listener(|ed, _: &Down, _, cx| ed.edit(cx, |b| b.vertical(true, false))))
+            .on_action(cx.listener(|ed, _: &Up, _, cx| {
+                if !ed.move_selection(false, cx) {
+                    ed.edit(cx, |b| b.vertical(false, false))
+                }
+            }))
+            .on_action(cx.listener(|ed, _: &Down, _, cx| {
+                if !ed.move_selection(true, cx) {
+                    ed.edit(cx, |b| b.vertical(true, false))
+                }
+            }))
             .on_action(cx.listener(|ed, _: &SelectLeft, _, cx| ed.edit(cx, |b| b.left(true))))
             .on_action(cx.listener(|ed, _: &SelectRight, _, cx| ed.edit(cx, |b| b.right(true))))
             .on_action(cx.listener(|ed, _: &SelectUp, _, cx| ed.edit(cx, |b| b.vertical(false, true))))

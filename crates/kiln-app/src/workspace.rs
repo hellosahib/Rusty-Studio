@@ -1,30 +1,69 @@
 //! The main window: toolbar, navigator, editor, console and footer (reference/design/Main.dc.html),
 //! plus the welcome screen when no project is open.
 
+mod devices;
+
+use devices::print_avds;
+
+use std::cell::Cell;
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, channel};
-use std::time::Duration;
+use std::rc::Rc;
+use std::time::{Duration, Instant};
 
 use gpui::{
-    AnyElement, Context, Entity, FontWeight, Hsla, MouseButton, PathPromptOptions, ScrollStrategy, SharedString, Subscription,
-    Task, UniformListScrollHandle, Window, actions, div, prelude::*, px, relative, uniform_list,
+    AnyElement, Bounds, Context, Entity, FontWeight, Pixels, Hsla, MouseButton, PathPromptOptions, ScrollStrategy, SharedString, Subscription,
+    Task, UniformListScrollHandle, Window, actions, anchored, deferred, div, point, prelude::*, px, relative, uniform_list,
 };
-use kiln_android::adb::Device;
-use kiln_android::build::{Problem, Severity};
+use kiln_android::adb::{Device, JdwpForward};
+use kiln_android::build::{OutputKind, Problem, Severity};
+use kiln_android::logcat::{self, Query, SavedFilter};
+use kiln_android::sync::{Model, State};
+use kiln_android::testrun::Status as TestStatus;
 use kiln_mcp::HttpServer;
 use kiln_proc::Kind;
 
-use crate::editor::Editor;
+use crate::editor::{Editor, Saved};
 use crate::icons::icon;
+use crate::input::{LineInput, Submitted};
 use crate::logring::{LogRing, LogRow};
-use crate::services::{Ev, Mock, Services};
+use crate::services::{AvdRow, Config, Done, Ev, Job, Mock, Services};
 use crate::theme::{MONO_FONT, Palette, Theme, UI_FONT};
 use crate::tree;
 
-actions!(kiln, [Run, Stop, Quit]);
+actions!(kiln, [Run, Stop, Quit, Build, Debug, Test, Lint, Sync]);
+
+/// What `main` asks for on the command line: a job to start once the project opens (Build,
+/// Test, Lint and Sync then quit with 0 or 1), the run configuration, and `--complete`.
+#[derive(Default)]
+pub struct Auto {
+    pub job: Option<Job>,
+    pub module: Option<String>,
+    pub variant: Option<String>,
+    pub aab: bool,
+    /// `--complete <file>:<line>:<col>` (1-based): print the XML completions there and quit.
+    pub complete: Option<(PathBuf, usize, usize)>,
+    pub quit_when_done: bool,
+    /// `--avds`: print the Device Manager's AVD rows and quit.
+    pub avds: bool,
+    /// `--frames <n>`: show Running Devices, print n frames and the rate, quit.
+    pub frames: Option<usize>,
+    /// `--logcat-filter <query>`: the Logcat console's starting query.
+    pub logcat_filter: Option<String>,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Nav {
+    Files,
+    Devices,
+    Screen,
+}
+
+/// The Logcat console's query when none is saved: the app's own lines, as in Studio.
+const DEFAULT_QUERY: &str = "package:mine";
 
 /// Set by SIGTERM/SIGINT so a plain `kill` still runs the quit path (stops logcat, MCP).
 pub static TERM: AtomicBool = AtomicBool::new(false);
@@ -50,6 +89,15 @@ enum Status {
     Failed(usize),
     Cancelled,
     Error(String),
+    /// Tests, lint, sync and debug launch results.
+    Done { ok: bool, title: String, detail: String },
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Menu {
+    Scheme,
+    Actions,
+    Filters,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -57,6 +105,7 @@ enum Pane {
     Logcat,
     Build,
     Problems,
+    Tests,
 }
 
 pub struct Workspace {
@@ -68,7 +117,6 @@ pub struct Workspace {
     services: Services,
     rx: Receiver<Ev>,
     mcp: Option<HttpServer>,
-    run_after_open: bool,
     status: Status,
     total: Option<usize>,
     done: usize,
@@ -81,7 +129,32 @@ pub struct Workspace {
     pane: Pane,
     devices: Vec<Device>,
     device_ix: usize,
+    /// The run configuration: Gradle path, variant (None: the module's default) and Build's output.
     module: String,
+    variant: Option<String>,
+    kind: OutputKind,
+    model: Option<Model>,
+    sync: Option<State>,
+    job: Job,
+    /// A debug launch's JDWP forward, removed on Stop, the next run, and quit.
+    debug: Option<JdwpForward>,
+    tests: Vec<SharedString>,
+    menu: Option<Menu>,
+    xml_requested: bool,
+    auto: Auto,
+    nav: Nav,
+    avds: Vec<AvdRow>,
+    /// The latest Running Devices frame: image, device width and height.
+    screen: Option<(Arc<gpui::RenderImage>, u32, u32)>,
+    frame_stop: Option<Arc<AtomicBool>>,
+    frame_serial: Option<String>,
+    frames_seen: Option<(usize, Instant)>,
+    screen_bounds: Rc<Cell<Bounds<Pixels>>>,
+    log_input: Entity<LineInput>,
+    /// The query the stream runs with, and the device it streams from.
+    log_query: String,
+    log_serial: Option<String>,
+    saved_filters: Vec<SavedFilter>,
     app_id: Option<String>,
     running_app: Option<(String, String)>,
     launch_ms: Option<u32>,
@@ -95,6 +168,7 @@ pub struct Workspace {
     expect: Option<String>,
     log_scroll: UniformListScrollHandle,
     build_scroll: UniformListScrollHandle,
+    test_scroll: UniformListScrollHandle,
     tree_scroll: UniformListScrollHandle,
     _tasks: Vec<Task<()>>,
     _subs: Vec<Subscription>,
@@ -103,7 +177,7 @@ pub struct Workspace {
 impl Workspace {
     pub fn new(
         project: Option<PathBuf>,
-        run: bool,
+        mut auto: Auto,
         mock: Option<Mock>,
         expect: Option<String>,
         window: &mut Window,
@@ -139,7 +213,22 @@ impl Workspace {
                 w.shutdown();
                 async {}
             }),
+            // Build files may have changed in another editor.
+            cx.observe_window_activation(window, |w, window, _| {
+                if window.is_window_active() {
+                    w.services.sync_state();
+                }
+            }),
         ];
+        let log_query = auto.logcat_filter.clone().unwrap_or_else(|| DEFAULT_QUERY.into());
+        let log_input = cx.new(|cx| LineInput::new(&log_query, "Filter: package:mine tag:Foo level:W text", cx));
+        let subs = subs
+            .into_iter()
+            .chain([cx.subscribe(&log_input, |w, _, Submitted(q), cx| {
+                w.log_query = if q.trim().is_empty() { DEFAULT_QUERY.into() } else { q.clone() };
+                w.restart_logcat(cx);
+            })])
+            .collect::<Vec<_>>();
         let weak = cx.weak_entity();
         window.on_window_should_close(cx, move |_, cx| {
             weak.update(cx, |w, cx| w.may_quit(cx)).unwrap_or(true)
@@ -153,7 +242,6 @@ impl Workspace {
             services: Services::new(mock, tx),
             rx,
             mcp: None,
-            run_after_open: run,
             status: Status::Opening,
             total: None,
             done: 0,
@@ -166,7 +254,28 @@ impl Workspace {
             pane: Pane::Logcat,
             devices: Vec::new(),
             device_ix: 0,
-            module: "app".into(),
+            module: auto.module.take().unwrap_or_else(|| ":app".into()),
+            variant: auto.variant.take(),
+            kind: if auto.aab { OutputKind::Aab } else { OutputKind::Apk },
+            model: None,
+            sync: None,
+            job: Job::Run,
+            debug: None,
+            tests: Vec::new(),
+            menu: None,
+            xml_requested: false,
+            auto,
+            nav: Nav::Files,
+            avds: Vec::new(),
+            screen: None,
+            frame_stop: None,
+            frame_serial: None,
+            frames_seen: None,
+            screen_bounds: Rc::default(),
+            log_input,
+            log_query,
+            log_serial: None,
+            saved_filters: Vec::new(),
             app_id: None,
             running_app: None,
             launch_ms: None,
@@ -178,6 +287,7 @@ impl Workspace {
             note: None,
             log_scroll: UniformListScrollHandle::new(),
             build_scroll: UniformListScrollHandle::new(),
+            test_scroll: UniformListScrollHandle::new(),
             tree_scroll: UniformListScrollHandle::new(),
             expect,
             _tasks: tasks.into_iter().chain([pump]).collect(),
@@ -197,6 +307,7 @@ impl Workspace {
             return;
         }
         self.name = root.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        self.saved_filters = logcat::saved_filters(&root);
         self.branch = git_branch(&root);
         let mut node = tree::Node::root(&root);
         let editor = cx.new(|cx| Editor::new(root.clone(), cx));
@@ -204,7 +315,19 @@ impl Workspace {
             node.reveal(&first);
             editor.update(cx, |ed, cx| ed.open(&first, None, window, cx));
         }
-        cx.observe(&editor, |_, _, cx| cx.notify()).detach();
+        cx.observe(&editor, |w, _, cx| {
+            w.maybe_load_xml(cx);
+            cx.notify()
+        })
+        .detach();
+        cx.subscribe(&editor, |w, _, Saved(path), _| {
+            // Spec: editing a build file makes the model stale; sync::state compares stamps.
+            w.services.sync_state();
+            if w.xml_requested && path.components().any(|c| c.as_os_str() == "res") {
+                w.services.load_xml();
+            }
+        })
+        .detach();
         self.rows = node.rows();
         eprintln!("kiln-app: opened {} ({} tree rows)", root.display(), self.rows.len());
         self.tree = Some(node);
@@ -214,9 +337,7 @@ impl Workspace {
         self.services.open(&root);
         if self.services.mock.is_some() {
             self.status = Status::Ready;
-            if self.run_after_open {
-                self.run(cx);
-            }
+            self.start_auto(window, cx);
         }
         cx.notify();
     }
@@ -242,22 +363,143 @@ impl Workspace {
         matches!(self.status, Status::Building | Status::Launching)
     }
 
-    fn run(&mut self, cx: &mut Context<Self>) {
+    /// The model's entry for the picked module.
+    fn picked(&self) -> Option<&kiln_android::sync::Module> {
+        self.model.as_ref()?.module(&self.module)
+    }
+
+    fn config(&self, job: Job) -> Config {
+        let kind = if job == Job::Build { self.kind } else { OutputKind::Apk };
+        Config { module: Some(self.module.clone()), variant: self.variant.clone(), kind }
+    }
+
+    /// The app id to show and to follow in logcat: the picked variant's (flavours add suffixes),
+    /// else the last build's, else the static one.
+    fn refresh_app_id(&mut self) {
+        let from_model = self.picked().and_then(|m| m.variant(self.variant.as_deref()?)).and_then(|v| v.application_id.clone());
+        let last = || self.root.as_deref().and_then(kiln_android::build::last).and_then(|b| b.application_id);
+        if let Some(id) = from_model.or_else(last) {
+            self.app_id = Some(id);
+        }
+    }
+
+    fn start_auto(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some((file, line, col)) = self.auto.complete.clone()
+            && let Some(ed) = self.editor.clone()
+        {
+            let file = self.root.as_ref().map(|r| r.join(&file)).unwrap_or(file);
+            ed.update(cx, |ed, cx| ed.open(&file, Some((line.saturating_sub(1), col.saturating_sub(1))), window, cx));
+            self.maybe_load_xml(cx);
+        }
+        if self.auto.avds {
+            self.services.avds();
+        }
+        if self.auto.frames.is_some() {
+            self.nav = Nav::Screen;
+            self.start_frames();
+            if self.frame_stop.is_none() {
+                eprintln!("kiln-app: no device for Running Devices");
+                self.finish(false, cx);
+            }
+        }
+        if let Some(job) = self.auto.job.take() {
+            self.start(job, cx);
+        } else if self.auto.logcat_filter.take().is_some()
+            && let Some(serial) = self.device().map(|d| d.serial.clone())
+        {
+            self.start_logcat(serial, cx);
+        }
+    }
+
+    /// (Re)start the Logcat stream on `serial` with the current query; `package:mine` is the
+    /// app id of the picked variant or the last build.
+    fn start_logcat(&mut self, serial: String, cx: &mut Context<Self>) {
+        // A bad query keeps the stream that is running.
+        let query = match Query::parse(&self.log_query, self.app_id.as_deref()) {
+            Ok(q) => q,
+            Err(e) => {
+                self.note = Some(format!("Logcat filter: {e}"));
+                return cx.notify();
+            }
+        };
+        if let Some(stop) = self.log_stop.take() {
+            stop.store(true, Ordering::Relaxed);
+        }
+        eprintln!("kiln-app: logcat on {serial}: {} ({query:?})", self.log_query);
+        let stop = Arc::new(AtomicBool::new(false));
+        self.log_stop = Some(stop.clone());
+        self.logs = LogRing::default();
+        self.log_serial = Some(serial.clone());
+        self.services.logcat(serial, query, stop);
+        cx.notify();
+    }
+
+    fn restart_logcat(&mut self, cx: &mut Context<Self>) {
+        self.menu = None;
+        self.log_input.update(cx, |i, cx| i.set(&self.log_query, cx));
+        if let Some(serial) = self.log_serial.clone().or_else(|| self.device().map(|d| d.serial.clone())) {
+            self.start_logcat(serial, cx);
+        }
+    }
+
+    /// Open the source of a stack frame (`at a.b.C.m(C.kt:12)`), found through the model's
+    /// source sets, else each module's src/main/java and src/main/kotlin.
+    fn open_frame(&mut self, msg: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(frame) = logcat::parse_stack_frame(msg) else { return false };
+        let mut dirs: Vec<PathBuf> = self.model.iter().flat_map(|m| &m.modules).flat_map(|m| m.all_sources().map(Path::to_path_buf)).collect();
+        if let Some(root) = &self.root {
+            for d in std::fs::read_dir(root).into_iter().flatten().flatten() {
+                dirs.extend(["src/main/java", "src/main/kotlin"].map(|s| d.path().join(s)));
+            }
+        }
+        let Some(file) = frame.resolve(&dirs) else {
+            self.note = Some(format!("{} is not in this project's sources", frame.file));
+            cx.notify();
+            return false;
+        };
+        let p = Problem { severity: Severity::Warning, file: Some(file), line: Some(frame.line), col: None, message: String::new(), source: "logcat".into() };
+        self.open_problem(&p, window, cx);
+        true
+    }
+
+    /// Load the XML schema the first time an XML file is active (it costs a ~600 KB parse).
+    fn maybe_load_xml(&mut self, cx: &mut Context<Self>) {
+        let xml = self.editor.as_ref().is_some_and(|e| e.read(cx).active_is_xml());
+        if xml && !self.xml_requested && self.services.ctx.is_some() {
+            self.xml_requested = true;
+            self.services.load_xml();
+        }
+    }
+
+    fn start(&mut self, job: Job, cx: &mut Context<Self>) {
+        self.menu = None;
         if self.building() || self.root.is_none() {
+            return;
+        }
+        let runs = matches!(job, Job::Run | Job::Debug);
+        if runs && self.picked().is_some_and(|m| m.kind != "APPLICATION") {
+            self.note = Some(format!("{} is not an app module: pick one to run", self.module));
+            cx.notify();
             return;
         }
         if let Some(ed) = &self.editor {
             ed.update(cx, |ed, cx| {
-                ed.save_all();
+                ed.save_all(cx);
                 ed.error = None;
                 cx.notify();
             });
         }
-        if let Some(stop) = self.log_stop.take() {
-            stop.store(true, Ordering::Relaxed);
+        if runs {
+            if let Some(stop) = self.log_stop.take() {
+                stop.store(true, Ordering::Relaxed);
+            }
+            if let Some(fwd) = self.debug.take() {
+                self.services.end_debug(fwd);
+            }
         }
         let cancel = Arc::new(AtomicBool::new(false));
         self.cancel = Some(cancel.clone());
+        self.job = job;
         self.status = Status::Building;
         self.done = 0;
         self.last_task.clear();
@@ -265,8 +507,9 @@ impl Workspace {
         self.problems.clear();
         self.launch_ms = None;
         self.pane = Pane::Build;
-        eprintln!("kiln-app: run started");
-        self.services.run(self.device().map(|d| d.serial.clone()), cancel);
+        let cfg = self.config(job);
+        eprintln!("kiln-app: {job:?} started ({} {} {:?})", self.module, self.variant.as_deref().unwrap_or("default"), cfg.kind);
+        self.services.job(job, cfg, self.device().map(|d| d.serial.clone()), cancel);
         cx.notify();
     }
 
@@ -276,6 +519,12 @@ impl Workspace {
         }
         if let Some((serial, app)) = self.running_app.take() {
             self.services.force_stop(serial, app);
+        }
+        if let Some(fwd) = self.debug.take() {
+            self.services.end_debug(fwd);
+            if matches!(&self.status, Status::Done { title, .. } if title == DEBUG_TITLE) {
+                self.status = Status::Cancelled;
+            }
         }
         cx.notify();
     }
@@ -292,8 +541,15 @@ impl Workspace {
     }
 
     fn shutdown(&mut self) {
-        for flag in [&self.cancel, &self.log_stop].into_iter().flatten() {
+        for flag in [&self.cancel, &self.log_stop, &self.frame_stop].into_iter().flatten() {
             flag.store(true, Ordering::Relaxed);
+        }
+        if let Some(fwd) = self.debug.take() {
+            let port = fwd.port;
+            match fwd.remove() {
+                Ok(()) => eprintln!("kiln-app: removed debugger forward tcp:{port}"),
+                Err(e) => eprintln!("kiln-app: removing forward tcp:{port}: {e:#}"),
+            }
         }
         if let Some(m) = self.mcp.take() {
             m.stop();
@@ -304,6 +560,14 @@ impl Workspace {
         let code = EXIT_CODE.load(Ordering::Relaxed);
         if code != 0 {
             std::process::exit(code);
+        }
+    }
+
+    /// Automation: quit after a Build, Test, Lint or Sync started from the command line.
+    fn finish(&mut self, ok: bool, cx: &mut Context<Self>) {
+        if self.auto.quit_when_done {
+            EXIT_CODE.store(if ok { 0 } else { 1 }, Ordering::Relaxed);
+            cx.quit();
         }
     }
 
@@ -320,22 +584,65 @@ impl Workspace {
             match ev {
                 Ev::Opened(Ok(o)) => {
                     eprintln!("kiln-app: services ready (sdk {}, jdk {})", o.ctx.env.sdk.display(), o.ctx.env.java_version);
-                    self.module = o.ctx.project.app_module.trim_start_matches(':').to_string();
+                    if self.auto.module.is_none() && self.module == ":app" {
+                        self.module = o.ctx.project.app_module.clone();
+                    }
                     self.app_id = o.ctx.project.application_id.clone();
                     self.services.ctx = Some(o.ctx);
                     self.mcp = o.mcp;
                     self.status = Status::Ready;
-                    if self.run_after_open {
-                        self.run(cx);
-                    }
+                    self.refresh_app_id();
+                    self.maybe_load_xml(cx);
+                    self.start_auto(window, cx);
                 }
                 Ev::Opened(Err(e)) => {
                     eprintln!("kiln-app: open failed: {e}");
                     self.status = Status::Error(e);
+                    self.finish(false, cx);
                 }
                 Ev::Project { app_id, module } => {
                     self.app_id = app_id;
-                    self.module = module.trim_start_matches(':').to_string();
+                    self.module = module;
+                }
+                Ev::SyncState(state, model) => {
+                    if self.sync.as_ref() != Some(&state) {
+                        match &state {
+                            State::Failed(e) => eprintln!("kiln-app: sync state failed; banner text:\n{e}"),
+                            s => eprintln!("kiln-app: sync state {}", sync_label(s)),
+                        }
+                    }
+                    self.sync = Some(state);
+                    self.model = model;
+                    let app = self.services.ctx.as_ref().map(|c| c.project.app_module.clone()).unwrap_or_default();
+                    (self.module, self.variant) = pick(self.model.as_ref(), &app, &self.module, self.variant.as_deref());
+                    if self.kind == OutputKind::Aab && !self.aab_available() {
+                        self.kind = OutputKind::Apk;
+                    }
+                    self.refresh_app_id();
+                }
+                Ev::Avds(rows) => {
+                    if self.auto.avds {
+                        print_avds(&rows);
+                        self.auto.quit_when_done = true;
+                        self.finish(true, cx);
+                    }
+                    self.avds = rows;
+                }
+                Ev::Frame(image, w, h) => self.on_frame(image, w, h, window, cx),
+                Ev::Xml(intel) => {
+                    if let Some(ed) = &self.editor {
+                        ed.update(cx, |ed, _| ed.xml = Some(intel));
+                    }
+                    if self.auto.complete.take().is_some() {
+                        let c = self.editor.as_ref().and_then(|e| e.read(cx).completions());
+                        let items = c.map(|c| c.items).unwrap_or_default();
+                        for it in &items {
+                            println!("{}\t{}", it.label, it.insert);
+                        }
+                        eprintln!("kiln-app: {} completions", items.len());
+                        EXIT_CODE.store(if items.is_empty() { 1 } else { 0 }, Ordering::Relaxed);
+                        cx.quit();
+                    }
                 }
                 Ev::Devices(d) => {
                     eprintln!("kiln-app: {} device(s) online", d.iter().filter(|d| d.state == "device").count());
@@ -354,28 +661,33 @@ impl Workspace {
                     }
                     // KILN-TASK / KILN-DAEMON come from Kiln's init script; Gradle prints its own task lines.
                     if !text.starts_with("KILN-") {
-                        if self.build_lines.len() == BUILD_CAP {
-                            self.build_lines.pop_front();
-                        }
-                        self.build_lines.push_back(text.into());
+                        self.push_line(text);
                     }
                 }
                 Ev::BuildFinished(ok) => {
-                    if ok && self.status == Status::Building {
+                    if ok && self.status == Status::Building && matches!(self.job, Job::Run | Job::Debug) {
                         self.status = Status::Launching;
                     }
                 }
                 Ev::RunDone(res) => self.run_done(res, window, cx),
+                Ev::JobDone(res) => self.job_done(res, window, cx),
                 Ev::Log(e) => {
                     if self.logs.len() == 0 {
                         eprintln!("kiln-app: logcat streaming ({} {}: {})", e.level, e.tag, e.msg);
                     }
-                    let row = LogRow::new(e);
-                    let hit = self.expect.as_deref().is_some_and(|w| log_matches(&row, w)).then(|| format!("{}: {}", row.tag(), row.msg()));
-                    self.logs.push(row);
+                    let first = self.logs.len();
+                    self.logs.push_entry(e);
                     new_logs = true;
-                    if let Some(line) = hit {
-                        eprintln!("kiln-app: console shows \"{line}\"");
+                    let hit = self.expect.as_deref().and_then(|want| {
+                        (first..self.logs.len()).filter_map(|i| self.logs.get(i)).find(|r| log_matches(r, want)).map(|r| (r.tag().to_string(), r.msg().to_string()))
+                    });
+                    if let Some((tag, msg)) = hit {
+                        let tags: std::collections::BTreeSet<&str> = (0..self.logs.len()).filter_map(|i| self.logs.get(i)).map(|r| r.tag()).collect();
+                        eprintln!("kiln-app: console shows \"{tag}: {msg}\" ({} rows; tags {tags:?})", self.logs.len());
+                        // A stack frame: open it as a click on the row would.
+                        if self.open_frame(&msg, window, cx) {
+                            eprintln!("kiln-app: opened the frame's source");
+                        }
                         self.expect = None;
                         cx.quit();
                     }
@@ -409,21 +721,33 @@ impl Workspace {
         }
     }
 
+    fn push_line(&mut self, text: impl Into<SharedString>) {
+        if self.build_lines.len() == BUILD_CAP {
+            self.build_lines.pop_front();
+        }
+        self.build_lines.push_back(text.into());
+    }
+
+    fn aab_available(&self) -> bool {
+        let variant = self.picked().and_then(|m| m.variant(self.variant.as_deref()?));
+        // Before the first sync there is no model: AGP's naming convention applies.
+        self.model.is_none() || variant.is_some_and(|v| v.bundle_task.is_some())
+    }
+
     fn run_done(&mut self, res: Result<crate::services::RunSummary, String>, window: &mut Window, cx: &mut Context<Self>) {
         self.cancel = None;
         let r = match res {
             Ok(r) => r,
             Err(e) => {
                 eprintln!("kiln-app: run failed: {e}");
-                self.build_lines.push_back(format!("Run failed: {e}").into());
+                self.push_line(format!("Run failed: {e}"));
                 self.status = Status::Error(e);
-                return;
+                return self.finish(false, cx);
             }
         };
         if !r.problems.is_empty() {
             self.problems = r.problems;
         }
-        let errors = self.problems.iter().filter(|p| p.severity == Severity::Error).count();
         eprintln!(
             "kiln-app: build {} in {} ms ({} problems){}",
             if r.cancelled { "cancelled" } else if r.success { "succeeded" } else { "failed" },
@@ -437,26 +761,143 @@ impl Workspace {
             self.total = Some(self.done).filter(|n| *n > 0).or(self.total);
             self.status = Status::Succeeded(r.duration_ms);
             self.launch_ms = r.launch_ms;
-            if let Some(app) = r.app_id.or(self.app_id.clone()) {
-                let stop = Arc::new(AtomicBool::new(false));
-                self.log_stop = Some(stop.clone());
-                self.logs = LogRing::default();
-                self.services.logcat(r.serial.clone(), app.clone(), stop);
-                self.running_app = Some((r.serial, app));
+            if r.app_id.is_some() {
+                self.app_id = r.app_id;
             }
-            self.pane = Pane::Logcat;
+            if let Some(fwd) = r.debug {
+                let line = format!(
+                    "Debugger: JDWP for pid {} on localhost:{}. {} waits for a debugger: attach Android Studio (Run › Attach Debugger to Android Process) or `jdb -attach localhost:{}`.",
+                    fwd.pid,
+                    fwd.port,
+                    self.app_id.as_deref().unwrap_or("the app"),
+                    fwd.port
+                );
+                eprintln!("kiln-app: {line}");
+                self.push_line(line);
+                self.status = Status::Done { ok: true, title: DEBUG_TITLE.into(), detail: format!("localhost:{}", fwd.port) };
+                self.debug = Some(fwd);
+            }
+            if let Some(app) = self.app_id.clone() {
+                eprintln!("kiln-app: following {app} in logcat");
+                self.running_app = Some((r.serial.clone(), app));
+            }
+            self.start_logcat(r.serial, cx);
+            if self.debug.is_none() {
+                self.pane = Pane::Logcat;
+            }
         } else {
-            self.status = Status::Failed(errors.max(1));
-            self.pane = Pane::Problems;
-            if let Some(p) = self.problems.iter().find(|p| p.severity == Severity::Error && p.file.is_some()).cloned() {
-                self.open_problem(&p, window, cx);
+            self.failed(window, cx);
+        }
+        self.finish(r.success, cx);
+    }
+
+    /// A build that failed: the Problems panel, and the first error opened in the editor.
+    fn failed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let errors = self.problems.iter().filter(|p| p.severity == Severity::Error).count();
+        self.status = Status::Failed(errors.max(1));
+        self.pane = Pane::Problems;
+        for p in &self.problems {
+            eprintln!("kiln-app: problem {}", problem_place(p, self.root.as_deref()));
+        }
+        if let Some(p) = self.problems.iter().find(|p| p.severity == Severity::Error && p.file.is_some()).cloned() {
+            self.open_problem(&p, window, cx);
+        }
+    }
+
+    fn job_done(&mut self, res: Result<Done, String>, window: &mut Window, cx: &mut Context<Self>) {
+        self.cancel = None;
+        let done = match res {
+            Ok(d) => d,
+            Err(e) => {
+                eprintln!("kiln-app: {:?} failed: {e}", self.job);
+                self.push_line(format!("Run failed: {e}"));
+                self.status = Status::Error(e);
+                return self.finish(false, cx);
+            }
+        };
+        let build = match &done {
+            Done::Build(b) => Some(b),
+            Done::Test(r) => Some(&r.build),
+            Done::Lint(r) => Some(&r.build),
+            Done::Sync(_) => None,
+        };
+        if let Some(b) = build {
+            if !b.problems.is_empty() {
+                self.problems = b.problems.clone();
+            }
+            if b.cancelled {
+                self.status = Status::Cancelled;
+                return self.finish(false, cx);
+            }
+            if !b.success && !matches!(done, Done::Test(_)) {
+                eprintln!("kiln-app: {:?} failed: the build failed", self.job);
+                self.failed(window, cx);
+                return self.finish(false, cx);
             }
         }
+        let ok = match done {
+            Done::Build(b) => {
+                for apk in &b.apks {
+                    self.push_line(format!("Output: {}", apk.display()));
+                    eprintln!("kiln-app: output {}", apk.display());
+                }
+                if b.application_id.is_some() {
+                    self.app_id = b.application_id;
+                }
+                self.status = Status::Succeeded(b.duration_ms);
+                eprintln!("kiln-app: build succeeded in {} ms", b.duration_ms);
+                true
+            }
+            Done::Test(r) => {
+                let (passed, failed, skipped) =
+                    (r.count(TestStatus::Passed), r.count(TestStatus::Failed) + r.count(TestStatus::Error), r.count(TestStatus::Skipped));
+                self.tests = test_lines(&r);
+                let ok = r.build.success && r.ran && failed == 0;
+                let title = match (r.ran, failed) {
+                    (false, _) if !r.build.success => "Tests Failed to Build",
+                    (false, _) => "Tests Did Not Run",
+                    (true, 0) => "Tests Passed",
+                    _ => "Tests Failed",
+                };
+                let detail = format!("{passed} passed · {failed} failed{}", if skipped > 0 { format!(" · {skipped} skipped") } else { String::new() });
+                eprintln!("kiln-app: tests {} {title}: {detail}", r.task);
+                for l in self.tests.iter().filter(|l| !l.starts_with('✓')).take(12) {
+                    eprintln!("kiln-app: {l}");
+                }
+                self.status = Status::Done { ok, title: title.into(), detail };
+                self.pane = if r.build.success { Pane::Tests } else { Pane::Problems };
+                ok
+            }
+            Done::Lint(r) => {
+                self.problems = r.problems;
+                let errors = self.problems.iter().filter(|p| p.severity == Severity::Error).count();
+                let detail = format!("{} · {}", plural(errors, "error"), plural(self.problems.len() - errors, "warning"));
+                eprintln!("kiln-app: lint {} {detail}{}", r.task, if r.ran { "" } else { " (did not run)" });
+                for p in &self.problems {
+                    eprintln!("kiln-app: problem {}", problem_place(p, self.root.as_deref()));
+                }
+                self.status = Status::Done { ok: r.ran, title: if r.ran { "Lint Finished".into() } else { "Lint Did Not Run".into() }, detail };
+                self.pane = Pane::Problems;
+                r.ran
+            }
+            Done::Sync(r) => {
+                eprintln!("kiln-app: sync {} in {} ms", if r.success { "succeeded" } else { "failed" }, r.duration_ms);
+                if !r.success {
+                    self.problems = r.problems;
+                    self.pane = Pane::Problems;
+                }
+                let detail = format!("{:.2} s", r.duration_ms as f64 / 1000.);
+                self.status = Status::Done { ok: r.success, title: if r.success { "Sync Succeeded".into() } else { "Sync Failed".into() }, detail };
+                r.success
+            }
+        };
+        self.finish(ok, cx);
     }
 
     fn open_problem(&mut self, p: &Problem, window: &mut Window, cx: &mut Context<Self>) {
         let (Some(file), Some(ed)) = (p.file.clone(), self.editor.clone()) else { return };
         let line = p.line.map(|l| l.saturating_sub(1) as usize);
+        let pos = line.map(|l| (l, p.col.map_or(0, |c| c.saturating_sub(1) as usize)));
         if let Some(t) = &mut self.tree {
             t.reveal(&file);
             self.rows = t.rows();
@@ -467,8 +908,11 @@ impl Workspace {
             {
                 ed.error = Some((file.clone(), l, p.message.clone()));
             }
-            ed.open(&file, line, window, cx);
+            ed.open(&file, pos, window, cx);
         });
+        if let Some((l, c)) = ed.read(cx).line_col() {
+            eprintln!("kiln-app: editor at {}:{}:{}", file.file_name().unwrap_or_default().to_string_lossy(), l + 1, c + 1);
+        }
     }
 
     fn click_row(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
@@ -502,8 +946,12 @@ impl Workspace {
             .child(div().w(px(62.)).flex_none())
             .child(
                 icon_button("nav", "sidebar", 18., p.muted, p)
-                    .on_click(cx.listener(|w, _, _, cx| {
+                    .on_click(cx.listener(|w, _, window, cx| {
                         w.nav_open = !w.nav_open;
+                        // Running Devices captures only while it is on screen.
+                        if w.nav == Nav::Screen {
+                            if w.nav_open { w.start_frames() } else { w.stop_frames(window) }
+                        }
                         cx.notify();
                     })),
             )
@@ -517,7 +965,7 @@ impl Workspace {
                     .bg(p.ctl)
                     .child(
                         icon_button("run", "play", 16., if building { p.muted } else { p.accent }, p)
-                            .on_click(cx.listener(|w, _, _, cx| w.run(cx))),
+                            .on_click(cx.listener(|w, _, _, cx| w.start(Job::Run, cx))),
                     )
                     .child(
                         icon_button("stop", "stop", 15., if building { p.accent } else { p.muted }, p)
@@ -525,20 +973,206 @@ impl Workspace {
                     ),
             )
             .child(
-                pill("picker", p)
-                    .on_click(cx.listener(|w, _, _, cx| {
-                        w.device_ix += 1;
-                        w.services.devices();
-                        cx.notify();
-                    }))
-                    .child(icon("phone", 15., p.muted))
-                    .child(div().font_weight(FontWeight::SEMIBOLD).child(self.module.clone()))
-                    .child(div().text_color(p.muted).child("›"))
-                    .child(dest),
+                div()
+                    .relative()
+                    .child(
+                        icon_button("actions", "down", 14., p.muted, p).on_click(cx.listener(|w, _, _, cx| w.toggle_menu(Menu::Actions, cx))),
+                    )
+                    .when(self.menu == Some(Menu::Actions), |d| {
+                        let menu = self.actions_menu(p, cx).into_any_element();
+                        d.child(self.popover(menu, p, cx))
+                    }),
+            )
+            .child(
+                div()
+                    .relative()
+                    .child(
+                        pill("picker", p)
+                            .on_click(cx.listener(|w, _, _, cx| {
+                                w.services.devices();
+                                w.toggle_menu(Menu::Scheme, cx);
+                            }))
+                            .child(icon("phone", 15., p.muted))
+                            .child(div().font_weight(FontWeight::SEMIBOLD).child(self.module.trim_start_matches(':').to_string()))
+                            .when_some(self.variant.clone(), |d, v| d.child(div().text_color(p.muted).child("›")).child(v))
+                            .child(div().text_color(p.muted).child("›"))
+                            .child(dest),
+                    )
+                    .when(self.menu == Some(Menu::Scheme), |d| {
+                        let menu = self.scheme_menu(p, cx).into_any_element();
+                        d.child(self.popover(menu, p, cx))
+                    }),
             )
             .child(div().flex_1().min_w(px(280.)).flex().justify_center().child(self.capsule(p)))
             .when_some(self.branch.clone(), |d, b| d.child(pill("branch", p).child(icon("branch", 15., p.muted)).child(b)))
             .child(icon_button("inspector", "inspector", 18., p.muted, p))
+    }
+
+    fn toggle_menu(&mut self, m: Menu, cx: &mut Context<Self>) {
+        self.menu = if self.menu == Some(m) { None } else { Some(m) };
+        cx.notify();
+    }
+
+    /// A menu under its button; a click anywhere else closes it.
+    fn popover(&self, content: impl IntoElement, p: &Palette, cx: &mut Context<Self>) -> impl IntoElement {
+        deferred(
+            anchored().offset(point(px(0.), px(36.))).snap_to_window_with_margin(px(8.)).child(
+                div()
+                    .id("menu")
+                    .min_w(px(240.))
+                    .p(px(5.))
+                    .flex()
+                    .flex_col()
+                    .bg(p.glass)
+                    .border_1()
+                    .border_color(p.hair)
+                    .rounded(px(10.))
+                    .shadow(p.shadow())
+                    .text_size(px(13.))
+                    .on_mouse_down_out(cx.listener(|w, _, _, cx| {
+                        w.menu = None;
+                        cx.notify();
+                    }))
+                    .child(content),
+            ),
+        )
+        .with_priority(1)
+    }
+
+    fn scheme_menu(&self, p: &Palette, cx: &mut Context<Self>) -> impl IntoElement {
+        let mut col = div().flex().flex_col();
+        let modules: Vec<(String, String)> = match &self.model {
+            Some(m) => m.modules.iter().map(|m| (m.path.clone(), m.kind.to_lowercase())).collect(),
+            None => vec![(self.module.clone(), String::new())],
+        };
+        col = col.child(menu_header("Module", p));
+        for (ix, (path, kind)) in modules.into_iter().enumerate() {
+            let on = path == self.module;
+            let target = path.clone();
+            col = col.child(menu_row(("module", ix), path, kind, on, p).on_click(cx.listener(move |w, _, _, cx| {
+                w.module = target.clone();
+                w.variant = None;
+                let app = w.services.ctx.as_ref().map(|c| c.project.app_module.clone()).unwrap_or_default();
+                (w.module, w.variant) = pick(w.model.as_ref(), &app, &w.module, None);
+                w.refresh_app_id();
+                cx.notify();
+            })));
+        }
+        if let Some(m) = self.picked() {
+            col = col.child(menu_header("Variant", p));
+            for (ix, v) in m.variants.iter().enumerate() {
+                let on = self.variant.as_deref() == Some(v.name.as_str());
+                let name = v.name.clone();
+                let detail = v.application_id.clone().unwrap_or_default();
+                col = col.child(menu_row(("variant", ix), v.name.clone(), detail, on, p).on_click(cx.listener(move |w, _, _, cx| {
+                    w.variant = Some(name.clone());
+                    if w.kind == OutputKind::Aab && !w.aab_available() {
+                        w.kind = OutputKind::Apk;
+                    }
+                    w.refresh_app_id();
+                    cx.notify();
+                })));
+            }
+        }
+        col = col.child(menu_header("Device", p));
+        let online: Vec<&Device> = self.devices.iter().filter(|d| d.state == "device").collect();
+        if online.is_empty() {
+            col = col.child(div().px(px(10.)).py(px(4.)).text_color(p.muted).child("No device online"));
+        }
+        let current = self.device().map(|d| d.serial.clone());
+        for (ix, d) in online.iter().enumerate() {
+            let on = current.as_deref() == Some(d.serial.as_str());
+            col = col.child(menu_row(("device", ix), device_label(d), d.serial.clone(), on, p).on_click(cx.listener(move |w, _, _, cx| {
+                w.device_ix = ix;
+                w.menu = None;
+                cx.notify();
+            })));
+        }
+        col = col.child(menu_header("Build Output", p));
+        for (ix, (kind, label)) in [(OutputKind::Apk, "APK"), (OutputKind::Aab, "App Bundle (AAB)")].into_iter().enumerate() {
+            let enabled = kind == OutputKind::Apk || self.aab_available();
+            col = col.child(
+                menu_row(("kind", ix), label.into(), String::new(), self.kind == kind, p)
+                    .when(!enabled, |d| d.opacity(0.4))
+                    .when(enabled, |d| {
+                        d.on_click(cx.listener(move |w, _, _, cx| {
+                            w.kind = kind;
+                            cx.notify();
+                        }))
+                    }),
+            );
+        }
+        let state = self.sync.as_ref().map(sync_label).unwrap_or_else(|| "reading the model".into());
+        let app = self.app_id.clone().map(|a| format!(" · {a}")).unwrap_or_default();
+        col.child(div().mt(px(4.)).pt(px(6.)).px(px(10.)).border_t_1().border_color(p.hair).text_size(px(12.)).text_color(p.muted).child(format!("Model {state}{app}")))
+    }
+
+    fn actions_menu(&self, p: &Palette, cx: &mut Context<Self>) -> impl IntoElement {
+        let build = if self.kind == OutputKind::Aab { "Build App Bundle (AAB)" } else { "Build APK" };
+        let items: [(&'static str, String, &'static str, Job); 6] = [
+            ("a-build", build.into(), "⌘B", Job::Build),
+            ("a-run", "Run".into(), "⌘R", Job::Run),
+            ("a-debug", "Run with Debugger Port".into(), "", Job::Debug),
+            ("a-test", "Run Unit Tests".into(), "⌘U", Job::Test),
+            ("a-lint", "Run Lint".into(), "", Job::Lint),
+            ("a-sync", "Sync Project".into(), "", Job::Sync),
+        ];
+        div().flex().flex_col().children(items.map(|(id, label, keys, job)| {
+            menu_row(id, label, keys.into(), false, p)
+                .when(self.building(), |d| d.opacity(0.4))
+                .on_click(cx.listener(move |w, _, _, cx| w.start(job, cx)))
+        }))
+    }
+
+    /// Spec: a "Sync now" banner when build files changed since the last sync, or it failed.
+    fn sync_banner(&self, p: &Palette, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+        if self.building() && self.job == Job::Sync {
+            return None;
+        }
+        let (tint, title, body): (Hsla, &str, Option<String>) = match self.sync.as_ref()? {
+            State::Stale => (p.warn_tint, "Build files changed since the last sync.", None),
+            // Verbatim: Gradle's own words are the useful part.
+            State::Failed(e) => (p.err_tint, "Sync failed. The last good model is in use.", Some(e.clone())),
+            _ => return None,
+        };
+        Some(
+            div()
+                .mx(px(10.))
+                .mb(px(10.))
+                .px(px(14.))
+                .py(px(8.))
+                .flex()
+                .items_start()
+                .gap(px(12.))
+                .rounded(px(10.))
+                .bg(tint)
+                .text_size(px(13.))
+                .child(icon("warn", 15., p.git))
+                .child(
+                    div()
+                        .flex_1()
+                        .flex()
+                        .flex_col()
+                        .gap(px(4.))
+                        .child(div().font_weight(FontWeight::SEMIBOLD).child(title))
+                        .when_some(body, |d, b| d.child(div().font_family(MONO_FONT).text_size(px(12.)).children(b.lines().map(|l| l.to_string())))),
+                )
+                .child(
+                    div()
+                        .id("sync-now")
+                        .h(px(26.))
+                        .px(px(12.))
+                        .flex()
+                        .flex_none()
+                        .items_center()
+                        .rounded(px(7.))
+                        .bg(p.accent)
+                        .text_color(p.on_accent)
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .on_click(cx.listener(|w, _, _, cx| w.start(Job::Sync, cx)))
+                        .child("Sync Now"),
+                ),
+        )
     }
 
     fn capsule(&self, p: &Palette) -> impl IntoElement {
@@ -553,13 +1187,21 @@ impl Workspace {
                     Some(t) if !task.is_empty() => format!("{task}, {} of {}", self.done, t.max(self.done)),
                     _ => task,
                 };
-                ("spin", p.accent, format!("Building {}", self.name), detail, p.muted)
+                let label = match self.job {
+                    Job::Test => format!("Testing {}", self.module),
+                    Job::Lint => format!("Linting {}", self.module),
+                    Job::Sync => format!("Syncing {}", self.name),
+                    _ => format!("Building {}", self.name),
+                };
+                ("spin", p.accent, label, detail, p.muted)
             }
             Status::Launching => ("spin", p.accent, "Installing and launching".into(), device.unwrap_or_default(), p.muted),
             Status::Succeeded(ms) => ("check-bold", p.ok, "Build Succeeded".into(), format!("{:.2} s", *ms as f64 / 1000.), p.muted),
             Status::Failed(n) => ("xcircle", p.err, "Build Failed".into(), plural(*n, "error"), p.err),
             Status::Cancelled => ("xcircle", p.muted, "Build Stopped".into(), String::new(), p.muted),
             Status::Error(e) => ("warn", p.git, "Run Failed".into(), truncate(e, 48), p.muted),
+            Status::Done { ok: true, title, detail } => ("check-bold", p.ok, title.clone(), detail.clone(), p.muted),
+            Status::Done { ok: false, title, detail } => ("xcircle", p.err, title.clone(), detail.clone(), p.err),
         };
         let progress = match (&self.status, self.total) {
             (Status::Building, Some(t)) if t > 0 => Some((self.done as f32 / t as f32).min(1.)),
@@ -598,7 +1240,7 @@ impl Workspace {
     // ---------------------------------------------------------------- navigator
 
     fn navigator(&self, p: &Palette, cx: &mut Context<Self>) -> impl IntoElement {
-        let tabs = [("files", true), ("search", false), ("branch", false), ("phone", false), ("sparkle", false)];
+        let tabs = [("files", Some(Nav::Files)), ("search", None), ("branch", None), ("phone", Some(Nav::Devices)), ("display", Some(Nav::Screen))];
         div()
             .w(px(260.))
             .flex_none()
@@ -611,8 +1253,10 @@ impl Workspace {
             .border_color(p.hair)
             .rounded(px(16.))
             .shadow(p.shadow())
-            .child(div().flex().gap(px(2.)).children(tabs.map(|(name, on)| {
+            .child(div().flex().gap(px(2.)).children(tabs.map(|(name, nav)| {
+                let on = nav == Some(self.nav);
                 div()
+                    .id(name)
                     .flex_1()
                     .h(px(30.))
                     .flex()
@@ -620,13 +1264,17 @@ impl Workspace {
                     .justify_center()
                     .rounded(px(8.))
                     .when(on, |d| d.bg(p.ctl))
+                    .when_some(nav, |d, nav| d.on_click(cx.listener(move |w, _, window, cx| w.set_nav(nav, window, cx))))
                     .child(icon(name, 17., if on { p.accent } else { p.muted }))
             })))
-            .child(
-                uniform_list("tree", self.rows.len(), cx.processor(|w, range, _, cx| w.tree_rows(range, cx)))
+            .child(match self.nav {
+                Nav::Files => uniform_list("tree", self.rows.len(), cx.processor(|w, range, _, cx| w.tree_rows(range, cx)))
                     .track_scroll(&self.tree_scroll)
-                    .flex_1(),
-            )
+                    .flex_1()
+                    .into_any_element(),
+                Nav::Devices => self.device_manager(p, cx).into_any_element(),
+                Nav::Screen => self.running_devices(p, cx).into_any_element(),
+            })
             .child(
                 div()
                     .flex()
@@ -685,7 +1333,7 @@ impl Workspace {
 
     fn console(&self, p: &Palette, cx: &mut Context<Self>) -> impl IntoElement {
         let errors = self.problems.iter().filter(|p| p.severity == Severity::Error).count();
-        let seg = [("Logcat", Some(Pane::Logcat)), ("Build", Some(Pane::Build)), ("Problems", Some(Pane::Problems)), ("Terminal", None), ("Trace", None)];
+        let seg = [("Logcat", Some(Pane::Logcat)), ("Build", Some(Pane::Build)), ("Problems", Some(Pane::Problems)), ("Tests", Some(Pane::Tests)), ("Terminal", None)];
         div()
             .h(px(210.))
             .flex_none()
@@ -755,7 +1403,21 @@ impl Workspace {
                             .bg(p.ctl)
                             .text_size(px(12.))
                             .child(icon("search", 13., p.muted))
-                            .when(self.pane == Pane::Logcat, |d| d.child(div().text_color(p.text).child("package:mine"))),
+                            .when(self.pane == Pane::Logcat, |d| {
+                                d.child(self.log_input.clone()).child(
+                                    div()
+                                        .relative()
+                                        .child(
+                                            icon_button("filters", "down", 12., p.muted, p)
+                                                .size(px(20.))
+                                                .on_click(cx.listener(|w, _, _, cx| w.toggle_menu(Menu::Filters, cx))),
+                                        )
+                                        .when(self.menu == Some(Menu::Filters), |d| {
+                                            let menu = self.filters_menu(p, cx).into_any_element();
+                                            d.child(self.popover(menu, p, cx))
+                                        }),
+                                )
+                            }),
                     ),
             )
             .child(div().flex_1().min_h(px(0.)).px(px(16.)).pb(px(4.)).child(match self.pane {
@@ -771,7 +1433,61 @@ impl Workspace {
                     .size_full()
                     .into_any_element(),
                 Pane::Problems => self.problems_view(p, cx).into_any_element(),
+                Pane::Tests if self.tests.is_empty() => div().pt(px(4.)).text_size(px(13.)).text_color(p.muted).child("Run Unit Tests (⌘U) runs the picked module's tests.").into_any_element(),
+                Pane::Tests => uniform_list("tests", self.tests.len(), cx.processor(|w, r, _, cx| w.test_rows(r, cx)))
+                    .track_scroll(&self.test_scroll)
+                    .size_full()
+                    .into_any_element(),
             }))
+    }
+
+    /// Saved Logcat filters: apply one, remove one, or save the current query.
+    fn filters_menu(&self, p: &Palette, cx: &mut Context<Self>) -> impl IntoElement {
+        let mut col = div().flex().flex_col().child(menu_header("Saved Filters", p));
+        if self.saved_filters.is_empty() {
+            col = col.child(div().px(px(10.)).py(px(4.)).text_color(p.muted).child("None yet"));
+        }
+        for (ix, f) in self.saved_filters.iter().enumerate() {
+            let q = f.query.clone();
+            let on = q == self.log_query;
+            col = col.child(
+                menu_row(("filter", ix), f.name.clone(), String::new(), on, p)
+                    .on_click(cx.listener(move |w, _, _, cx| {
+                        w.log_query = q.clone();
+                        w.restart_logcat(cx);
+                    }))
+                    .child(
+                        div()
+                            .id(("forget", ix))
+                            .on_click(cx.listener(move |w, _, _, cx| {
+                                cx.stop_propagation();
+                                w.saved_filters.remove(ix);
+                                w.write_filters();
+                                cx.notify();
+                            }))
+                            .child(icon("x", 11., p.muted)),
+                    ),
+            );
+        }
+        let can_save = !self.saved_filters.iter().any(|f| f.query == self.log_query);
+        col.when(can_save, |c| {
+            c.child(menu_row("save-filter", format!("Save \"{}\"", truncate(&self.log_query, 30)), String::new(), false, p).on_click(cx.listener(
+                |w, _, _, cx| {
+                    w.saved_filters.push(SavedFilter { name: w.log_query.clone(), query: w.log_query.clone() });
+                    w.write_filters();
+                    w.menu = None;
+                    cx.notify();
+                },
+            )))
+        })
+    }
+
+    fn write_filters(&mut self) {
+        if let Some(root) = &self.root
+            && let Err(e) = logcat::save_filters(root, &self.saved_filters)
+        {
+            self.note = Some(format!("Saving filters: {e}"));
+        }
     }
 
     fn no_device_mock(&self) -> bool {
@@ -814,9 +1530,25 @@ impl Workspace {
             .map(|ix| {
                 let row = div().h(px(24.)).flex().items_center().gap(px(14.)).font_family(MONO_FONT).text_size(px(12.)).whitespace_nowrap();
                 if ix < off {
-                    return row.text_color(p.muted).child(format!("{} lines dropped", self.logs.dropped)).into_any_element();
+                    return row.text_color(p.muted).child(logcat::dropped_marker(self.logs.dropped).unwrap_or_default()).into_any_element();
                 }
                 let Some(e) = self.logs.get(ix - off) else { return row.into_any_element() };
+                if e.cont {
+                    // A later line of a stack trace; frames open their source.
+                    let msg = e.msg().to_string();
+                    let frame = logcat::parse_stack_frame(&msg).is_some();
+                    return row
+                        .id(("log", ix))
+                        .pl(px(250.))
+                        .text_color(if frame { p.accent } else { p.text })
+                        .when(frame, |d| {
+                            d.cursor_pointer().on_click(cx.listener(move |w, _, window, cx| {
+                                w.open_frame(&msg, window, cx);
+                            }))
+                        })
+                        .child(e.msg().replace('\t', "    "))
+                        .into_any_element();
+                }
                 let badge = match e.level {
                     b'E' | b'F' | b'A' => p.err_tint,
                     b'W' => p.warn_tint,
@@ -851,8 +1583,18 @@ impl Workspace {
             .collect()
     }
 
+    fn test_rows(&mut self, range: std::ops::Range<usize>, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let p = cx.global::<Theme>().0;
+        range
+            .filter_map(|ix| {
+                let line = self.tests.get(ix)?;
+                let color = if line.starts_with('✗') { p.err } else if line.starts_with(' ') { p.muted } else { p.text };
+                Some(div().h(px(22.)).flex().items_center().font_family(MONO_FONT).text_size(px(12.)).whitespace_nowrap().text_color(color).child(line.clone()).into_any_element())
+            })
+            .collect()
+    }
+
     fn problems_view(&self, p: &Palette, cx: &mut Context<Self>) -> impl IntoElement {
-        let root = self.root.clone().unwrap_or_default();
         div()
             .id("problems")
             .size_full()
@@ -864,11 +1606,11 @@ impl Workspace {
             .text_size(px(13.))
             .children(self.problems.iter().enumerate().map(|(ix, prob)| {
                 let err = prob.severity == Severity::Error;
-                let place = match (&prob.file, prob.line) {
-                    (Some(f), Some(l)) => format!("{}, line {l}", f.strip_prefix(&root).unwrap_or(f).file_name().unwrap_or_default().to_string_lossy()),
-                    (Some(f), None) => f.file_name().unwrap_or_default().to_string_lossy().into_owned(),
-                    _ => prob.source.clone(),
-                };
+                let mut place = prob.file.as_ref().map(|f| f.file_name().unwrap_or_default().to_string_lossy().into_owned()).unwrap_or_default();
+                for n in [prob.line, prob.col].into_iter().flatten() {
+                    place.push_str(&format!(":{n}"));
+                }
+                let source = prob.source.strip_prefix("lint:").unwrap_or(&prob.source).to_string();
                 let target = prob.clone();
                 div()
                     .id(("problem", ix))
@@ -883,6 +1625,7 @@ impl Workspace {
                     .on_click(cx.listener(move |w, _, window, cx| w.open_problem(&target, window, cx)))
                     .child(icon(if err { "xcircle" } else { "warn" }, 15., if err { p.err } else { p.git }))
                     .child(div().truncate().child(truncate(&first_line(&prob.message), 120)))
+                    .child(div().ml_auto().flex_none().text_color(p.muted).child(source))
                     .child(div().flex_none().text_color(p.muted).child(place))
             }))
             .child(div().px(px(10.)).text_color(p.muted).child(match (&self.status, self.problems.is_empty()) {
@@ -930,6 +1673,10 @@ impl Workspace {
             .text_size(px(12.))
             .when_some(self.branch.clone(), |d, b| d.child(chip("branch", b, p.muted)))
             .child(if errors > 0 { chip("xcircle", plural(errors, "error"), p.err) } else { chip("check", "No problems".into(), p.muted) })
+            .when_some(self.sync.as_ref(), |d, s| {
+                let color = if matches!(s, State::Failed(_)) { p.err } else { p.muted };
+                d.child(chip("layers", format!("Model {}", truncate(&sync_label(s), 40)), color))
+            })
             .when_some(self.note.clone(), |d, n| d.child(chip("", truncate(&n, 90), p.muted)))
             .child(div().flex_1())
             .when_some(self.launch_ms, |d, ms| d.child(chip("", format!("Launched in {ms} ms"), p.muted)))
@@ -1029,7 +1776,12 @@ impl Render for Workspace {
             .text_color(p.text)
             .font_family(UI_FONT)
             .key_context("Workspace")
-            .on_action(cx.listener(|w, _: &Run, _, cx| w.run(cx)))
+            .on_action(cx.listener(|w, _: &Run, _, cx| w.start(Job::Run, cx)))
+            .on_action(cx.listener(|w, _: &Build, _, cx| w.start(Job::Build, cx)))
+            .on_action(cx.listener(|w, _: &Debug, _, cx| w.start(Job::Debug, cx)))
+            .on_action(cx.listener(|w, _: &Test, _, cx| w.start(Job::Test, cx)))
+            .on_action(cx.listener(|w, _: &Lint, _, cx| w.start(Job::Lint, cx)))
+            .on_action(cx.listener(|w, _: &Sync, _, cx| w.start(Job::Sync, cx)))
             .on_action(cx.listener(|w, _: &Stop, _, cx| w.stop(cx)))
             .on_action(cx.listener(|w, _: &Quit, _, cx| {
                 if w.may_quit(cx) {
@@ -1041,6 +1793,7 @@ impl Render for Workspace {
         }
         let editor = self.editor.clone();
         root.child(self.toolbar(&p, cx))
+            .children(self.sync_banner(&p, cx))
             .child(
                 div()
                     .flex_1()
@@ -1086,6 +1839,76 @@ fn icon_button(id: &'static str, name: &'static str, size: f32, color: Hsla, p: 
 
 fn pill(id: &'static str, p: &Palette) -> gpui::Stateful<gpui::Div> {
     div().id(id).h(px(30.)).px(px(12.)).flex().items_center().gap(px(8.)).rounded_full().bg(p.ctl).whitespace_nowrap()
+}
+
+const DEBUG_TITLE: &str = "Waiting for Debugger";
+
+fn menu_header(label: &'static str, p: &Palette) -> impl IntoElement {
+    div().px(px(10.)).pt(px(8.)).pb(px(2.)).text_size(px(11.)).font_weight(FontWeight::SEMIBOLD).text_color(p.muted).child(label)
+}
+
+fn menu_row(id: impl Into<gpui::ElementId>, label: String, detail: String, checked: bool, p: &Palette) -> gpui::Stateful<gpui::Div> {
+    div()
+        .id(id)
+        .h(px(26.))
+        .px(px(10.))
+        .flex()
+        .items_center()
+        .gap(px(8.))
+        .rounded(px(6.))
+        .hover(|s| s.bg(p.hov))
+        .child(div().w(px(14.)).flex_none().when(checked, |d| d.child(icon("check", 13., p.accent))))
+        .child(label)
+        .child(div().ml_auto().pl(px(16.)).text_size(px(12.)).text_color(p.muted).child(detail))
+}
+
+fn sync_label(s: &State) -> String {
+    match s {
+        State::NeverSynced => "not synced: Build, Run or Sync loads it".into(),
+        State::Synced => "synced".into(),
+        State::Stale => "stale: build files changed".into(),
+        State::Failed(e) => format!("sync failed: {}", first_line(e)),
+    }
+}
+
+/// The module and variant to use: the current pick while the model still has it, else the app
+/// module and its first debuggable variant. Without a model, the pick stands (ops defaults it).
+fn pick(model: Option<&Model>, app_module: &str, module: &str, variant: Option<&str>) -> (String, Option<String>) {
+    let Some(model) = model else { return (module.to_string(), variant.map(str::to_string)) };
+    let Some(m) = model.module(module).or_else(|| model.module(app_module)).or(model.modules.first()) else {
+        return (module.to_string(), None);
+    };
+    let keep = variant.filter(|_| m.path == module).and_then(|v| m.variant(v));
+    (m.path.clone(), keep.or(m.default_variant()).map(|v| v.name.clone()))
+}
+
+/// The Tests pane: one line per test, failures with their message and stack.
+fn test_lines(r: &kiln_android::testrun::TestReport) -> Vec<SharedString> {
+    let mut out = Vec::new();
+    if !r.ran {
+        out.push(format!("{} did not run (the build failed, or Gradle found it up to date)", r.task).into());
+    }
+    for c in r.suites.iter().flat_map(|s| &s.cases) {
+        let mark = match c.status {
+            TestStatus::Passed => "✓",
+            TestStatus::Skipped => "–",
+            _ => "✗",
+        };
+        out.push(format!("{mark} {}.{}  {:.3} s{}", c.class, c.name, c.time_s, c.message.as_deref().map(|m| format!("  {m}")).unwrap_or_default()).into());
+        for l in c.stack.as_deref().unwrap_or("").lines() {
+            out.push(format!("    {}", l.trim_end()).into());
+        }
+    }
+    out
+}
+
+/// `file:line:col: message [source]` for logs.
+fn problem_place(p: &Problem, root: Option<&Path>) -> String {
+    let mut at = p.file.as_ref().map(|f| root.and_then(|r| f.strip_prefix(r).ok()).unwrap_or(f).display().to_string()).unwrap_or_default();
+    for n in [p.line, p.col].into_iter().flatten() {
+        at.push_str(&format!(":{n}"));
+    }
+    format!("{at}: {} [{}]", p.message, p.source)
 }
 
 fn device_label(d: &Device) -> String {
@@ -1158,6 +1981,70 @@ mod tests {
         cx.simulate_keystrokes("end left left backspace enter cmd-s");
         assert_eq!(std::fs::read_to_string(&file).unwrap(), "val fun a()\n{}\n");
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[gpui::test]
+    fn xml_completion_keys(cx: &mut gpui::TestAppContext) {
+        use kiln_android::res::AttrDef;
+        let dir = std::env::temp_dir().join(format!("kiln-app-xml-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("a.xml");
+        std::fs::write(&file, "<TextView />\n").unwrap();
+        let mut intel = crate::xmlcomplete::Intel::default();
+        intel.schema.styleables.insert("View".into(), vec!["visibility".into(), "id".into()]);
+        intel.schema.attrs.insert("visibility".into(), AttrDef { format: String::new(), values: vec!["visible".into(), "gone".into()] });
+        cx.update(|cx| {
+            cx.set_global(Theme(Palette::light()));
+            cx.bind_keys(crate::editor::bindings());
+        });
+        let (ed, cx) = cx.add_window_view(|_, cx| Editor::new(dir.clone(), cx));
+        ed.update_in(cx, |ed, w, cx| {
+            ed.xml = Some(Arc::new(intel));
+            ed.open(&file, Some((0, 10)), w, cx);
+        });
+        cx.run_until_parked();
+        cx.simulate_input("vi");
+        assert_eq!(ed.read_with(cx, |ed, _| ed.completions().map(|c| c.items.len())), Some(1));
+        // Tab accepts the attribute and leaves the cursor in its quotes; Down then Enter picks "gone".
+        cx.simulate_keystrokes("tab down enter");
+        // Escape closes the popup, so Enter is a newline again.
+        cx.simulate_input("x");
+        cx.simulate_keystrokes("escape cmd-s");
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "<TextView android:visibility=\"gonex\"/>\n");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn picker_defaults() {
+        use kiln_android::sync::{Module, Variant};
+        let v = |name: &str, debuggable: bool| Variant {
+            name: name.into(),
+            build_type: None,
+            debuggable,
+            signed: true,
+            application_id: None,
+            min_sdk: None,
+            assemble_task: String::new(),
+            apk_listing: None,
+            bundle_task: None,
+            bundle_listing: None,
+            source_sets: vec![],
+        };
+        let m = |path: &str, vs: Vec<Variant>| Module { path: path.into(), kind: "APPLICATION".into(), namespace: None, variants: vs, sources: vec![], res: vec![], manifest: None, source_sets: vec![] };
+        let model = Model {
+            agp: None,
+            modules: vec![m(":app", vec![v("freeRelease", false), v("freeDebug", true), v("paidDebug", true)]), m(":core", vec![v("debug", true), v("release", false)])],
+            errors: vec![],
+        };
+        let s = |a: &str, b: Option<&str>| (a.to_string(), b.map(str::to_string));
+        assert_eq!(pick(Some(&model), ":app", ":app", None), s(":app", Some("freeDebug")));
+        assert_eq!(pick(Some(&model), ":app", ":app", Some("paidDebug")), s(":app", Some("paidDebug")));
+        // A variant the model no longer has falls back; a module switch drops the old variant.
+        assert_eq!(pick(Some(&model), ":app", ":app", Some("gone")), s(":app", Some("freeDebug")));
+        assert_eq!(pick(Some(&model), ":app", ":core", Some("freeDebug")), s(":core", Some("debug")));
+        assert_eq!(pick(Some(&model), ":app", ":nope", None), s(":app", Some("freeDebug")));
+        // No model yet: the pick stands.
+        assert_eq!(pick(None, ":app", ":core", Some("x")), s(":core", Some("x")));
     }
 
     #[test]

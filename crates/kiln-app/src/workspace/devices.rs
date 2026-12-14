@@ -1,0 +1,240 @@
+//! The navigator's Device Manager and Running Devices tabs.
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Instant;
+
+use gpui::{Bounds, Context, FontWeight, ImageSource, Pixels, Point, Window, canvas, div, img, prelude::*, px};
+
+use super::{Nav, Workspace, device_label, pill};
+use crate::icons::icon;
+use crate::services::{AvdRow, FRAME_WIDTH};
+use crate::theme::Palette;
+
+/// Running Devices pulls `screencap` frames at this rate (~3.8 fps measured on the emulator).
+const FPS: f64 = 4.0;
+/// The screen view's width in the navigator.
+const VIEW_W: f32 = 236.;
+
+/// The device pixel under `click`, for a view at `view` showing a `dev` sized screen.
+pub fn to_device(click: Point<Pixels>, view: Bounds<Pixels>, dev: (u32, u32)) -> Option<(i32, i32)> {
+    let (w, h) = (f32::from(view.size.width), f32::from(view.size.height));
+    let (x, y) = (f32::from(click.x - view.origin.x), f32::from(click.y - view.origin.y));
+    if w <= 0. || h <= 0. || !(0. ..w).contains(&x) || !(0. ..h).contains(&y) {
+        return None;
+    }
+    Some(((x / w * dev.0 as f32) as i32, (y / h * dev.1 as f32) as i32))
+}
+
+/// `--avds`: one line per AVD with what its Boot or Stop button would do.
+pub fn print_avds(rows: &[AvdRow]) {
+    for r in rows {
+        let a = &r.avd;
+        let action = match (&r.serial, r.ours) {
+            (None, _) => format!("Boot → emulator::boot(\"{}\", headless): emulator -avd {} … -no-window -read-only", a.name, a.name),
+            (Some(s), true) => format!("Stop → emulator::kill(\"{s}\"): adb -s {s} emu kill"),
+            (Some(_), false) => "no Stop: started outside Kiln".into(),
+        };
+        let state = r.serial.as_deref().map_or("stopped".to_string(), |s| format!("running {s}"));
+        println!("{}\tAPI {}\t{}\t{}\t{action}", a.name, a.api.as_deref().unwrap_or("?"), a.abi.as_deref().unwrap_or("?"), state);
+    }
+}
+
+impl Workspace {
+    pub(super) fn set_nav(&mut self, nav: Nav, window: &mut Window, cx: &mut Context<Self>) {
+        self.nav = nav;
+        match nav {
+            Nav::Devices => {
+                self.services.avds();
+                self.services.devices();
+                self.stop_frames(window);
+            }
+            Nav::Screen => self.start_frames(),
+            Nav::Files => self.stop_frames(window),
+        }
+        cx.notify();
+    }
+
+    /// Frames flow only while Running Devices is the visible tab.
+    pub(super) fn start_frames(&mut self) {
+        if self.frame_stop.is_some() {
+            return;
+        }
+        let Some(serial) = self.device().map(|d| d.serial.clone()) else { return };
+        let stop = Arc::new(AtomicBool::new(false));
+        self.frame_stop = Some(stop.clone());
+        self.frame_serial = Some(serial.clone());
+        self.services.frames(serial, FPS, stop);
+    }
+
+    pub(super) fn stop_frames(&mut self, window: &mut Window) {
+        if let Some(stop) = self.frame_stop.take() {
+            stop.store(true, Ordering::Relaxed);
+        }
+        if let Some((old, _, _)) = self.screen.take() {
+            let _ = window.drop_image(old);
+        }
+        self.frames_seen = None;
+    }
+
+    pub(super) fn on_frame(&mut self, image: Arc<gpui::RenderImage>, w: u32, h: u32, window: &mut Window, cx: &mut Context<Self>) {
+        if self.frame_stop.is_none() {
+            return; // a frame that was in flight when the panel closed
+        }
+        if let Some((old, _, _)) = self.screen.replace((image, w, h)) {
+            let _ = window.drop_image(old);
+        }
+        let n = self.frames_seen.get_or_insert((0, Instant::now()));
+        n.0 += 1;
+        if let Some(want) = self.auto.frames {
+            let secs = n.1.elapsed().as_secs_f64();
+            eprintln!("kiln-app: frame {}: device {w}×{h}, shown {FRAME_WIDTH} px wide, {:.1} s", n.0, secs);
+            if n.0 >= want {
+                // The first frame starts the clock, so n frames span n - 1 intervals.
+                eprintln!("kiln-app: {} frames, {:.2} fps", n.0, (n.0 - 1) as f64 / secs.max(0.001));
+                self.finish(true, cx);
+            }
+        }
+    }
+
+    pub(super) fn device_manager(&self, p: &Palette, cx: &mut Context<Self>) -> impl IntoElement {
+        let header = |t: &'static str| div().pt(px(8.)).pb(px(4.)).px(px(6.)).text_size(px(12.)).font_weight(FontWeight::SEMIBOLD).text_color(p.muted).child(t);
+        let devices = self.devices.iter().map(|d| {
+            let on = d.state == "device";
+            div()
+                .flex()
+                .flex_col()
+                .px(px(8.))
+                .py(px(5.))
+                .rounded(px(7.))
+                .child(div().flex().items_center().gap(px(6.)).child(icon("phone", 14., if on { p.ok } else { p.muted })).child(device_label(d)))
+                .child(div().pl(px(20.)).text_size(px(11.)).text_color(p.muted).child(format!(
+                    "{} · {}{}",
+                    d.serial,
+                    d.state,
+                    d.abi.as_deref().map(|a| format!(" · {a}")).unwrap_or_default()
+                )))
+        });
+        let avds = self.avds.iter().enumerate().map(|(ix, r)| {
+            let a = &r.avd;
+            let mut facts = Vec::new();
+            facts.extend(a.api.as_ref().map(|v| format!("API {v}")));
+            facts.extend(a.abi.clone());
+            facts.extend(a.lcd.map(|(w, h, dpi)| format!("{w}×{h} {dpi} dpi")));
+            facts.extend(a.ram_mb.map(|m| format!("{m} MB RAM")));
+            if a.play_store {
+                facts.push("Play Store".into());
+            }
+            let status = match (&r.serial, r.ours) {
+                (Some(s), true) => format!("Running as {s}, started by Kiln"),
+                (Some(s), false) => format!("Running as {s}, started outside Kiln"),
+                (None, _) => "Stopped".into(),
+            };
+            let name = a.name.clone();
+            let serial = r.serial.clone();
+            let button = |id: &'static str, label: &'static str| {
+                div().id((id, ix)).h(px(22.)).px(px(10.)).flex().items_center().rounded(px(6.)).bg(p.ctl).text_size(px(12.)).child(label)
+            };
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(2.))
+                .px(px(8.))
+                .py(px(5.))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.))
+                        .child(icon("phone", 14., if r.serial.is_some() { p.ok } else { p.muted }))
+                        .child(div().flex_1().truncate().child(a.display_name.clone().unwrap_or_else(|| a.name.replace('_', " "))))
+                        .when(r.serial.is_none(), |d| {
+                            d.child(button("boot", "Boot").on_click(cx.listener(move |w, _, _, _| w.services.boot_avd(name.clone()))))
+                        })
+                        .when_some(serial.filter(|_| r.ours), |d, s| {
+                            d.child(button("stop-emu", "Stop").on_click(cx.listener(move |w, _, _, _| w.services.stop_emulator(s.clone()))))
+                        }),
+                )
+                .child(div().pl(px(20.)).text_size(px(11.)).text_color(p.muted).child(facts.join(" · ")))
+                .child(div().pl(px(20.)).text_size(px(11.)).text_color(p.muted).child(status))
+        });
+        div()
+            .id("device-manager")
+            .flex_1()
+            .overflow_y_scroll()
+            .flex()
+            .flex_col()
+            .text_size(px(13.))
+            .child(header("Connected"))
+            .when(self.devices.is_empty(), |d| d.child(div().px(px(8.)).text_color(p.muted).child("No device connected")))
+            .children(devices)
+            .child(header("Virtual Devices"))
+            .when(self.avds.is_empty(), |d| d.child(div().px(px(8.)).text_color(p.muted).child("No AVDs in ~/.android/avd")))
+            .children(avds)
+    }
+
+    pub(super) fn running_devices(&self, p: &Palette, cx: &mut Context<Self>) -> impl IntoElement {
+        let Some(device) = self.device() else {
+            return div().p(px(8.)).text_size(px(13.)).text_color(p.muted).child("No device connected").into_any_element();
+        };
+        let serial = device.serial.clone();
+        let label = device_label(device);
+        let bounds = self.screen_bounds.clone();
+        let screen = self.screen.as_ref().map(|(image, w, h)| {
+            let view_h = VIEW_W * *h as f32 / (*w).max(1) as f32;
+            let dev = (*w, *h);
+            let serial = serial.clone();
+            div()
+                .id("screen")
+                .relative()
+                .w(px(VIEW_W))
+                .h(px(view_h))
+                .rounded(px(12.))
+                .overflow_hidden()
+                .cursor_pointer()
+                .child(img(ImageSource::Render(image.clone())).size_full())
+                .child(canvas(move |b, _, _| bounds.set(b), |_, _, _, _| {}).absolute().size_full())
+                .on_click(cx.listener(move |w, e: &gpui::ClickEvent, _, _| {
+                    if let Some((x, y)) = to_device(e.position(), w.screen_bounds.get(), dev) {
+                        eprintln!("kiln-app: tap {x},{y} on {serial}");
+                        w.services.tap(serial.clone(), x, y);
+                    }
+                }))
+        });
+        let fps = self.frames_seen.map(|(n, t)| format!("{:.1} fps", n.saturating_sub(1) as f64 / t.elapsed().as_secs_f64().max(0.001)));
+        div()
+            .flex_1()
+            .flex()
+            .flex_col()
+            .items_center()
+            .gap(px(8.))
+            .text_size(px(12.))
+            .child(div().flex().w_full().px(px(6.)).text_color(p.muted).child(label).child(div().ml_auto().children(fps)))
+            .child(match screen {
+                Some(s) => s.into_any_element(),
+                None => div().h(px(200.)).flex().items_center().text_color(p.muted).child("Waiting for the first frame…").into_any_element(),
+            })
+            .child(
+                pill("hub", p)
+                    .text_size(px(12.))
+                    .on_click(cx.listener(move |w, _, _, _| w.services.device_hub(serial.clone())))
+                    .child("Open Device Hub (full speed)"),
+            )
+            .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::{point, size};
+
+    #[test]
+    fn click_maps_to_device_pixels() {
+        let view = Bounds { origin: point(px(100.), px(50.)), size: size(px(240.), px(520.)) };
+        assert_eq!(to_device(point(px(100.), px(50.)), view, (1440, 3120)), Some((0, 0)));
+        assert_eq!(to_device(point(px(220.), px(310.)), view, (1440, 3120)), Some((720, 1560)));
+        assert_eq!(to_device(point(px(99.), px(60.)), view, (1440, 3120)), None);
+        assert_eq!(to_device(point(px(340.), px(60.)), view, (1440, 3120)), None);
+    }
+}

@@ -9,10 +9,17 @@ use std::sync::mpsc::Sender;
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use kiln_android::adb::Device;
-use kiln_android::build::{Line, Problem, Severity};
-use kiln_android::logcat::{Entry, Filter};
-use kiln_android::{Ctx, adb, emulator, logcat, ops};
+use anyhow::Context as _;
+use kiln_android::adb::{Device, JdwpForward};
+use kiln_android::build::{BuildResult, Line, Opts, OutputKind, Problem, Severity};
+use kiln_android::lint::LintReport;
+use kiln_android::emulator::Avd;
+use kiln_android::logcat::{Entry, Query};
+use kiln_android::sync::{self, Model, State};
+use kiln_android::testrun::TestReport;
+use kiln_android::{Ctx, adb, device, emulator, lint, logcat, ops, testrun};
+
+use crate::xmlcomplete::{self, Intel};
 use kiln_mcp::HttpServer;
 use kiln_proc::{Kind, Supervisor};
 
@@ -47,6 +54,40 @@ pub struct RunSummary {
     pub app_id: Option<String>,
     pub serial: String,
     pub launch_ms: Option<u32>,
+    /// A debug launch: the app waits for a debugger on this forward.
+    pub debug: Option<JdwpForward>,
+}
+
+/// The run configuration: module, variant and output kind (`ops` defaults when None).
+#[derive(Clone, Debug, Default)]
+pub struct Config {
+    pub module: Option<String>,
+    pub variant: Option<String>,
+    pub kind: OutputKind,
+}
+
+impl Config {
+    pub fn opts(&self) -> Opts {
+        Opts { module: self.module.clone(), variant: self.variant.clone(), kind: self.kind, ..Default::default() }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Job {
+    Run,
+    Debug,
+    Build,
+    Test,
+    Lint,
+    Sync,
+}
+
+/// The result of a job other than Run and Debug.
+pub enum Done {
+    Build(BuildResult),
+    Test(TestReport),
+    Lint(LintReport),
+    Sync(sync::Report),
 }
 
 pub enum Ev {
@@ -59,10 +100,28 @@ pub enum Ev {
     /// Gradle printed BUILD SUCCESSFUL or BUILD FAILED; install and launch come next.
     BuildFinished(bool),
     RunDone(Result<RunSummary, String>),
+    JobDone(Result<Done, String>),
+    SyncState(State, Option<Model>),
+    Avds(Vec<AvdRow>),
+    /// A Running Devices frame, scaled to the panel: (image, device width, device height).
+    Frame(Arc<gpui::RenderImage>, u32, u32),
+    Xml(Arc<Intel>),
     Log(Entry),
     Mem(Vec<(Kind, u64)>),
     Note(String),
 }
+
+/// An AVD for the Device Manager, with its emulator if one runs.
+pub struct AvdRow {
+    pub avd: Avd,
+    pub serial: Option<String>,
+    /// The running emulator is in Kiln's ledger, so Kiln may stop it.
+    pub ours: bool,
+}
+
+/// Frames are scaled to this width before they reach the UI: a 1440 × 3120 frame is 18 MB as
+/// a texture, 480 px wide is 2 MB.
+pub const FRAME_WIDTH: u32 = 480;
 
 pub struct Services {
     pub mock: Option<Mock>,
@@ -116,7 +175,11 @@ impl Services {
             if let Some(n) = total {
                 let _ = tx.send(Ev::BuildTotal(n));
             }
+            let ctx = opened.as_ref().ok().map(|o| o.ctx.clone());
             let _ = tx.send(Ev::Opened(opened.map_err(|e| format!("{e:#}"))));
+            if let Some(ctx) = ctx {
+                send_state(&ctx, &tx);
+            }
         });
     }
 
@@ -138,7 +201,9 @@ impl Services {
         }
     }
 
-    pub fn run(&self, serial: Option<String>, cancel: Arc<AtomicBool>) {
+    /// Run, Debug, Build, Test, Lint or Sync on a worker thread. One at a time: the caller
+    /// guards on its building state, so two gradlews never overlap.
+    pub fn job(&self, job: Job, cfg: Config, serial: Option<String>, cancel: Arc<AtomicBool>) {
         let tx = self.tx.clone();
         if let Some(m) = self.mock {
             let root = self.root.clone();
@@ -150,32 +215,75 @@ impl Services {
             return;
         };
         thread::spawn(move || {
-            let mut on_line = |raw: &str, line: &Line| {
+            let tx2 = tx.clone();
+            let mut on_line = move |raw: &str, line: &Line| {
                 let (task, problem) = match line {
                     Line::Task(t) => (Some(t.path.clone()), None),
                     Line::Problem(p) => (None, Some(p.clone())),
                     Line::Finished { success } => {
-                        let _ = tx.send(Ev::BuildFinished(*success));
+                        let _ = tx2.send(Ev::BuildFinished(*success));
                         (None, None)
                     }
                     _ => (None, None),
                 };
-                let _ = tx.send(Ev::BuildLine { text: raw.to_string(), task, problem });
+                let _ = tx2.send(Ev::BuildLine { text: raw.to_string(), task, problem });
             };
-            let res = ops::run(&ctx, &Default::default(), serial.as_deref(), &cancel, &mut on_line).map(|r| RunSummary {
-                success: r.build.success,
-                cancelled: r.build.cancelled,
-                duration_ms: r.build.duration_ms,
-                problems: r.build.problems,
-                app_id: r.build.application_id.or_else(|| ctx.project.application_id.clone()),
-                serial: r.serial,
-                launch_ms: r.launch.and_then(|l| l.total_time_ms).filter(|ms| *ms > 0),
-            });
-            let _ = tx.send(Ev::RunDone(res.map_err(|e| format!("{e:#}"))));
+            let (module, variant) = (cfg.module.as_deref(), cfg.variant.as_deref());
+            let err = |e: anyhow::Error| format!("{e:#}");
+            let done = match job {
+                Job::Run | Job::Debug => {
+                    let res = if job == Job::Run {
+                        ops::run(&ctx, &cfg.opts(), serial.as_deref(), &cancel, &mut on_line).map(|r| summary(&ctx, r.build, r.serial, r.launch, None))
+                    } else {
+                        debug_run(&ctx, &cfg, serial.as_deref(), &cancel, &mut on_line)
+                    };
+                    let _ = tx.send(Ev::RunDone(res.map_err(err)));
+                    return send_state(&ctx, &tx);
+                }
+                Job::Build => ops::build(&ctx, &cfg.opts(), &cancel, &mut on_line).map(|(b, _)| Done::Build(b)),
+                Job::Test => testrun::run(&ctx, module, variant, false, &cancel, &mut on_line).map(Done::Test),
+                Job::Lint => lint::run(&ctx, module, variant, &cancel, &mut on_line).map(Done::Lint),
+                Job::Sync => sync::run(&ctx, &cancel, &mut on_line).map(Done::Sync),
+            };
+            let _ = tx.send(Ev::JobDone(done.map_err(err)));
+            send_state(&ctx, &tx);
         });
     }
 
-    pub fn logcat(&self, serial: String, package: String, stop: Arc<AtomicBool>) {
+    /// Re-read the sync state (hashes the build files, so off the UI thread).
+    pub fn sync_state(&self) {
+        let (Some(ctx), None) = (self.ctx.clone(), self.mock) else { return };
+        let tx = self.tx.clone();
+        thread::spawn(move || send_state(&ctx, &tx));
+    }
+
+    /// Load the platform schema and the resource index, the first time an XML file opens and
+    /// after a resource file is saved.
+    pub fn load_xml(&self) {
+        let Some(ctx) = self.ctx.clone() else { return };
+        let tx = self.tx.clone();
+        thread::spawn(move || {
+            let dirs = xmlcomplete::res_dirs(&ctx.project.root);
+            let intel = Intel::load(&ctx.env.sdk, &dirs);
+            eprintln!("kiln-app: XML schema {} attributes, {} resources", intel.schema.attrs.len(), intel.res.entries.len());
+            let _ = tx.send(Ev::Xml(Arc::new(intel)));
+        });
+    }
+
+    /// Remove a debug session's forward (adb call, so off the UI thread).
+    pub fn end_debug(&self, fwd: JdwpForward) {
+        let tx = self.tx.clone();
+        thread::spawn(move || {
+            let port = fwd.port;
+            let note = match fwd.remove() {
+                Ok(()) => format!("Removed debugger forward tcp:{port}"),
+                Err(e) => format!("adb forward --remove tcp:{port}: {e:#}"),
+            };
+            let _ = tx.send(Ev::Note(note));
+        });
+    }
+
+    pub fn logcat(&self, serial: String, query: Query, stop: Arc<AtomicBool>) {
         let tx = self.tx.clone();
         if self.mock.is_some() {
             thread::spawn(move || mock_logcat(&stop, tx));
@@ -183,8 +291,7 @@ impl Services {
         }
         let Some(ctx) = self.ctx.clone() else { return };
         thread::spawn(move || {
-            let filter = Filter { package: Some(package), ..Default::default() };
-            if let Err(e) = logcat::stream(&ctx, &serial, &filter, &stop, &mut |e| tx.send(Ev::Log(e)).is_ok()) {
+            if let Err(e) = logcat::stream_query(&ctx, &serial, &query, false, &stop, &mut |e| tx.send(Ev::Log(e)).is_ok()) {
                 let _ = tx.send(Ev::Note(format!("logcat: {e:#}")));
             }
         });
@@ -198,6 +305,94 @@ impl Services {
                 let _ = tx.send(Ev::Note(format!("force-stop: {e:#}")));
             }
         });
+    }
+
+    /// AVDs with their running emulators (discovery files) and whether Kiln started them.
+    pub fn avds(&self) {
+        let (Some(ctx), None) = (self.ctx.clone(), self.mock) else { return };
+        let tx = self.tx.clone();
+        thread::spawn(move || drop(tx.send(Ev::Avds(avd_rows(&ctx)))));
+    }
+
+    /// Boot an AVD headless and read-only (the Device Manager's Boot button).
+    pub fn boot_avd(&self, name: String) {
+        let Some(ctx) = self.ctx.clone().filter(|_| self.mock.is_none()) else { return };
+        let tx = self.tx.clone();
+        thread::spawn(move || {
+            let _ = tx.send(Ev::Note(format!("Booting {name} (headless, read-only)")));
+            match emulator::boot(&ctx, &name, true) {
+                Ok(serial) => drop(tx.send(Ev::Note(format!("{name} is up as {serial}")))),
+                Err(e) => drop(tx.send(Ev::Note(format!("emulator: {e:#}")))),
+            }
+            let _ = tx.send(Ev::Avds(avd_rows(&ctx)));
+            if let Ok(d) = adb::devices(&ctx.env) {
+                let _ = tx.send(Ev::Devices(d));
+            }
+        });
+    }
+
+    /// `emu kill`; kiln-android refuses an emulator that is not in Kiln's ledger.
+    pub fn stop_emulator(&self, serial: String) {
+        let Some(ctx) = self.ctx.clone().filter(|_| self.mock.is_none()) else { return };
+        let tx = self.tx.clone();
+        thread::spawn(move || {
+            let note = match emulator::kill(&ctx, &serial) {
+                Ok(()) => format!("Stopped {serial}"),
+                Err(e) => format!("stop {serial}: {e:#}"),
+            };
+            let _ = tx.send(Ev::Note(note));
+            let _ = tx.send(Ev::Avds(avd_rows(&ctx)));
+        });
+    }
+
+    /// Screen frames for the Running Devices panel until `stop` is set (the panel is hidden).
+    /// Decoding and scaling happen here, off the UI thread.
+    pub fn frames(&self, serial: String, fps: f64, stop: Arc<AtomicBool>) {
+        let Some(ctx) = self.ctx.clone().filter(|_| self.mock.is_none()) else { return };
+        let tx = self.tx.clone();
+        thread::spawn(move || {
+            let rx = device::frames(ctx.env.clone(), serial, fps);
+            while !stop.load(Ordering::Relaxed) {
+                let Ok(frame) = rx.recv_timeout(Duration::from_millis(200)) else { continue };
+                let ev = frame.and_then(|f| Ok(Ev::Frame(Arc::new(scale_png(&f.png, FRAME_WIDTH)?), f.width, f.height)));
+                let ev = ev.unwrap_or_else(|e| Ev::Note(format!("screen: {e:#}")));
+                let failed = matches!(ev, Ev::Note(_));
+                if tx.send(ev).is_err() || failed {
+                    return;
+                }
+            }
+            // Dropping `rx` ends the capture thread.
+        });
+    }
+
+    pub fn tap(&self, serial: String, x: i32, y: i32) {
+        let Some(ctx) = self.ctx.clone().filter(|_| self.mock.is_none()) else { return };
+        let tx = self.tx.clone();
+        thread::spawn(move || {
+            if let Err(e) = device::tap(&ctx.env, &serial, x, y) {
+                let _ = tx.send(Ev::Note(format!("tap: {e:#}")));
+            }
+        });
+    }
+
+    /// `android --no-metrics device hub --device <serial>`: Studio's full-speed mirroring
+    /// window, as a supervised child.
+    pub fn device_hub(&self, serial: String) {
+        let Some(ctx) = self.ctx.clone().filter(|_| self.mock.is_none()) else { return };
+        let mut cmd = ctx.env.command("android");
+        cmd.args(["--no-metrics", "device", "hub", "--device", &serial]).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
+        let note = match ctx.sup.spawn(Kind::Other, &mut cmd) {
+            Ok(mut child) => {
+                let pid = child.id();
+                thread::spawn(move || {
+                    let _ = child.wait();
+                    ctx.sup.forget(pid);
+                });
+                format!("Opened the device hub for {serial} (pid {pid})")
+            }
+            Err(e) => format!("android device hub: {e:#} (is the Android CLI on PATH?)"),
+        };
+        let _ = self.tx.send(Ev::Note(note));
     }
 
     /// Only ever called from the "Start Emulator" button.
@@ -220,6 +415,69 @@ impl Services {
             }
         });
     }
+}
+
+/// Running state from the emulators' discovery files, else from adb (an emulator started
+/// without `-grpc-use-token` may write no discovery file). Kiln's own emulators are the ledger's:
+/// by pid, or by the `-port` Kiln booted them with.
+fn avd_rows(ctx: &Ctx) -> Vec<AvdRow> {
+    let running = emulator::running(&ctx.env);
+    let devices = adb::devices(&ctx.env).unwrap_or_default();
+    let ledger: Vec<_> = ctx.sup.entries().into_iter().filter(|e| e.kind == Kind::Emulator).collect();
+    emulator::avds()
+        .into_iter()
+        .map(|avd| {
+            let r = running.iter().find(|r| r.avd_id == avd.name);
+            let serial = r.map(|r| r.serial()).or_else(|| devices.iter().find(|d| d.avd.as_deref() == Some(avd.name.as_str())).map(|d| d.serial.clone()));
+            let port = serial.as_deref().and_then(|s| s.strip_prefix("emulator-")).map(str::to_string);
+            let ours = ledger.iter().any(|e| r.is_some_and(|r| r.pid == e.pid) || port.as_ref().is_some_and(|p| e.argv.windows(2).any(|w| w[0] == "-port" && w[1] == *p)));
+            AvdRow { serial, ours, avd }
+        })
+        .collect()
+}
+
+/// PNG → BGRA scaled to `width`, as gpui draws it.
+pub fn scale_png(png: &[u8], width: u32) -> anyhow::Result<gpui::RenderImage> {
+    let img = image::load_from_memory_with_format(png, image::ImageFormat::Png)?;
+    let height = (img.height() as u64 * width as u64 / img.width().max(1) as u64) as u32;
+    let mut data = img.thumbnail(width, height.max(1)).into_rgba8();
+    for px in data.as_chunks_mut::<4>().0 {
+        px.swap(0, 2);
+    }
+    Ok(gpui::RenderImage::new(vec![image::Frame::new(data)]))
+}
+
+fn send_state(ctx: &Ctx, tx: &Sender<Ev>) {
+    let (state, model) = sync::state(&ctx.project.root);
+    let _ = tx.send(Ev::SyncState(state, model));
+}
+
+fn summary(ctx: &Ctx, b: BuildResult, serial: String, launch: Option<adb::Launch>, debug: Option<JdwpForward>) -> RunSummary {
+    RunSummary {
+        success: b.success,
+        cancelled: b.cancelled,
+        duration_ms: b.duration_ms,
+        problems: b.problems,
+        app_id: b.application_id.or_else(|| ctx.project.application_id.clone()),
+        serial,
+        launch_ms: launch.and_then(|l| l.total_time_ms).filter(|ms| *ms > 0),
+        debug,
+    }
+}
+
+/// Build the APK for the device, install, then `am start -D` with a JDWP forward (as `kiln run
+/// --debug` does).
+fn debug_run(ctx: &Ctx, cfg: &Config, serial: Option<&str>, cancel: &AtomicBool, on_line: &mut dyn FnMut(&str, &Line)) -> anyhow::Result<RunSummary> {
+    let device = ops::pick_device(ctx, serial)?;
+    let opts = Opts { kind: OutputKind::Apk, device_api: device.api, device_abi: device.abi.clone(), ..cfg.opts() };
+    let (b, _) = ops::build(ctx, &opts, cancel, on_line)?;
+    if !b.success || cancel.load(Ordering::Relaxed) {
+        return Ok(summary(ctx, b, device.serial, None, None));
+    }
+    let app_id = b.application_id.clone().context("no application id: set a literal applicationId")?;
+    adb::install(&ctx.env, &device.serial, &b.apks, &app_id)?;
+    let (launch, fwd) = adb::launch_debug(&ctx.env, &device.serial, &app_id, None)?;
+    Ok(summary(ctx, b, device.serial, Some(launch), Some(fwd)))
 }
 
 /// One footprint chip per daemon, emulator and logcat in the ledger, every 2 s.
@@ -262,7 +520,7 @@ fn mock_run(m: Mock, root: &Path, cancel: &AtomicBool, tx: Sender<Ev>) {
     let tasks = ["preBuild", "generateDebugBuildConfig", "processDebugResources", "compileDebugKotlin", "dexBuilderDebug", "packageDebug", "assembleDebug"];
     for i in 0..36 {
         if cancel.load(Ordering::Relaxed) {
-            let _ = tx.send(Ev::RunDone(Ok(RunSummary { success: false, cancelled: true, duration_ms: start.elapsed().as_millis() as u64, problems: vec![], app_id: None, serial: String::new(), launch_ms: None })));
+            let _ = tx.send(Ev::RunDone(Ok(RunSummary { success: false, cancelled: true, duration_ms: start.elapsed().as_millis() as u64, problems: vec![], app_id: None, serial: String::new(), launch_ms: None, debug: None })));
             return;
         }
         thread::sleep(Duration::from_millis(150));
@@ -289,6 +547,7 @@ fn mock_run(m: Mock, root: &Path, cancel: &AtomicBool, tx: Sender<Ev>) {
         app_id: Some("dev.kiln.hello".into()),
         serial: "emulator-5554".into(),
         launch_ms: (!fail).then_some(848),
+        debug: None,
     })));
 }
 
