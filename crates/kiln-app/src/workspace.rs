@@ -414,9 +414,7 @@ impl Workspace {
     /// (Re)start the Logcat stream on `serial` with the current query; `package:mine` is the
     /// app id of the picked variant or the last build.
     fn start_logcat(&mut self, serial: String, cx: &mut Context<Self>) {
-        if let Some(stop) = self.log_stop.take() {
-            stop.store(true, Ordering::Relaxed);
-        }
+        // A bad query keeps the stream that is running.
         let query = match Query::parse(&self.log_query, self.app_id.as_deref()) {
             Ok(q) => q,
             Err(e) => {
@@ -424,6 +422,9 @@ impl Workspace {
                 return cx.notify();
             }
         };
+        if let Some(stop) = self.log_stop.take() {
+            stop.store(true, Ordering::Relaxed);
+        }
         eprintln!("kiln-app: logcat on {serial}: {} ({query:?})", self.log_query);
         let stop = Arc::new(AtomicBool::new(false));
         self.log_stop = Some(stop.clone());
@@ -605,7 +606,10 @@ impl Workspace {
                 }
                 Ev::SyncState(state, model) => {
                     if self.sync.as_ref() != Some(&state) {
-                        eprintln!("kiln-app: sync state {}", sync_label(&state));
+                        match &state {
+                            State::Failed(e) => eprintln!("kiln-app: sync state failed; banner text:\n{e}"),
+                            s => eprintln!("kiln-app: sync state {}", sync_label(s)),
+                        }
                     }
                     self.sync = Some(state);
                     self.model = model;
@@ -942,8 +946,12 @@ impl Workspace {
             .child(div().w(px(62.)).flex_none())
             .child(
                 icon_button("nav", "sidebar", 18., p.muted, p)
-                    .on_click(cx.listener(|w, _, _, cx| {
+                    .on_click(cx.listener(|w, _, window, cx| {
                         w.nav_open = !w.nav_open;
+                        // Running Devices captures only while it is on screen.
+                        if w.nav == Nav::Screen {
+                            if w.nav_open { w.start_frames() } else { w.stop_frames(window) }
+                        }
                         cx.notify();
                     })),
             )

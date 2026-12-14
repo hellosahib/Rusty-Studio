@@ -74,6 +74,7 @@ impl Workspace {
         if let Some((old, _, _)) = self.screen.take() {
             let _ = window.drop_image(old);
         }
+        self.frames_seen = None;
     }
 
     pub(super) fn on_frame(&mut self, image: Arc<gpui::RenderImage>, w: u32, h: u32, window: &mut Window, cx: &mut Context<Self>) {
