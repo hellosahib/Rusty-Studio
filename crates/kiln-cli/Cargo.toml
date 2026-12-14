@@ -15,6 +15,7 @@ kiln-mcp.workspace = true
 kiln-proc.workspace = true
 kiln-trace.workspace = true
 anyhow.workspace = true
+libc.workspace = true
 
 [lints]
 workspace = true

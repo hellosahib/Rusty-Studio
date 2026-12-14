@@ -5,6 +5,535 @@
 //!      emulator start <avd> [--headless] | emulator stop <serial> |
 //!      daemons [stop] | mcp [--http]
 
-fn main() -> anyhow::Result<()> {
-    todo!()
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
+
+use kiln_android::build::{BuildResult, Line, Severity};
+use kiln_android::{Ctx, adb, emulator, env, logcat, ops};
+use kiln_proc::Supervisor;
+
+const USAGE: &str = "usage: kiln [--project <path>] [-v] <command>
+  env                                   SDK and JDK Kiln will use
+  devices                               connected devices
+  build                                 assembleDebug, traced
+  run [--serial S]                      build, install, launch
+  logcat [--serial S] [--until <text>] [--timeout <s>]
+  trace                                 summary of the newest trace
+  emulator start <avd> [--headless] | emulator stop <serial>
+  daemons [stop]                        Kiln-managed processes and their memory
+  mcp [--http]                          MCP server on stdio, or on 127.0.0.1";
+
+/// Enough for gradlew's SIGINT ladder (10 s) to finish.
+const SHUTDOWN: Duration = Duration::from_secs(12);
+
+#[derive(Debug, PartialEq)]
+enum Cmd {
+    Help,
+    Env,
+    Devices,
+    Build,
+    Run { serial: Option<String> },
+    Logcat { serial: Option<String>, until: Option<String>, timeout: Option<Duration> },
+    Trace,
+    EmulatorStart { avd: String, headless: bool },
+    EmulatorStop { serial: String },
+    Daemons { stop: bool },
+    Mcp { http: bool },
+}
+
+#[derive(Debug, PartialEq)]
+struct Args {
+    project: Option<PathBuf>,
+    verbose: bool,
+    cmd: Cmd,
+}
+
+fn take_flag(a: &mut Vec<String>, name: &str) -> bool {
+    let before = a.len();
+    a.retain(|x| x != name);
+    a.len() != before
+}
+
+fn take_opt(a: &mut Vec<String>, name: &str) -> Result<Option<String>, String> {
+    let Some(i) = a.iter().position(|x| x == name) else { return Ok(None) };
+    if i + 1 >= a.len() {
+        return Err(format!("{name} needs a value"));
+    }
+    let v = a.remove(i + 1);
+    a.remove(i);
+    if a.iter().any(|x| x == name) {
+        return Err(format!("{name} given twice"));
+    }
+    Ok(Some(v))
+}
+
+fn parse(mut a: Vec<String>) -> Result<Args, String> {
+    let project = take_opt(&mut a, "--project")?.map(PathBuf::from);
+    let verbose = take_flag(&mut a, "-v") | take_flag(&mut a, "--verbose");
+    if take_flag(&mut a, "-h") | take_flag(&mut a, "--help") || a.first().is_some_and(|c| c == "help") {
+        return Ok(Args { project, verbose, cmd: Cmd::Help });
+    }
+    let serial = take_opt(&mut a, "--serial")?;
+    let until = take_opt(&mut a, "--until")?;
+    let timeout = match take_opt(&mut a, "--timeout")? {
+        None => None,
+        Some(s) => match s.parse::<f64>() {
+            Ok(secs) if secs > 0.0 && secs.is_finite() => Some(Duration::from_secs_f64(secs)),
+            _ => return Err(format!("--timeout wants seconds, got `{s}`")),
+        },
+    };
+    let headless = take_flag(&mut a, "--headless");
+    let http = take_flag(&mut a, "--http");
+    if let Some(opt) = a.iter().find(|x| x.starts_with('-')) {
+        return Err(format!("unknown option {opt}"));
+    }
+    let pos: Vec<&str> = a.iter().map(String::as_str).collect();
+    let cmd = match pos.as_slice() {
+        ["env"] => Cmd::Env,
+        ["devices"] => Cmd::Devices,
+        ["build"] => Cmd::Build,
+        ["run"] => Cmd::Run { serial: serial.clone() },
+        ["logcat"] => Cmd::Logcat { serial: serial.clone(), until: until.clone(), timeout },
+        ["trace"] => Cmd::Trace,
+        ["emulator", "start", avd] => Cmd::EmulatorStart { avd: avd.to_string(), headless },
+        ["emulator", "stop", s] => Cmd::EmulatorStop { serial: s.to_string() },
+        ["daemons"] => Cmd::Daemons { stop: false },
+        ["daemons", "stop"] => Cmd::Daemons { stop: true },
+        ["mcp"] => Cmd::Mcp { http },
+        [] => return Err("missing command".into()),
+        _ => return Err(format!("unknown command `{}`", pos.join(" "))),
+    };
+    let misplaced = [
+        ("--serial", serial.is_some() && !matches!(cmd, Cmd::Run { .. } | Cmd::Logcat { .. })),
+        ("--until", until.is_some() && !matches!(cmd, Cmd::Logcat { .. })),
+        ("--timeout", timeout.is_some() && !matches!(cmd, Cmd::Logcat { .. })),
+        ("--headless", headless && !matches!(cmd, Cmd::EmulatorStart { .. })),
+        ("--http", http && !matches!(cmd, Cmd::Mcp { .. })),
+    ];
+    if let Some((opt, _)) = misplaced.iter().find(|(_, bad)| *bad) {
+        return Err(format!("{opt} does not apply to `{}`", pos.join(" ")));
+    }
+    Ok(Args { project, verbose, cmd })
+}
+
+/// Set by SIGINT/SIGTERM; doubles as the cancel flag for builds and the stop flag for logcat.
+static INTERRUPTED: AtomicBool = AtomicBool::new(false);
+
+extern "C" fn on_signal(_: libc::c_int) {
+    // A second Ctrl-C means "now": the ledger reaps our children on the next open.
+    if INTERRUPTED.swap(true, Ordering::SeqCst) {
+        unsafe { libc::_exit(130) };
+    }
+}
+
+fn catch_signals() {
+    let handler = on_signal as extern "C" fn(libc::c_int) as libc::sighandler_t;
+    unsafe {
+        libc::signal(libc::SIGINT, handler);
+        libc::signal(libc::SIGTERM, handler);
+    }
+}
+
+fn main() -> ExitCode {
+    let args = match parse(std::env::args().skip(1).collect()) {
+        Ok(a) => a,
+        Err(e) => {
+            eprintln!("kiln: {e}\n{USAGE}");
+            return ExitCode::from(2);
+        }
+    };
+    if args.cmd == Cmd::Help {
+        println!("{USAGE}");
+        return ExitCode::SUCCESS;
+    }
+    let root = match args.project.clone().map_or_else(std::env::current_dir, std::path::absolute) {
+        // Ctx::open canonicalizes too; matching it keeps printed paths project-relative.
+        Ok(r) => r.canonicalize().unwrap_or(r),
+        Err(e) => {
+            eprintln!("kiln: project path: {e}");
+            return ExitCode::from(2);
+        }
+    };
+    match run(args, &root) {
+        Ok(true) => ExitCode::SUCCESS,
+        Ok(false) => ExitCode::FAILURE,
+        Err(e) => {
+            eprintln!("kiln: {e:#}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// Open the supervisor, run `f`, and shut the supervisor down on every path.
+fn supervised(f: impl FnOnce(&Arc<Supervisor>) -> anyhow::Result<bool>) -> anyhow::Result<bool> {
+    let sup = Arc::new(Supervisor::open(Supervisor::default_ledger_path())?);
+    let r = f(&sup);
+    sup.shutdown(SHUTDOWN);
+    r
+}
+
+fn run(args: Args, root: &Path) -> anyhow::Result<bool> {
+    let verbose = args.verbose;
+    let ctx = |sup: &Arc<Supervisor>| Ctx::open(root, sup.clone());
+    match args.cmd {
+        Cmd::Help => Ok(true),
+        Cmd::Env => {
+            let e = env::detect(root)?;
+            println!("SDK  {}  ({})", e.sdk.display(), e.sdk_source);
+            println!("JDK  {}  {}  ({})", e.java_version, e.java_home.display(), e.java_source);
+            for w in &e.warnings {
+                println!("warning: {w}");
+            }
+            Ok(true)
+        }
+        Cmd::Devices => {
+            let devices = adb::devices(&env::detect(root)?)?;
+            if devices.is_empty() {
+                println!("no devices");
+            }
+            for d in &devices {
+                println!("{}", device_line(d));
+            }
+            Ok(true)
+        }
+        Cmd::Build => {
+            catch_signals();
+            supervised(|sup| {
+                let ctx = ctx(sup)?;
+                let (b, trace) = ops::build(&ctx, &INTERRUPTED, &mut |raw, line| print_line(verbose, raw, line))?;
+                println!("{}", build_line(&b, trace.as_deref(), root));
+                Ok(b.success)
+            })
+        }
+        Cmd::Run { serial } => {
+            catch_signals();
+            supervised(|sup| {
+                let ctx = ctx(sup)?;
+                let r = ops::run(&ctx, serial.as_deref(), &INTERRUPTED, &mut |raw, line| print_line(verbose, raw, line))?;
+                println!("{}", build_line(&r.build, r.trace.as_deref(), root));
+                if let Some(i) = r.install {
+                    let what = if i == adb::Install::Skipped { "skipped (unchanged)" } else { "installed" };
+                    println!("install: {what} on {}", r.serial);
+                }
+                if let Some(l) = &r.launch {
+                    println!("{}", launch_line(l));
+                }
+                Ok(r.build.success && r.launch.is_some())
+            })
+        }
+        Cmd::Logcat { serial, until, timeout } => {
+            catch_signals();
+            supervised(|sup| logcat(&ctx(sup)?, serial.as_deref(), until.as_deref(), timeout))
+        }
+        Cmd::Trace => {
+            let path = kiln_trace::latest(root).ok_or_else(|| anyhow::anyhow!("no trace yet in {}: run `kiln build`", root.display()))?;
+            let s = kiln_trace::summarize(&path)?;
+            println!("{}  total {}", short(&s.path, root), secs(s.total_ms));
+            for (name, ms) in &s.slowest {
+                println!("{:>9}  {name}", secs(*ms));
+            }
+            Ok(true)
+        }
+        Cmd::EmulatorStart { avd, headless } => supervised(|sup| {
+            let serial = emulator::boot(&ctx(sup)?, &avd, headless)?;
+            println!("emulator: {serial} booted ({avd})");
+            Ok(true)
+        }),
+        Cmd::EmulatorStop { serial } => supervised(|sup| {
+            emulator::kill(&ctx(sup)?, &serial)?;
+            println!("emulator: {serial} stopped");
+            Ok(true)
+        }),
+        Cmd::Daemons { stop: false } => supervised(|sup| {
+            let entries = sup.entries();
+            if entries.is_empty() {
+                println!("no Kiln-managed processes");
+            }
+            for e in entries {
+                let mem = kiln_proc::footprint(e.pid).map_or("?".into(), |b| format!("{} MB", b / (1024 * 1024)));
+                let exe = Path::new(&e.exe).file_name().map_or(e.exe.clone(), |n| n.to_string_lossy().into_owned());
+                println!("{:<13} pid {:<7} {:>8}  {exe}", format!("{:?}", e.kind), e.pid, mem);
+            }
+            Ok(true)
+        }),
+        Cmd::Daemons { stop: true } => supervised(|sup| {
+            let pids = ops::stop_daemons(sup);
+            if pids.is_empty() {
+                println!("no daemons to stop");
+            }
+            for pid in pids {
+                println!("stopped pid {pid}");
+            }
+            Ok(true)
+        }),
+        Cmd::Mcp { http: false } => supervised(|sup| {
+            // stdout belongs to JSON-RPC; default signal handling, so a client's SIGTERM ends us.
+            kiln_mcp::serve_stdio(Arc::new(ctx(sup)?))?;
+            Ok(true)
+        }),
+        Cmd::Mcp { http: true } => {
+            catch_signals();
+            supervised(|sup| {
+                let server = kiln_mcp::HttpServer::start(Arc::new(ctx(sup)?))?;
+                // The token goes only to the 0600 file, never to stdout.
+                println!("MCP on http://{}/mcp (token in {})", server.addr, kiln_mcp::mcp_json_path().display());
+                let _ = std::io::stdout().flush();
+                while !INTERRUPTED.load(Ordering::SeqCst) {
+                    std::thread::sleep(Duration::from_millis(100));
+                }
+                server.stop();
+                Ok(true)
+            })
+        }
+    }
+}
+
+fn logcat(ctx: &Ctx, serial: Option<&str>, until: Option<&str>, timeout: Option<Duration>) -> anyhow::Result<bool> {
+    let device = ops::pick_device(ctx, serial)?;
+    // Inside a project, show that app; the filter follows its pid across restarts.
+    let filter = logcat::Filter { package: ctx.project.application_id.clone(), ..Default::default() };
+    let stop = AtomicBool::new(false);
+    let timed_out = AtomicBool::new(false);
+    let mut found = false;
+    let r = std::thread::scope(|s| {
+        s.spawn(|| {
+            let deadline = timeout.map(|t| Instant::now() + t);
+            while !stop.load(Ordering::SeqCst) {
+                if INTERRUPTED.load(Ordering::SeqCst) {
+                    stop.store(true, Ordering::SeqCst);
+                } else if deadline.is_some_and(|d| Instant::now() >= d) {
+                    timed_out.store(true, Ordering::SeqCst);
+                    stop.store(true, Ordering::SeqCst);
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        });
+        let mut out = std::io::stdout().lock();
+        let r = logcat::stream(ctx, &device.serial, &filter, &stop, &mut |e| {
+            let line = entry_line(&e);
+            if writeln!(out, "{line}").is_err() {
+                return false; // reader went away (`| head`)
+            }
+            if until.is_some_and(|u| line.contains(u)) {
+                found = true;
+                return false;
+            }
+            true
+        });
+        stop.store(true, Ordering::SeqCst);
+        r
+    });
+    r?;
+    let timed_out = timed_out.load(Ordering::SeqCst);
+    if timed_out && !found {
+        eprintln!("kiln: logcat: timed out after {} s", timeout.unwrap_or_default().as_secs_f64());
+    }
+    Ok(found || (until.is_none() && !timed_out))
+}
+
+fn print_line(verbose: bool, raw: &str, line: &Line) {
+    if verbose {
+        println!("{raw}");
+        return;
+    }
+    match line {
+        Line::Task(t) => println!("  {:<48} {:>8}", t.path, secs(t.end_ms.saturating_sub(t.start_ms))),
+        Line::Problem(p) => {
+            let mut at = p.file.as_ref().map_or(String::new(), |f| f.display().to_string());
+            for n in [p.line, p.col].into_iter().flatten() {
+                at.push_str(&format!(":{n}"));
+            }
+            let sev = if p.severity == Severity::Error { "e" } else { "w" };
+            if at.is_empty() {
+                println!("{sev}: {}", p.message);
+            } else {
+                println!("{sev}: {at}: {}", p.message);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn secs(ms: u64) -> String {
+    format!("{:.2} s", ms as f64 / 1000.0)
+}
+
+/// A path relative to the project when it is inside it.
+fn short(p: &Path, root: &Path) -> String {
+    p.strip_prefix(root).unwrap_or(p).display().to_string()
+}
+
+fn plural(n: usize, word: &str) -> String {
+    format!("{n} {word}{}", if n == 1 { "" } else { "s" })
+}
+
+/// `BUILD OK in 0.41 s · 36 tasks · apk app-debug.apk · trace .kiln/traces/…`
+fn build_line(b: &BuildResult, trace: Option<&Path>, root: &Path) -> String {
+    let status = if b.cancelled {
+        "CANCELLED"
+    } else if b.success {
+        "OK"
+    } else {
+        "FAILED"
+    };
+    let mut parts = vec![format!("BUILD {status} in {}", secs(b.duration_ms)), plural(b.tasks.len(), "task")];
+    let errors = b.problems.iter().filter(|p| p.severity == Severity::Error).count();
+    let warnings = b.problems.len() - errors;
+    if errors > 0 {
+        parts.push(plural(errors, "error"));
+    }
+    if warnings > 0 {
+        parts.push(plural(warnings, "warning"));
+    }
+    if let Some(apk) = b.apks.first().and_then(|a| a.file_name()) {
+        parts.push(format!("apk {}", apk.to_string_lossy()));
+    }
+    if let Some(t) = trace {
+        parts.push(format!("trace {}", short(t, root)));
+    }
+    if b.config_cache_fallback {
+        parts.push("configuration cache rejected, retried without".into());
+    }
+    if !b.success {
+        parts.push(format!("log {}", b.log.display()));
+    }
+    parts.join(" · ")
+}
+
+/// `launch: dev.kiln.hello/.MainActivity TotalTime 848 ms (COLD) pid 1234`
+fn launch_line(l: &adb::Launch) -> String {
+    let mut s = format!("launch: {}", l.component);
+    if let Some(t) = l.total_time_ms {
+        s.push_str(&format!(" TotalTime {t} ms"));
+    }
+    if let Some(state) = &l.launch_state {
+        s.push_str(&format!(" ({state})"));
+    }
+    if let Some(pid) = l.pid {
+        s.push_str(&format!(" pid {pid}"));
+    }
+    s
+}
+
+fn device_line(d: &adb::Device) -> String {
+    let mut s = format!("{}  {}", d.serial, d.state);
+    for part in [d.model.clone(), d.api.map(|a| format!("API {a}")), d.abi.clone(), d.avd.as_ref().map(|a| format!("avd {a}"))]
+        .into_iter()
+        .flatten()
+    {
+        s.push_str("  ");
+        s.push_str(&part);
+    }
+    s
+}
+
+/// `HH:MM:SS.mmm  I KilnHello: onCreate`, local time.
+fn entry_line(e: &logcat::Entry) -> String {
+    format!("{}  {} {}: {}", clock(e.epoch), e.level, e.tag, e.msg)
+}
+
+fn clock(epoch: f64) -> String {
+    let ms = (epoch * 1000.0).round() as i64;
+    let t = ms.div_euclid(1000) as libc::time_t;
+    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
+    // SAFETY: both pointers are valid for the call; localtime_r is the thread-safe variant.
+    unsafe { libc::localtime_r(&t, &mut tm) };
+    format!("{:02}:{:02}:{:02}.{:03}", tm.tm_hour, tm.tm_min, tm.tm_sec, ms.rem_euclid(1000))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use kiln_android::build::Problem;
+
+    fn p(s: &str) -> Result<Args, String> {
+        parse(s.split_whitespace().map(String::from).collect())
+    }
+
+    fn cmd(s: &str) -> Cmd {
+        p(s).unwrap().cmd
+    }
+
+    #[test]
+    fn parses_commands() {
+        assert_eq!(cmd("env"), Cmd::Env);
+        assert_eq!(cmd("run --serial emulator-5554"), Cmd::Run { serial: Some("emulator-5554".into()) });
+        assert_eq!(
+            cmd("logcat --until onCreate --timeout 30"),
+            Cmd::Logcat { serial: None, until: Some("onCreate".into()), timeout: Some(Duration::from_secs(30)) }
+        );
+        assert_eq!(cmd("emulator start Pixel --headless"), Cmd::EmulatorStart { avd: "Pixel".into(), headless: true });
+        assert_eq!(cmd("emulator stop emulator-5556"), Cmd::EmulatorStop { serial: "emulator-5556".into() });
+        assert_eq!(cmd("daemons stop"), Cmd::Daemons { stop: true });
+        assert_eq!(cmd("mcp --http"), Cmd::Mcp { http: true });
+        assert_eq!(cmd("--help"), Cmd::Help);
+        let a = p("build --project /tmp/x -v").unwrap();
+        assert_eq!((a.project, a.verbose, a.cmd), (Some(PathBuf::from("/tmp/x")), true, Cmd::Build));
+    }
+
+    #[test]
+    fn rejects_bad_usage() {
+        for bad in ["", "bogus", "build extra", "build --serial x", "logcat --timeout soon", "logcat --timeout -1",
+            "run --serial", "devices --http", "emulator start", "build --wat", "--project"]
+        {
+            assert!(p(bad).is_err(), "{bad:?}");
+        }
+    }
+
+    fn result(success: bool, problems: Vec<Problem>) -> BuildResult {
+        BuildResult {
+            success,
+            cancelled: false,
+            duration_ms: 410,
+            problems,
+            tasks: vec![],
+            apks: vec!["/p/app/build/outputs/apk/debug/app-debug.apk".into()],
+            application_id: None,
+            command: String::new(),
+            log: "/c/build.log".into(),
+            config_cache_fallback: false,
+        }
+    }
+
+    #[test]
+    fn summary_lines() {
+        let root = Path::new("/p");
+        let trace = Path::new("/p/.kiln/traces/20261215-000000-000.json");
+        assert_eq!(
+            build_line(&result(true, vec![]), Some(trace), root),
+            "BUILD OK in 0.41 s · 0 tasks · apk app-debug.apk · trace .kiln/traces/20261215-000000-000.json"
+        );
+        let err = Problem { severity: Severity::Error, file: None, line: None, col: None, message: "x".into(), source: "kotlinc".into() };
+        let failed = BuildResult { apks: vec![], ..result(false, vec![err]) };
+        assert_eq!(build_line(&failed, None, root), "BUILD FAILED in 0.41 s · 0 tasks · 1 error · log /c/build.log");
+
+        let l = adb::Launch {
+            component: "dev.kiln.hello/.MainActivity".into(),
+            total_time_ms: Some(848),
+            launch_state: Some("COLD".into()),
+            pid: Some(1234),
+        };
+        assert_eq!(launch_line(&l), "launch: dev.kiln.hello/.MainActivity TotalTime 848 ms (COLD) pid 1234");
+    }
+
+    #[test]
+    fn logcat_line() {
+        let e = logcat::Entry {
+            epoch: 1797267612.157,
+            uid: "10149".into(),
+            pid: 2020,
+            tid: 2020,
+            level: 'I',
+            tag: "KilnHello".into(),
+            msg: "onCreate".into(),
+        };
+        let line = entry_line(&e);
+        // Hours and minutes depend on the time zone; seconds and millis do not.
+        assert!(line.ends_with(":12.157  I KilnHello: onCreate"), "{line}");
+        assert_eq!(line.len(), "00:00:12.157  I KilnHello: onCreate".len());
+    }
 }
