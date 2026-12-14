@@ -598,10 +598,13 @@ fn shasum(algo: &str, file: &Path) -> anyhow::Result<String> {
 }
 
 /// A licence as sdklib reads it, the text it hashes and writes to package.xml: entities
-/// decoded, then sdklib's `TrimStringAdapter.unmarshal` (read from tools.repository.jar of
-/// cmdline-tools 19.0 with javap): drop spaces and tabs that follow whitespace, turn a lone
-/// newline into a space, collapse runs of spaces, trim. Checked: from the current manifests it
-/// gives the recorded hash for each of the 7 licences an existing SDK had accepted.
+/// decoded, then `TrimStringAdapter.unmarshal` from AOSP `platform/tools/base` (Apache-2.0,
+/// `repository/src/main/java/com/android/repository/impl/meta/TrimStringAdapter.java`):
+/// `replaceAll("(?<=\\s)[ \\t]*", "")`, `replaceAll("(?<!\\n)\\n(?!\\n)", " ")`,
+/// `replaceAll(" +", " ")`, `trim()`. That is: drop spaces and tabs that follow whitespace, turn
+/// a lone newline into a space, collapse runs of spaces, trim. `License.getLicenseHash` hashes
+/// it as SHA-1 of its UTF-8 bytes. Test `licence_hashes_match_the_real_sdk` checks the result
+/// against the hashes an SDK's `licenses/` folder already holds.
 pub fn licence_text(raw: &str) -> String {
     let t = unescape(raw);
     // Java's \s.
@@ -1051,6 +1054,36 @@ echo "1 license not accepted" >&2
             "a (b) c &\n\nd\n\n\ne"
         );
         assert_eq!(licence_text("x \t y\n\n\nz \n w"), "x y\n\n\nz w");
+    }
+
+    /// Read-only evidence check against a real SDK: every licence text in an installed
+    /// package.xml whose id has a `licenses/<id>` file must hash to one of its lines.
+    /// `cargo test -p kiln-android licence_hashes_match_the_real_sdk -- --ignored --nocapture`
+    #[test]
+    #[ignore = "reads the SDK at $ANDROID_HOME or ~/Library/Android/sdk"]
+    fn licence_hashes_match_the_real_sdk() {
+        let sdk = std::env::var_os("ANDROID_HOME")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| crate::home().join("Library/Android/sdk"));
+        let (mut matched, mut missed) = (std::collections::BTreeSet::new(), Vec::new());
+        for p in installed(&sdk) {
+            let Ok(xml) = fs::read_to_string(sdk.join(&p.location).join("package.xml")) else { continue };
+            let mut from = 0;
+            while let Some((_, open, raw, end)) = element_at(&xml, "license", from) {
+                from = end;
+                let Some(id) = attr(open, "id") else { continue };
+                let Ok(recorded) = fs::read_to_string(sdk.join("licenses").join(id)) else { continue };
+                let hash = sha1_text(&licence_text(raw)).unwrap();
+                if recorded.lines().any(|l| l.trim() == hash) {
+                    matched.insert(id.to_string());
+                } else {
+                    missed.push(format!("{} ({id})", p.path));
+                }
+            }
+        }
+        println!("licences matched: {matched:?}");
+        assert!(missed.is_empty(), "hash not in licenses/: {missed:?}");
+        assert!(!matched.is_empty(), "no accepted licence found in {}", sdk.display());
     }
 
     #[test]
