@@ -120,7 +120,7 @@ this slice needs (see `docs/decisions.md`).
 
 ## CLI (`kiln-cli`)
 
-`kiln --help` is the full list. Groups: project (`sync`, `model`, `build`, `run`, `test`,
+`kiln --help` is the full list. Groups: project (`sync`, `model`, `deps`, `build`, `run`, `test`,
 `lint`, `wrapper`), device (`devices`, `shell`, `pid`, `screenshot`, `ui`, `tap`, `swipe`,
 `type`, `key`, `logcat [--filter]`), emulator and SDK (`avds`, `emulator`, `avd`, `sdk`),
 `signing init`, `debug`, `trace`, `daemons`, `mcp`. Subcommands live in their own files

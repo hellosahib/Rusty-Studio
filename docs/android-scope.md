@@ -47,7 +47,7 @@ is given), **todo**, **deferred** (the spec puts it after v3 or rules it out).
 | C3 | Delta install | `android run --use-delta-install`, opt-in, only after a stale-install test | built (`kiln run --delta`; 16 KB patch for a 20 MB APK, new code ran) |
 | C4 | Wireless pairing | mDNS `_adb-tls-pairing._tcp` / `_adb-tls-connect._tcp`, six-digit code | built, unverified (no phone; `adb mdns check` works) |
 | C5 | Signing wizard | Writes a `signingConfig`; keystore through `keytool` | built (`kiln signing init`: keytool keystore, `signingConfigs` patch for Kotlin and Groovy DSL; signed release verified with apksigner; password only via env) |
-| C6 | Dependencies view | `VariantDependencies` through a `ModelBuilderParameter` | todo; spec marks it unverified |
+| C6 | Dependencies view | `VariantDependencies` through a `ModelBuilderParameter` | built (`kiln deps [--runtime]`: VariantDependencies through a proxy `ModelBuilderParameter` from the init script; conflicts `a -> b` from Gradle's resolution result). Reaches AGP's builder through a Gradle internal wrapper field; tried on AGP 8.13 / Gradle 9.0 only |
 | C7 | Rust SDK and AVD writers | Replace `sdkmanager` / `avdmanager` | built (zip installer with repository checksum, licence hashes; Rust AVD writer). Temp roots only; Rust-written AVDs never booted |
 | C8 | Running Devices | Embedded device screen; spec: gRPC `streamScreenshot` | built: Running Devices from `screencap` frames (3.9 fps) with click-to-tap, plus `android device hub` button. Click-to-tap only unit-tested; see question Q1 |
 | C9 | Resource index | Own `res/values` index for XML intelligence | built (`res::ResIndex`, used by XML completion) |
