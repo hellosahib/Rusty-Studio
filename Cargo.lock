@@ -2662,10 +2662,18 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "kiln-android",
+ "kiln-debug",
  "kiln-mcp",
  "kiln-proc",
  "kiln-trace",
  "libc",
+]
+
+[[package]]
+name = "kiln-debug"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
 ]
 
 [[package]]
