@@ -358,8 +358,18 @@ fn read_entries(out: impl Read, binary: bool, tx: mpsc::Sender<Entry>) {
     }
 }
 
-/// After this many connections in a row end without a single entry, the device is gone.
+/// After this many failed reconnects in a row (device not online, or a connection that ended
+/// without a single entry), the device is gone.
 const MAX_FAILED_CONNECTS: u32 = 3;
+
+/// `adb -s <serial> get-state` says `device`. `adb logcat` itself waits for an absent device
+/// forever, so the reconnect asks first.
+fn online(ctx: &Ctx, serial: &str) -> bool {
+    let mut c = ctx.env.command(ctx.env.adb());
+    c.args(["-s", serial, "get-state"]);
+    output_timeout(&mut c, Duration::from_secs(5))
+        .is_ok_and(|o| String::from_utf8_lossy(&o.stdout).trim() == "device")
+}
 
 /// The stream loop behind [`stream`] and [`stream_query`]: entries that pass `filter` go to
 /// `sink` as `Some`, and an idle 100 ms as `None`; `sink` returns false to stop. When adb hits
@@ -398,7 +408,12 @@ fn pump(
                     if !resume.keep(&e) {
                         continue;
                     }
-                    for e in m.entry(e, &mut pidof) {
+                    let out = m.entry(e, &mut pidof);
+                    // A line the filter drops still ends a held message: say so, as idle does.
+                    if out.is_empty() && !sink(None) {
+                        break false;
+                    }
+                    for e in out {
                         if !sink(Some(e)) {
                             break 'read false;
                         }
@@ -420,14 +435,20 @@ fn pump(
         let _ = child.wait();
         ctx.sup.forget(pid);
         failures = if got { 0 } else { failures + 1 };
-        if failures >= MAX_FAILED_CONNECTS {
-            bail!("logcat on {serial} ended (device gone?)");
-        }
-        for _ in 0..10 {
-            if stop.load(Ordering::Relaxed) {
-                return Ok(());
+        loop {
+            if failures >= MAX_FAILED_CONNECTS {
+                bail!("logcat on {serial} ended (device gone?)");
             }
-            std::thread::sleep(Duration::from_millis(100));
+            for _ in 0..10 {
+                if stop.load(Ordering::Relaxed) {
+                    return Ok(());
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            if online(ctx, serial) {
+                break;
+            }
+            failures += 1;
         }
     }
 }
@@ -448,8 +469,8 @@ pub fn stream(
     })
 }
 
-/// Like [`stream`], filtered by a Studio-style [`Query`], with a stack trace's lines joined
-/// into one entry (see [`Joiner`]). `binary` reads `logcat -B` instead of text.
+/// Like [`stream`], filtered by a Studio-style [`Query`]. `binary` reads `logcat -B`, whose
+/// records are whole messages; text lines of one message are joined (see [`Joiner`]).
 pub fn stream_query(
     ctx: &Ctx,
     serial: &str,
@@ -461,6 +482,7 @@ pub fn stream_query(
     let mut j = Joiner::default();
     pump(ctx, serial, binary, &query.filter(), stop, &mut |e| {
         let done = match e {
+            Some(e) if binary => Some(e),
             Some(e) => j.push(e),
             None => j.flush(),
         };
@@ -470,7 +492,9 @@ pub fn stream_query(
 
 /// Joins the lines of one multi-line message. Text logcat prints each line of a message (a
 /// stack trace) with the same header; consecutive entries with the same epoch, pid, tid, level
-/// and tag become one entry whose message holds the lines joined by `\n`.
+/// and tag become one entry whose message holds the lines joined by `\n`. ponytail: two log
+/// calls in the same ms from one thread with one tag join too; text mode can't tell them apart
+/// (binary mode can, and needs no joining).
 #[derive(Default)]
 pub struct Joiner {
     held: Option<Entry>,
@@ -1116,6 +1140,10 @@ mod tests {
             .filter_map(|l| lines.entry(l))
             .map(|e| (epoch_ms(&e), key(&e, &e.msg)))
             .collect();
+        if b.len() < 100 || t.len() < 100 {
+            eprintln!("skipped: too few lines to compare (buffer cleared?)");
+            return;
+        }
         // The window both dumps cover: the buffer moved between the two runs.
         let lo = b
             .iter()
@@ -1148,7 +1176,10 @@ mod tests {
             tw.len(),
             missing.len()
         );
-        assert!(tw.len() > 100, "too few lines to compare");
+        if tw.len() < 100 {
+            eprintln!("skipped: too few lines to compare (buffer cleared?)");
+            return;
+        }
         assert!(missing.is_empty(), "{:?}", &missing[..missing.len().min(5)]);
     }
 

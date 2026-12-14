@@ -30,14 +30,16 @@ fn adb_out(env: &Env, serial: &str, args: &[&str]) -> anyhow::Result<Vec<u8>> {
 
 /// `serial` if given, else the only online device.
 pub fn pick_serial(env: &Env, serial: Option<&str>) -> anyhow::Result<String> {
-    if let Some(s) = serial {
-        return Ok(s.to_string());
-    }
     let online: Vec<_> = adb::devices(env)?
         .into_iter()
         .filter(|d| d.state == "device")
         .map(|d| d.serial)
         .collect();
+    if let Some(s) = serial {
+        // adb waits forever for a serial that isn't there; say so instead.
+        ensure!(online.iter().any(|o| o == s), "{s} is not online");
+        return Ok(s.to_string());
+    }
     match online.as_slice() {
         [one] => Ok(one.clone()),
         [] => bail!("no device online: start an emulator or connect a phone"),
