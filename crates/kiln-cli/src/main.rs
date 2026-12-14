@@ -33,6 +33,7 @@ const USAGE: &str = "usage: kiln [--project <path>] [-v] <command>
       [--debug]                         am start -D, JDWP forward on a printed port until Ctrl-C
       [--reinstall]                     on a signature mismatch, uninstall (deletes app data) and retry
       [--session-install]               install over the adb socket (abb_exec session)
+      [--delta]                         delta install and launch through the Android CLI (APKs > 15 MB)
   sync                                  read the project model from Gradle
   model                                 modules, variants and sync state (no Gradle)
   test [--module :m] [--variant v] [--connected]   unit (or instrumented) tests

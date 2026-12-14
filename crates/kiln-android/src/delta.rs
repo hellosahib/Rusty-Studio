@@ -37,26 +37,29 @@ pub fn find(env: &Env) -> Option<PathBuf> {
         .find(|p| p.is_file())
 }
 
-pub fn args(sdk: &Path, serial: &str, apks: &[PathBuf], activity: &str) -> Vec<String> {
+pub fn args(sdk: &Path, serial: &str, apks: &[PathBuf], activity: Option<&str>) -> Vec<String> {
     let apks: Vec<String> = apks.iter().map(|p| p.display().to_string()).collect();
-    vec![
+    let mut a: Vec<String> = vec![
         "--no-metrics".into(),
         "-v".into(),
         format!("--sdk={}", sdk.display()),
         "run".into(),
         format!("--device={serial}"),
         format!("--apks={}", apks.join(",")),
-        format!("--activity={activity}"),
         "--use-delta-install".into(),
-    ]
+    ];
+    // Without --activity the CLI launches the APK's launcher activity itself.
+    a.extend(activity.map(|c| format!("--activity={c}")));
+    a
 }
 
-/// Install with delta install and launch `activity` (a class name, e.g. `com.x.MainActivity`).
+/// Install with delta install and launch `activity` (a class name, e.g. `com.x.MainActivity`),
+/// or the launcher activity.
 pub fn run(
     env: &Env,
     serial: &str,
     apks: &[PathBuf],
-    activity: &str,
+    activity: Option<&str>,
 ) -> anyhow::Result<DeltaReport> {
     let cli = find(env).context("the Android CLI (`android`) is not on PATH")?;
     let start = Instant::now();
@@ -138,7 +141,7 @@ mod tests {
             Path::new("/sdk"),
             "emulator-5554",
             &["/a.apk".into(), "/b.apk".into()],
-            "x.Main",
+            Some("x.Main"),
         );
         assert!(a.contains(&"--no-metrics".to_string()));
         assert!(a.contains(&"--apks=/a.apk,/b.apk".to_string()));

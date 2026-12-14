@@ -17,10 +17,10 @@ pub enum Cmd {
     Watch,
     Shell { serial: String, cmd: String },
     Pid { serial: Option<String>, app_id: String },
-    Run { serial: Option<String>, activity: Option<String>, debug: bool, opts: InstallOpts },
+    Run { serial: Option<String>, activity: Option<String>, debug: bool, delta: bool, opts: InstallOpts },
 }
 
-const RUN_FLAGS: [&str; 4] = ["--activity", "--debug", "--reinstall", "--session-install"];
+const RUN_FLAGS: [&str; 5] = ["--activity", "--debug", "--reinstall", "--session-install", "--delta"];
 
 /// `[--project P] [-v] shell <serial> <command…>`, before any other parsing: takes `shell…`
 /// off `a`, so the command's own options (`-l`, `-v`) stay its own.
@@ -56,8 +56,12 @@ pub fn parse(a: &mut Vec<String>) -> Result<Option<Cmd>, String> {
         Some("run") if a.iter().any(|x| RUN_FLAGS.contains(&x.as_str())) => {
             let activity = take_opt(a, "--activity")?;
             let debug = take_flag(a, "--debug");
+            let delta = take_flag(a, "--delta");
+            if delta && debug {
+                return Err("--delta and --debug do not combine".into());
+            }
             let opts = InstallOpts { reinstall: take_flag(a, "--reinstall"), session: take_flag(a, "--session-install") };
-            Cmd::Run { serial: take_opt(a, "--serial")?, activity, debug, opts }
+            Cmd::Run { serial: take_opt(a, "--serial")?, activity, debug, delta, opts }
         }
         _ => return Ok(None),
     };
@@ -103,9 +107,9 @@ pub fn run(cmd: Cmd, build_opts: &build::Opts, root: &Path, verbose: bool) -> an
                 }
             }
         }
-        Cmd::Run { serial, activity, debug, opts } => {
+        Cmd::Run { serial, activity, debug, delta, opts } => {
             catch_signals();
-            supervised(|sup| run_device(&Ctx::open(root, sup.clone())?, build_opts, serial.as_deref(), activity.as_deref(), debug, opts, verbose, root))
+            supervised(|sup| run_device(&Ctx::open(root, sup.clone())?, build_opts, serial.as_deref(), activity.as_deref(), debug, delta, opts, verbose, root))
         }
     }
 }
@@ -119,6 +123,7 @@ fn run_device(
     serial: Option<&str>,
     activity: Option<&str>,
     debug: bool,
+    delta: bool,
     opts: InstallOpts,
     verbose: bool,
     root: &Path,
@@ -132,6 +137,22 @@ fn run_device(
         return Ok(false);
     }
     let app_id = b.application_id.context("no application id: set a literal applicationId")?;
+    if delta {
+        // The CLI wants a class name: `.Main` and `pkg/.Main` are expanded first.
+        let class = activity.map(|a| {
+            let a = a.rsplit('/').next().unwrap_or(a);
+            if a.starts_with('.') { format!("{app_id}{a}") } else { a.to_string() }
+        });
+        let r = kiln_android::delta::run(&ctx.env, &serial, &b.apks, class.as_deref())?;
+        let what = match r.mode {
+            kiln_android::delta::Mode::Delta { sent, instead_of } => format!("delta, sent {sent} instead of {instead_of}"),
+            kiln_android::delta::Mode::Full { sent, reason } => {
+                format!("full, sent {sent}{}", reason.map(|r| format!(" ({r})")).unwrap_or_default())
+            }
+        };
+        println!("install: {what}; launched in {} ms (android run) on {serial}", r.duration.as_millis());
+        return Ok(true);
+    }
     let started = Instant::now();
     let how = if opts.session { "session install" } else { "adb install" };
     let what = match adb::install_with(&ctx.env, &serial, &b.apks, &app_id, opts)? {
@@ -233,6 +254,7 @@ mod tests {
                 serial: Some("s".into()),
                 activity: Some(".Main".into()),
                 debug: true,
+                delta: false,
                 opts: InstallOpts { reinstall: true, session: false },
             })
         );
