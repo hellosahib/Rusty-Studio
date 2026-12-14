@@ -1,0 +1,176 @@
+{
+ "name": "freeDebug",
+ "mainArtifact": {
+  "compileDependencies": [
+   {
+    "key": "org.jetbrains.kotlin|kotlin-stdlib|2.2.20|org.gradle.category>library, org.gradle.jvm.environment>standard-jvm, org.gradle.libraryelements>jar, org.gradle.status>release, org.gradle.usage>java-api, org.jetbrains.kotlin.platform.type>jvm|org.jetbrains.kotlin:kotlin-stdlib:2.2.20",
+    "requestedCoordinates": null,
+    "dependencies": [
+     {
+      "key": "org.jetbrains|annotations|13.0|org.gradle.category>library, org.gradle.libraryelements>jar, org.gradle.status>release, org.gradle.usage>java-api|org.jetbrains:annotations:13.0",
+      "requestedCoordinates": null,
+      "dependencies": []
+     }
+    ]
+   },
+   {
+    "key": ":|:core|debug|com.android.build.api.attributes.AgpVersionAttr>8.13.0, com.android.build.gradle.internal.attributes.VariantAttr>debug, org.gradle.usage>java-api|multi:core:unspecified",
+    "requestedCoordinates": null,
+    "dependencies": [
+     {
+      "key": "org.jetbrains.kotlin|kotlin-stdlib|2.2.20|org.gradle.category>library, org.gradle.jvm.environment>standard-jvm, org.gradle.libraryelements>jar, org.gradle.status>release, org.gradle.usage>java-api, org.jetbrains.kotlin.platform.type>jvm|org.jetbrains.kotlin:kotlin-stdlib:2.2.20",
+      "requestedCoordinates": null,
+      "dependencies": [
+       {
+        "key": "org.jetbrains|annotations|13.0|org.gradle.category>library, org.gradle.libraryelements>jar, org.gradle.status>release, org.gradle.usage>java-api|org.jetbrains:annotations:13.0",
+        "requestedCoordinates": null,
+        "dependencies": []
+       }
+      ]
+     }
+    ]
+   }
+  ],
+  "runtimeDependencies": [
+   {
+    "key": "org.jetbrains.kotlin|kotlin-stdlib|2.2.20|org.gradle.category>library, org.gradle.jvm.environment>standard-jvm, org.gradle.libraryelements>jar, org.gradle.status>release, org.gradle.usage>java-runtime, org.jetbrains.kotlin.platform.type>jvm|org.jetbrains.kotlin:kotlin-stdlib:2.2.20",
+    "requestedCoordinates": null,
+    "dependencies": [
+     {
+      "key": "org.jetbrains|annotations|13.0|org.gradle.category>library, org.gradle.libraryelements>jar, org.gradle.status>release, org.gradle.usage>java-runtime|org.jetbrains:annotations:13.0",
+      "requestedCoordinates": null,
+      "dependencies": []
+     }
+    ]
+   },
+   {
+    "key": ":|:core|debug|com.android.build.api.attributes.AgpVersionAttr>8.13.0, com.android.build.gradle.internal.attributes.VariantAttr>debug, org.gradle.usage>java-runtime|multi:core:unspecified",
+    "requestedCoordinates": null,
+    "dependencies": [
+     {
+      "key": "org.jetbrains.kotlin|kotlin-stdlib|2.2.20|org.gradle.category>library, org.gradle.jvm.environment>standard-jvm, org.gradle.libraryelements>jar, org.gradle.status>release, org.gradle.usage>java-runtime, org.jetbrains.kotlin.platform.type>jvm|org.jetbrains.kotlin:kotlin-stdlib:2.2.20",
+      "requestedCoordinates": null,
+      "dependencies": [
+       {
+        "key": "org.jetbrains|annotations|13.0|org.gradle.category>library, org.gradle.libraryelements>jar, org.gradle.status>release, org.gradle.usage>java-runtime|org.jetbrains:annotations:13.0",
+        "requestedCoordinates": null,
+        "dependencies": []
+       }
+      ]
+     }
+    ]
+   }
+  ],
+  "unresolvedDependencies": []
+ },
+ "libraries": {
+  "org.jetbrains.kotlin|kotlin-stdlib|2.2.20|org.gradle.category>library, org.gradle.jvm.environment>standard-jvm, org.gradle.libraryelements>jar, org.gradle.status>release, org.gradle.usage>java-runtime, org.jetbrains.kotlin.platform.type>jvm|org.jetbrains.kotlin:kotlin-stdlib:2.2.20": {
+   "key": "org.jetbrains.kotlin|kotlin-stdlib|2.2.20|org.gradle.category>library, org.gradle.jvm.environment>standard-jvm, org.gradle.libraryelements>jar, org.gradle.status>release, org.gradle.usage>java-runtime, org.jetbrains.kotlin.platform.type>jvm|org.jetbrains.kotlin:kotlin-stdlib:2.2.20",
+   "type": "JAVA_LIBRARY",
+   "projectInfo": null,
+   "libraryInfo": {
+    "buildType": null,
+    "productFlavors": {},
+    "capabilities": [
+     "org.jetbrains.kotlin:kotlin-stdlib:2.2.20"
+    ],
+    "group": "org.jetbrains.kotlin",
+    "name": "kotlin-stdlib",
+    "version": "2.2.20",
+    "testFixtures": false
+   },
+   "artifact": {
+    "absolutePath": "/gradle-cache/kotlin-stdlib-2.2.20.jar"
+   }
+  },
+  "org.jetbrains|annotations|13.0|org.gradle.category>library, org.gradle.libraryelements>jar, org.gradle.status>release, org.gradle.usage>java-runtime|org.jetbrains:annotations:13.0": {
+   "key": "org.jetbrains|annotations|13.0|org.gradle.category>library, org.gradle.libraryelements>jar, org.gradle.status>release, org.gradle.usage>java-runtime|org.jetbrains:annotations:13.0",
+   "type": "JAVA_LIBRARY",
+   "projectInfo": null,
+   "libraryInfo": {
+    "buildType": null,
+    "productFlavors": {},
+    "capabilities": [
+     "org.jetbrains:annotations:13.0"
+    ],
+    "group": "org.jetbrains",
+    "name": "annotations",
+    "version": "13.0",
+    "testFixtures": false
+   },
+   "artifact": {
+    "absolutePath": "/gradle-cache/annotations-13.0.jar"
+   }
+  },
+  ":|:core|debug|com.android.build.api.attributes.AgpVersionAttr>8.13.0, com.android.build.gradle.internal.attributes.VariantAttr>debug, org.gradle.usage>java-runtime|multi:core:unspecified": {
+   "key": ":|:core|debug|com.android.build.api.attributes.AgpVersionAttr>8.13.0, com.android.build.gradle.internal.attributes.VariantAttr>debug, org.gradle.usage>java-runtime|multi:core:unspecified",
+   "type": "PROJECT",
+   "projectInfo": {
+    "buildType": "debug",
+    "productFlavors": {},
+    "capabilities": [
+     "multi:core:unspecified"
+    ],
+    "buildId": ":",
+    "projectPath": ":core",
+    "testFixtures": false
+   },
+   "libraryInfo": null,
+   "artifact": null
+  },
+  "org.jetbrains.kotlin|kotlin-stdlib|2.2.20|org.gradle.category>library, org.gradle.jvm.environment>standard-jvm, org.gradle.libraryelements>jar, org.gradle.status>release, org.gradle.usage>java-api, org.jetbrains.kotlin.platform.type>jvm|org.jetbrains.kotlin:kotlin-stdlib:2.2.20": {
+   "key": "org.jetbrains.kotlin|kotlin-stdlib|2.2.20|org.gradle.category>library, org.gradle.jvm.environment>standard-jvm, org.gradle.libraryelements>jar, org.gradle.status>release, org.gradle.usage>java-api, org.jetbrains.kotlin.platform.type>jvm|org.jetbrains.kotlin:kotlin-stdlib:2.2.20",
+   "type": "JAVA_LIBRARY",
+   "projectInfo": null,
+   "libraryInfo": {
+    "buildType": null,
+    "productFlavors": {},
+    "capabilities": [
+     "org.jetbrains.kotlin:kotlin-stdlib:2.2.20"
+    ],
+    "group": "org.jetbrains.kotlin",
+    "name": "kotlin-stdlib",
+    "version": "2.2.20",
+    "testFixtures": false
+   },
+   "artifact": {
+    "absolutePath": "/gradle-cache/kotlin-stdlib-2.2.20.jar"
+   }
+  },
+  "org.jetbrains|annotations|13.0|org.gradle.category>library, org.gradle.libraryelements>jar, org.gradle.status>release, org.gradle.usage>java-api|org.jetbrains:annotations:13.0": {
+   "key": "org.jetbrains|annotations|13.0|org.gradle.category>library, org.gradle.libraryelements>jar, org.gradle.status>release, org.gradle.usage>java-api|org.jetbrains:annotations:13.0",
+   "type": "JAVA_LIBRARY",
+   "projectInfo": null,
+   "libraryInfo": {
+    "buildType": null,
+    "productFlavors": {},
+    "capabilities": [
+     "org.jetbrains:annotations:13.0"
+    ],
+    "group": "org.jetbrains",
+    "name": "annotations",
+    "version": "13.0",
+    "testFixtures": false
+   },
+   "artifact": {
+    "absolutePath": "/gradle-cache/annotations-13.0.jar"
+   }
+  },
+  ":|:core|debug|com.android.build.api.attributes.AgpVersionAttr>8.13.0, com.android.build.gradle.internal.attributes.VariantAttr>debug, org.gradle.usage>java-api|multi:core:unspecified": {
+   "key": ":|:core|debug|com.android.build.api.attributes.AgpVersionAttr>8.13.0, com.android.build.gradle.internal.attributes.VariantAttr>debug, org.gradle.usage>java-api|multi:core:unspecified",
+   "type": "PROJECT",
+   "projectInfo": {
+    "buildType": "debug",
+    "productFlavors": {},
+    "capabilities": [
+     "multi:core:unspecified"
+    ],
+    "buildId": ":",
+    "projectPath": ":core",
+    "testFixtures": false
+   },
+   "libraryInfo": null,
+   "artifact": null
+  }
+ }
+}

@@ -1,7 +1,7 @@
 //! `kiln`: the headless toolbelt.
 //!
 //! kiln [--project <path>] env | devices | build | run [--serial S] |
-//!      sync | model | test | lint | wrapper (see project_cmds) |
+//!      sync | model | deps | test | lint | wrapper (see project_cmds) |
 //!      logcat [--serial S] [--until <text>] [--timeout <s>] | trace |
 //!      emulator start <avd> [--headless] | emulator stop <serial> |
 //!      daemons [stop] | mcp [--http] | debug --port <p> --break <File.kt:LINE> |
@@ -39,6 +39,7 @@ const USAGE: &str = "usage: kiln [--project <path>] [-v] <command>
       [--delta]                         delta install and launch through the Android CLI (APKs > 15 MB)
   sync                                  read the project model from Gradle
   model                                 modules, variants and sync state (no Gradle)
+  deps [--module :m] [--variant v] [--runtime]   compile (or runtime) dependency tree
   test [--module :m] [--variant v] [--connected]   unit (or instrumented) tests
   lint [--module :m] [--variant v]      Android lint
   wrapper --gradle-version <v> [--gradle <path>]   write a Gradle wrapper (only when asked)
