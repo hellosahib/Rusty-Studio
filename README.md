@@ -1,0 +1,107 @@
+# Kiln
+
+Kiln is a lightweight, low-memory Android IDE for macOS on Apple silicon, written in Rust. It runs
+Gradle, adb, logcat and the emulator as supervised child processes instead of inside one large
+JVM. Version 1 is a companion to Android Studio for the daily loop: edit, build, run, and read
+logcat. It is also usable by agents through an MCP server.
+
+This repository holds a working vertical slice of v1:
+
+- **`kiln`**, the command-line tool. It detects the environment, builds with Gradle, installs and
+  launches the app, streams logcat, writes a trace of each run, and serves MCP.
+- **`kiln-app`**, the desktop app (gpui, Apple style). It has a file tree, a Kotlin editor with
+  syntax highlighting, Run and Stop, a Logcat / Build / Problems console, and a memory chip for
+  each child process.
+
+See [`docs/architecture.md`](docs/architecture.md) for how the crates fit together, and
+[`docs/decisions.md`](docs/decisions.md) for the choices made and the questions still open.
+
+## Requirements
+
+- macOS on Apple silicon.
+- Rust stable. With Homebrew: `brew install rustup`, then
+  `rustup toolchain install stable`. Put `/opt/homebrew/opt/rustup/bin` on your `PATH`.
+- Xcode command-line tools. The app compiles its Metal shaders when it starts, so Xcode's separate
+  Metal Toolchain is not needed.
+- An Android SDK at `~/Library/Android/sdk`, or `ANDROID_HOME`, or `sdk.dir` in
+  `local.properties`.
+- A JDK 21 or 17 that `/usr/libexec/java_home` can find. Kiln prefers 21 and falls back to 17 with
+  a warning.
+
+## Build
+
+```sh
+cargo build --release          # target/release/kiln and target/release/kiln-app
+cargo test
+cargo clippy --all-targets -- -D warnings
+sh crates/kiln-app/bundle.sh   # target/Kiln.app, so the app has a bundle id
+```
+
+## Use the CLI
+
+Run these from an Android project's root, or pass `--project <path>`. `fixtures/hello` is a
+one-activity sample app that logs `KilnHello: onCreate`.
+
+```sh
+kiln env                       # SDK and JDK Kiln will use, and why
+kiln devices                   # online devices with API level and ABI
+kiln emulator start <avd> --headless
+kiln build                     # assembleDebug; prints tasks, problems, APK and trace path
+kiln run                       # build, install (skipped when unchanged), launch, TotalTime
+kiln logcat --until onCreate --timeout 30
+kiln trace                     # the ten slowest steps of the newest run
+kiln daemons                   # Gradle and Kotlin daemons Kiln started, with memory
+kiln daemons stop              # stop them by pid (never `gradlew --stop`)
+```
+
+### What each command does
+
+- **Every build** runs
+  `gradlew --console=plain --configuration-cache --build-cache` with an init script that times
+  each task. Kiln never edits `org.gradle.jvmargs`, so it reuses the daemon your terminal uses.
+  Daemons that Kiln starts stop themselves after 15 idle minutes.
+- **Each run** writes a Chrome-trace JSON to `.kiln/traces/`; open it in
+  [Perfetto](https://ui.perfetto.dev). Kiln adds `.kiln/.gitignore`, so the directory never shows
+  up in Git.
+- **Child processes** are recorded in `~/Library/Application Support/Kiln/ledger.json`, keyed by
+  pid and start time, so Kiln only ever stops processes it can prove it started.
+
+## Use the app
+
+```sh
+target/Kiln.app/Contents/MacOS/kiln-app --project fixtures/hello
+```
+
+- Use **Run** (▶) to build, install and launch, then follow the app's logcat. Use **Stop** (■) to
+  cancel the build or stop the app.
+- `--run` starts Run as soon as the project opens.
+- `--expect-log "KilnHello: onCreate"` exits 0 once that line is in the Logcat console, or 1 after
+  120 s. Together with `--run`, this gives a scripted end-to-end check.
+- `--mock ok|fail|nodevice` shows the UI states without a device.
+
+The app also starts the MCP server on a random loopback port.
+
+## Agents (MCP)
+
+```sh
+claude mcp add --scope local kiln -- kiln mcp --project /path/to/project
+```
+
+- **Tools:** `list_devices`, `build`, `install_and_run`, `logcat` (at most 200 lines; needs a
+  package or tag), `diagnostics` (at most 50, errors first) and `get_trace`.
+- **Transports:**
+  - `kiln mcp` serves MCP on stdio.
+  - `kiln mcp --http` and the app serve it on `127.0.0.1`. Every request needs the bearer token
+    from `~/Library/Application Support/Kiln/mcp.json` (mode 0600). A request carrying any
+    `Origin` header, or a `Host` other than `127.0.0.1:<port>`, is refused.
+
+## Layout
+
+| Crate | Role |
+|---|---|
+| `kiln-proc` | Supervisor: process groups, the ledger, stop ladders, memory per process |
+| `kiln-trace` | Gradle init script, task timings, Chrome-trace writer |
+| `kiln-android` | SDK and JDK detection, Gradle build, adb install and launch, logcat, emulator |
+| `kiln-mcp` | MCP server over stdio and loopback HTTP |
+| `kiln-cli` | The `kiln` binary |
+| `kiln-app` | The `kiln-app` desktop binary |
