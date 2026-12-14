@@ -1798,8 +1798,9 @@ mod tests {
             apk_listing: None,
             bundle_task: None,
             bundle_listing: None,
+            source_sets: vec![],
         };
-        let m = |path: &str, vs: Vec<Variant>| Module { path: path.into(), kind: "APPLICATION".into(), namespace: None, variants: vs, sources: vec![], res: vec![], manifest: None };
+        let m = |path: &str, vs: Vec<Variant>| Module { path: path.into(), kind: "APPLICATION".into(), namespace: None, variants: vs, sources: vec![], res: vec![], manifest: None, source_sets: vec![] };
         let model = Model {
             agp: None,
             modules: vec![m(":app", vec![v("freeRelease", false), v("freeDebug", true), v("paidDebug", true)]), m(":core", vec![v("debug", true), v("release", false)])],
