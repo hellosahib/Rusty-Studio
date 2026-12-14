@@ -24,6 +24,8 @@ pub struct Flags {
     pub runtime: bool,
     pub gradle_version: Option<String>,
     pub gradle: Option<PathBuf>,
+    /// Gradle `--offline`: only the local caches, no repository is contacted.
+    pub offline: bool,
 }
 
 pub fn take_flags(a: &mut Vec<String>) -> Result<Flags, String> {
@@ -35,6 +37,7 @@ pub fn take_flags(a: &mut Vec<String>) -> Result<Flags, String> {
         runtime: take_flag(a, "--runtime"),
         gradle_version: take_opt(a, "--gradle-version")?,
         gradle: take_opt(a, "--gradle")?.map(PathBuf::from),
+        offline: take_flag(a, "--offline"),
     })
 }
 
@@ -49,6 +52,7 @@ pub fn check(f: &Flags, cmd: &str) -> Result<(), String> {
         ("--runtime", f.runtime && cmd != "deps"),
         ("--gradle-version", f.gradle_version.is_some() && cmd != "wrapper"),
         ("--gradle", f.gradle.is_some() && cmd != "wrapper"),
+        ("--offline", f.offline && !matches!(cmd, "build" | "run" | "sync" | "deps" | "test" | "lint")),
     ];
     if let Some((opt, _)) = misplaced.iter().find(|(_, bad)| *bad) {
         return Err(format!("{opt} does not apply to `{cmd}`"));

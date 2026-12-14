@@ -72,6 +72,7 @@ fn table() -> Vec<(&'static str, String, Value, Hints)> {
     let serial = json!({"type": "string", "description": "adb serial, e.g. emulator-5554; defaults to the only online device"});
     let module = json!({"type": "string", "description": "Gradle module path, e.g. :app; defaults to the app module"});
     let variant = json!({"type": "string", "description": "e.g. debug or freeDebug; defaults to the module's first debuggable variant"});
+    let offline = json!({"type": "boolean", "description": "Gradle --offline: use only the local caches, contact no repository; default false"});
     let coord = json!({"type": "integer", "minimum": 0, "maximum": COORD_MAX});
     vec![
         ("list_devices",
@@ -80,7 +81,8 @@ fn table() -> Vec<(&'static str, String, Value, Hints)> {
         ("build",
             format!("Build an APK or AAB (assemble<Variant> / bundle<Variant>). Returns success, duration_ms, up to 50 problems (errors first), output paths, the trace path and the full log's file path; never the raw log. {RUNS_GRADLE} {UNTRUSTED}"),
             obj(json!({"module": module, "variant": variant,
-                "kind": {"type": "string", "enum": ["apk", "aab"], "description": "default apk"}}), &[]), WRITES),
+                "kind": {"type": "string", "enum": ["apk", "aab"], "description": "default apk"},
+                "offline": offline}), &[]), WRITES),
         ("install_and_run",
             format!("Build the APK for the device, install it (skipped when the device already has the same bytes) and launch the app. Returns the build summary, install outcome, launch time and pid. {RUNS_GRADLE} {UNTRUSTED}"),
             obj(json!({"module": module, "variant": variant, "serial": serial}), &[]), ACTS),
@@ -125,7 +127,7 @@ fn table() -> Vec<(&'static str, String, Value, Hints)> {
             obj(json!({"serial": serial, "text": {"type": "string", "minLength": 1, "maxLength": TYPE_TEXT_MAX}}), &["text"]), DESTRUCTIVE),
         ("sync_project",
             format!("Refresh the project model from Gradle: modules, their kind and variants. {RUNS_GRADLE} {UNTRUSTED}"),
-            obj(json!({}), &[]), WRITES),
+            obj(json!({"offline": offline}), &[]), WRITES),
         ("run_tests",
             format!("Run one module's unit tests (test<Variant>UnitTest). Returns passed, failed and skipped counts and up to 20 failures with the start of their stack. {RUNS_GRADLE} {UNTRUSTED}"),
             obj(json!({"module": module, "variant": variant}), &[]), WRITES),
@@ -167,7 +169,7 @@ fn read_only(name: &str) -> bool {
 #[derive(Debug, PartialEq)]
 pub enum Call {
     ListDevices,
-    Build { module: Option<String>, variant: Option<String>, kind: OutputKind },
+    Build { module: Option<String>, variant: Option<String>, kind: OutputKind, offline: bool },
     InstallAndRun { module: Option<String>, variant: Option<String>, serial: Option<String> },
     Logcat {
         serial: Option<String>,
@@ -188,7 +190,7 @@ pub enum Call {
     Tap { serial: Option<String>, x: i32, y: i32 },
     Swipe { serial: Option<String>, from: (i32, i32), to: (i32, i32), ms: u32 },
     TypeText { serial: Option<String>, text: String },
-    SyncProject,
+    SyncProject { offline: bool },
     RunTests { module: Option<String>, variant: Option<String> },
     Lint { module: Option<String>, variant: Option<String> },
     RunGradleTask { task: String },
@@ -217,6 +219,11 @@ fn parse_args(name: &str, args: &Map<String, Value>) -> Result<Call, String> {
     let s = |k: &str| opt_str(args, k);
     let n = |k: &str| opt_uint(args, k);
     let need_s = |k: &str| s(k)?.ok_or(format!("`{k}` is required"));
+    let flag = |k: &str| match args.get(k) {
+        None => Ok(false),
+        Some(Value::Bool(b)) => Ok(*b),
+        Some(_) => Err(format!("`{k}` must be true or false")),
+    };
     let coord = |k: &str| match n(k)? {
         Some(v) if v <= COORD_MAX => Ok(v as i32),
         Some(_) => Err(format!("`{k}` must be at most {COORD_MAX}")),
@@ -234,6 +241,7 @@ fn parse_args(name: &str, args: &Map<String, Value>) -> Result<Call, String> {
                 Some("aab") => OutputKind::Aab,
                 Some(_) => return Err("`kind` must be apk or aab".into()),
             },
+            offline: flag("offline")?,
         },
         "install_and_run" => Call::InstallAndRun { module: module()?, variant: variant()?, serial: s("serial")? },
         "logcat" => {
@@ -298,7 +306,7 @@ fn parse_args(name: &str, args: &Map<String, Value>) -> Result<Call, String> {
             }
             Call::TypeText { serial: s("serial")?, text }
         }
-        "sync_project" => Call::SyncProject,
+        "sync_project" => Call::SyncProject { offline: flag("offline")? },
         "run_tests" => Call::RunTests { module: module()?, variant: variant()? },
         "lint" => Call::Lint { module: module()?, variant: variant()? },
         "run_gradle_task" => Call::RunGradleTask { task: name_token("task", need_s("task")?)? },
@@ -419,9 +427,10 @@ pub fn exec(ctx: &Ctx, call: Call) -> Outcome {
                 .collect();
             done(json!({"devices": devices, "avds": avds}), false, cmd)
         }
-        Call::Build { module, variant, kind } => {
+        Call::Build { module, variant, kind, offline } => {
             let _busy = busy();
             let opts = build::Opts { module, variant, kind, ..Default::default() };
+            let ctx = &Ctx { offline, ..ctx.clone() };
             let (b, trace) = ops::build(ctx, &opts, &cancel, quiet)?;
             remember_app(&b);
             done(build_summary(&b, trace.as_deref()), !b.success, b.command.clone())
@@ -550,8 +559,9 @@ pub fn exec(ctx: &Ctx, call: Call) -> Outcome {
             device::type_text(env, &serial, &text).context(Ran(cmd.clone()))?;
             done(json!({"serial": serial, "typed": text.chars().count()}), false, cmd)
         }
-        Call::SyncProject => {
+        Call::SyncProject { offline } => {
             let _busy = busy();
+            let ctx = &Ctx { offline, ..ctx.clone() };
             let r = sync::run(ctx, &cancel, quiet)?;
             let modules: Vec<Value> = r.model.iter().flat_map(|m| &m.modules).map(|m| {
                 let variants: Vec<&str> = m.variants.iter().map(|v| v.name.as_str()).collect();
@@ -837,7 +847,9 @@ mod tests {
     #[test]
     fn gradle_args() {
         let b = parse("build", json!({"module": ":app", "variant": "freeDebug", "kind": "aab"})).unwrap();
-        assert_eq!(b, Call::Build { module: Some(":app".into()), variant: Some("freeDebug".into()), kind: OutputKind::Aab });
+        assert_eq!(b, Call::Build { module: Some(":app".into()), variant: Some("freeDebug".into()), kind: OutputKind::Aab, offline: false });
+        assert_eq!(parse("sync_project", json!({"offline": true})).unwrap(), Call::SyncProject { offline: true });
+        assert!(bad("build", json!({"offline": "yes"})).contains("true or false"));
         assert!(bad("build", json!({"kind": "jar"})).contains("apk or aab"));
         assert!(bad("build", json!({"variant": "--init-script=x"})).contains("Gradle name"));
         assert!(bad("lint", json!({"module": ":app foo"})).contains("Gradle name"));

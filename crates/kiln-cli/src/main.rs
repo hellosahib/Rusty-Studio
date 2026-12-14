@@ -38,6 +38,7 @@ const USAGE: &str = "usage: kiln [--project <path>] [-v] <command>
       [--session-install]               install over the adb socket (abb_exec session)
       [--delta]                         delta install and launch through the Android CLI (APKs > 15 MB)
   sync                                  read the project model from Gradle
+  (build, run, sync, deps, test and lint take --offline: Gradle uses only its local caches)
   model                                 modules, variants and sync state (no Gradle)
   deps [--module :m] [--variant v] [--runtime]   compile (or runtime) dependency tree
   test [--module :m] [--variant v] [--connected]   unit (or instrumented) tests
@@ -241,7 +242,8 @@ fn supervised(f: impl FnOnce(&Arc<Supervisor>) -> anyhow::Result<bool>) -> anyho
 fn run(args: Args, root: &Path) -> anyhow::Result<bool> {
     let verbose = args.verbose;
     let flags = args.flags;
-    let ctx = |sup: &Arc<Supervisor>| Ctx::open(root, sup.clone());
+    let offline = flags.offline;
+    let ctx = |sup: &Arc<Supervisor>| Ctx::open(root, sup.clone()).map(|c| Ctx { offline, ..c });
     match args.cmd {
         Cmd::Help => Ok(true),
         Cmd::Device(cmd) => device_cmds::run(cmd, &project_cmds::opts(&flags), root, verbose),

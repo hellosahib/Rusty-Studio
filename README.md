@@ -59,6 +59,7 @@ Android work beyond the basic loop (`kiln --help` lists every flag):
 ```sh
 kiln sync && kiln model        # read modules, variants and source sets from Gradle
 kiln deps --variant freeDebug  # dependency tree; `a -> b` marks a version conflict
+kiln build --offline           # build, run, sync, deps, test, lint: Gradle uses only local caches
 kiln build --variant freeDebug --aab
 kiln run --variant freeDebug   # also --debug, --session-install, --delta, --reinstall
 kiln test --module :core       # unit tests (--connected for instrumented)

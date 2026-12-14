@@ -344,6 +344,9 @@ fn gradle(
         "--init-script".into(),
         sync_init.to_string_lossy().into_owned(),
     ];
+    if ctx.offline {
+        args.push("--offline".into());
+    }
     args.extend_from_slice(extra);
     let log = build::log_path(root);
     fs::create_dir_all(log.parent().unwrap())?;

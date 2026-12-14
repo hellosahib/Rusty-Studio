@@ -398,14 +398,21 @@ pub fn run(
         .unwrap_or_default()
         .as_micros() as u64;
 
-    let mut args = gradle_args(opts, &init, &task, true);
+    let gargs = |cc| {
+        let mut a = gradle_args(opts, &init, &task, cc);
+        if ctx.offline {
+            a.push("--offline".into());
+        }
+        a
+    };
+    let mut args = gargs(true);
     let mut attempt = attempt(ctx, &gradlew, &args, cancel, &mut log_file, on_line)?;
     // Per attempt: the retry may land on another daemon, which this build did not start.
     adopt_gradle_daemon(ctx, attempt.daemon, attempt.daemon_started, started_us);
     let mut fallback = false;
     if !attempt.success && attempt.cc_rejected && !cancel.load(Ordering::Relaxed) {
         fallback = true;
-        args = gradle_args(opts, &init, &task, false);
+        args = gargs(false);
         attempt = self::attempt(ctx, &gradlew, &args, cancel, &mut log_file, on_line)?;
         adopt_gradle_daemon(ctx, attempt.daemon, attempt.daemon_started, started_us);
     }

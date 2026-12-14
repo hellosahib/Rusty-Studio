@@ -33,10 +33,13 @@ pub mod testrun;
 mod xml;
 
 /// Everything an operation needs.
+#[derive(Clone)]
 pub struct Ctx {
     pub env: env::Env,
     pub project: project::Project,
     pub sup: Arc<Supervisor>,
+    /// Pass `--offline` to every Gradle run (build, sync, deps, tests, lint).
+    pub offline: bool,
 }
 
 impl Ctx {
@@ -45,7 +48,7 @@ impl Ctx {
         let root = root.canonicalize()?;
         let project = project::open(&root)?;
         let env = env::detect(&root)?;
-        Ok(Ctx { env, project, sup })
+        Ok(Ctx { env, project, sup, offline: false })
     }
 }
 
