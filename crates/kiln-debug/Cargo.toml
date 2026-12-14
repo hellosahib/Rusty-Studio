@@ -1,0 +1,12 @@
+[package]
+name = "kiln-debug"
+description = "A minimal JVM debugger for Android apps over JDWP"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+
+[lints]
+workspace = true
