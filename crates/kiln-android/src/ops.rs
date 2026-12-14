@@ -1,0 +1,187 @@
+//! The operations every front end shares. Each records a span in a trace.
+
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::SystemTime;
+
+use anyhow::{Context, bail};
+use kiln_proc::{Kind, Supervisor, TERM_LADDER};
+use kiln_trace::Trace;
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+
+use crate::{Ctx, adb, build};
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct RunReport {
+    pub build: build::BuildResult,
+    pub serial: String,
+    pub install: Option<adb::Install>,
+    pub launch: Option<adb::Launch>,
+    pub trace: Option<PathBuf>,
+}
+
+/// Pick the device: `serial` if given, else the only online device, else an error.
+pub fn pick_device(ctx: &Ctx, serial: Option<&str>) -> anyhow::Result<adb::Device> {
+    let devices = adb::devices(&ctx.env)?;
+    if let Some(s) = serial {
+        let d = devices
+            .into_iter()
+            .find(|d| d.serial == s)
+            .with_context(|| format!("no device {s}"))?;
+        anyhow::ensure!(d.state == "device", "{s} is {}", d.state);
+        return Ok(d);
+    }
+    let mut online: Vec<_> = devices
+        .into_iter()
+        .filter(|d| d.state == "device")
+        .collect();
+    match online.len() {
+        0 => bail!("no device online: start an emulator or connect a phone"),
+        1 => Ok(online.remove(0)),
+        _ => bail!(
+            "{} devices online ({}); pick one with a serial",
+            online.len(),
+            online
+                .iter()
+                .map(|d| d.serial.as_str())
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+    }
+}
+
+/// The build with its span: the Gradle daemon's RSS when the build reached it and at the end.
+fn traced_build(
+    ctx: &Ctx,
+    opts: &build::Opts,
+    trace: &mut Trace,
+    cancel: &AtomicBool,
+    on_line: &mut dyn FnMut(&str, &build::Line),
+) -> anyhow::Result<build::BuildResult> {
+    let start = SystemTime::now();
+    let (mut daemon, mut rss_start) = (None, None);
+    let result = build::run(ctx, opts, cancel, &mut |l, p| {
+        if let build::Line::Daemon(pid) = p {
+            daemon = Some(*pid);
+            rss_start = kiln_proc::rss(*pid);
+        }
+        on_line(l, p)
+    })?;
+    let rss_end = daemon.and_then(kiln_proc::rss);
+    trace.span(
+        "build",
+        "kiln",
+        start,
+        SystemTime::now(),
+        json!({
+            "command": result.command, "success": result.success, "daemon_pid": daemon,
+            "rss_start": rss_start, "rss_end": rss_end, "config_cache_fallback": result.config_cache_fallback,
+        }),
+    );
+    trace.tasks(&result.tasks);
+    Ok(result)
+}
+
+/// Build only, traced.
+pub fn build(
+    ctx: &Ctx,
+    cancel: &AtomicBool,
+    on_line: &mut dyn FnMut(&str, &build::Line),
+) -> anyhow::Result<(build::BuildResult, Option<PathBuf>)> {
+    let mut trace = Trace::new();
+    let result = traced_build(ctx, &build::Opts::default(), &mut trace, cancel, on_line)?;
+    Ok((result, trace.write(&ctx.project.root).ok()))
+}
+
+/// Build for the device, install (skipping when unchanged), launch; one trace for all.
+pub fn run(
+    ctx: &Ctx,
+    serial: Option<&str>,
+    cancel: &AtomicBool,
+    on_line: &mut dyn FnMut(&str, &build::Line),
+) -> anyhow::Result<RunReport> {
+    let device = pick_device(ctx, serial)?;
+    let opts = build::Opts {
+        task: None,
+        device_api: device.api,
+        device_abi: device.abi.clone(),
+    };
+    let mut trace = Trace::new();
+    let result = steps(ctx, &device.serial, &opts, &mut trace, cancel, on_line);
+    // Written on failure too: the trace shows where it stopped.
+    let path = trace.write(&ctx.project.root).ok();
+    let mut report = result?;
+    report.trace = path;
+    Ok(report)
+}
+
+fn steps(
+    ctx: &Ctx,
+    serial: &str,
+    opts: &build::Opts,
+    trace: &mut Trace,
+    cancel: &AtomicBool,
+    on_line: &mut dyn FnMut(&str, &build::Line),
+) -> anyhow::Result<RunReport> {
+    let build = traced_build(ctx, opts, trace, cancel, on_line)?;
+    let mut report = RunReport {
+        build,
+        serial: serial.to_string(),
+        install: None,
+        launch: None,
+        trace: None,
+    };
+    if !report.build.success || cancel.load(Ordering::Relaxed) {
+        return Ok(report);
+    }
+    let app_id = report
+        .build
+        .application_id
+        .clone()
+        .context("no application id: set a literal applicationId")?;
+    anyhow::ensure!(!report.build.apks.is_empty(), "the build listed no APK");
+
+    let adb_cmd = |args: Vec<String>| format!("{} {}", ctx.env.adb().display(), args.join(" "));
+    let start = SystemTime::now();
+    let install = adb::install(&ctx.env, serial, &report.build.apks, &app_id);
+    trace.span(
+        "install",
+        "kiln",
+        start,
+        SystemTime::now(),
+        json!({ "command": adb_cmd(adb::install_command(serial, &report.build.apks)), "result": format!("{install:?}") }),
+    );
+    report.install = Some(install?);
+    if cancel.load(Ordering::Relaxed) {
+        return Ok(report);
+    }
+
+    let start = SystemTime::now();
+    let launch = adb::launch(&ctx.env, serial, &app_id);
+    let component = launch
+        .as_ref()
+        .map(|l| l.component.clone())
+        .unwrap_or_default();
+    let mut cmd = vec!["-s".to_string(), serial.to_string()];
+    cmd.extend(adb::launch_command(&component));
+    trace.span(
+        "launch",
+        "kiln",
+        start,
+        SystemTime::now(),
+        json!({ "command": adb_cmd(cmd), "result": format!("{launch:?}") }),
+    );
+    report.launch = Some(launch?);
+    Ok(report)
+}
+
+/// Stop the Gradle and Kotlin daemons in the ledger (by pid, never `--stop`).
+pub fn stop_daemons(sup: &Supervisor) -> Vec<u32> {
+    sup.entries()
+        .into_iter()
+        .filter(|e| matches!(e.kind, Kind::GradleDaemon | Kind::KotlinDaemon))
+        .filter(|e| sup.stop(e.pid, TERM_LADDER))
+        .map(|e| e.pid)
+        .collect()
+}
