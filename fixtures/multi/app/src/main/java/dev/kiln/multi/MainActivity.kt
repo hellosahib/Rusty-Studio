@@ -10,7 +10,14 @@ class MainActivity : Activity() {
         Log.i("KilnMulti", "onCreate")
         setContentView(Button(this).apply {
             text = "Greet"
-            setOnClickListener { Log.i("KilnMulti", Greeter.greet("tap")) }
+            setOnClickListener { Log.i("KilnMulti", Greeter.greet("tap")); Log.i("KilnMulti", "next ${Counter().next(1)}") }
         })
+    }
+}
+
+class Counter {
+    fun next(n: Int): Int {
+        val m = n + 1
+        return m
     }
 }
