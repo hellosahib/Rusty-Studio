@@ -137,13 +137,14 @@ pub fn screenshot(env: &Env, serial: &str) -> anyhow::Result<Screenshot> {
     })
 }
 
-/// What `sips -Z max` produces: the long side becomes `max` (never upscaled), aspect kept.
+/// What `sips -Z max` produces: the long side becomes `max` (never upscaled), aspect kept,
+/// the short side truncated (1440 x 3120 gives 590 x 1280).
 fn scaled(w: u32, h: u32, max: u32) -> (u32, u32) {
     let long = w.max(h);
     if long <= max {
         return (w, h);
     }
-    let f = |x: u32| ((x as f64) * max as f64 / long as f64).round() as u32;
+    let f = |x: u32| (x as u64 * max as u64 / long as u64) as u32;
     (f(w), f(h))
 }
 
@@ -420,7 +421,7 @@ mod tests {
         png.extend(3120u32.to_be_bytes());
         assert_eq!(png_size(&png), Some((1440, 3120)));
         assert_eq!(png_size(b"error: device offline"), None);
-        assert_eq!(scaled(1440, 3120, 1280), (591, 1280));
+        assert_eq!(scaled(1440, 3120, 1280), (590, 1280));
         assert_eq!(scaled(800, 600, 1280), (800, 600));
     }
 
