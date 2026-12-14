@@ -18,11 +18,15 @@ pub mod build;
 pub mod delta;
 pub mod emulator;
 pub mod env;
+pub mod lint;
 pub mod logcat;
 pub mod ops;
 pub mod pairing;
 pub mod project;
 pub mod res;
+pub mod sync;
+pub mod testrun;
+mod xml;
 
 /// Everything an operation needs.
 pub struct Ctx {

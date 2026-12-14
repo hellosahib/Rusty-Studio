@@ -1,0 +1,40 @@
+{
+ "agp": "8.13.0",
+ "versions": {
+  "basic_android_project": {
+   "major": 0,
+   "minor": 1,
+   "humanReadable": null
+  },
+  "android_project": {
+   "major": 0,
+   "minor": 1,
+   "humanReadable": null
+  },
+  "android_dsl": {
+   "major": 0,
+   "minor": 1,
+   "humanReadable": null
+  },
+  "variant_dependencies": {
+   "major": 0,
+   "minor": 1,
+   "humanReadable": null
+  },
+  "native_module": {
+   "major": 0,
+   "minor": 1,
+   "humanReadable": null
+  },
+  "model_producer": {
+   "major": 16,
+   "minor": 0,
+   "humanReadable": "Android Gradle Plugin 8.13"
+  },
+  "minimum_model_consumer": {
+   "major": 66,
+   "minor": 1,
+   "humanReadable": "Android Studio Iguana"
+  }
+ }
+}

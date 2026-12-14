@@ -6,6 +6,7 @@ use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 use anyhow::Context;
+use kiln_android::build;
 use kiln_android::adb::{self, InstallOpts};
 use kiln_android::{Ctx, env, ops};
 
@@ -67,7 +68,7 @@ pub fn parse(a: &mut Vec<String>) -> Result<Option<Cmd>, String> {
     }
 }
 
-pub fn run(cmd: Cmd, root: &Path, verbose: bool) -> anyhow::Result<bool> {
+pub fn run(cmd: Cmd, build_opts: &build::Opts, root: &Path, verbose: bool) -> anyhow::Result<bool> {
     match cmd {
         Cmd::Watch => {
             catch_signals();
@@ -104,16 +105,17 @@ pub fn run(cmd: Cmd, root: &Path, verbose: bool) -> anyhow::Result<bool> {
         }
         Cmd::Run { serial, activity, debug, opts } => {
             catch_signals();
-            supervised(|sup| run_device(&Ctx::open(root, sup.clone())?, serial.as_deref(), activity.as_deref(), debug, opts, verbose, root))
+            supervised(|sup| run_device(&Ctx::open(root, sup.clone())?, build_opts, serial.as_deref(), activity.as_deref(), debug, opts, verbose, root))
         }
     }
 }
 
-/// Build, install with `opts`, then launch `activity` (or the launcher), for debug if asked.
-// ponytail: builds with default Opts (no device API/ABI injection); fold into ops::run once
-// it takes run options.
+/// Build `build_opts` for the device, install with `opts`, then launch `activity` (or the
+/// launcher), for debug if asked.
+#[allow(clippy::too_many_arguments)]
 fn run_device(
     ctx: &Ctx,
+    build_opts: &build::Opts,
     serial: Option<&str>,
     activity: Option<&str>,
     debug: bool,
@@ -121,8 +123,10 @@ fn run_device(
     verbose: bool,
     root: &Path,
 ) -> anyhow::Result<bool> {
-    let serial = ops::pick_device(ctx, serial)?.serial;
-    let (b, trace) = ops::build(ctx, &INTERRUPTED, &mut |raw, line| print_line(verbose, raw, line))?;
+    let device = ops::pick_device(ctx, serial)?;
+    let serial = device.serial;
+    let build_opts = build::Opts { device_api: device.api, device_abi: device.abi, ..build_opts.clone() };
+    let (b, trace) = ops::build(ctx, &build_opts, &INTERRUPTED, &mut |raw, line| print_line(verbose, raw, line))?;
     println!("{}", build_line(&b, trace.as_deref(), root));
     if !b.success || INTERRUPTED.load(Ordering::SeqCst) {
         return Ok(false);

@@ -1,0 +1,81 @@
+{
+ "path": ":app",
+ "projectType": "APPLICATION",
+ "mainSourceSet": {
+  "sourceProvider": {
+   "name": "main",
+   "manifestFile": {
+    "absolute": true,
+    "absolutePath": "/p/app/src/main/AndroidManifest.xml",
+    "canonicalPath": "/p/app/src/main/AndroidManifest.xml",
+    "name": "AndroidManifest.xml",
+    "path": "/p/app/src/main/AndroidManifest.xml"
+   },
+   "javaDirectories": [
+    {
+     "absolute": true,
+     "absolutePath": "/p/app/src/main/java",
+     "canonicalPath": "/p/app/src/main/java",
+     "name": "java",
+     "path": "/p/app/src/main/java"
+    }
+   ],
+   "kotlinDirectories": [
+    {
+     "absolute": true,
+     "absolutePath": "/p/app/src/main/kotlin",
+     "canonicalPath": "/p/app/src/main/kotlin",
+     "name": "kotlin",
+     "path": "/p/app/src/main/kotlin"
+    },
+    {
+     "absolute": true,
+     "absolutePath": "/p/app/src/main/java",
+     "canonicalPath": "/p/app/src/main/java",
+     "name": "java",
+     "path": "/p/app/src/main/java"
+    }
+   ],
+   "resDirectories": [
+    {
+     "absolute": true,
+     "absolutePath": "/p/app/src/main/res",
+     "canonicalPath": "/p/app/src/main/res",
+     "name": "res",
+     "path": "/p/app/src/main/res"
+    }
+   ]
+  }
+ },
+ "variants": [
+  {
+   "name": "freeDebug",
+   "buildType": "debug",
+   "productFlavors": [
+    "free"
+   ]
+  },
+  {
+   "name": "paidDebug",
+   "buildType": "debug",
+   "productFlavors": [
+    "paid"
+   ]
+  },
+  {
+   "name": "freeRelease",
+   "buildType": "release",
+   "productFlavors": [
+    "free"
+   ]
+  },
+  {
+   "name": "paidRelease",
+   "buildType": "release",
+   "productFlavors": [
+    "paid"
+   ]
+  }
+ ],
+ "buildName": "n/a"
+}

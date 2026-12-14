@@ -14,6 +14,7 @@ use kiln_trace::TaskTiming;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::sync::{self, Model};
 use crate::{Ctx, cache_dir, project, pump_lines};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -216,10 +217,23 @@ fn push_dedup(problems: &mut Vec<Problem>, p: Problem) {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum OutputKind {
+    #[default]
+    Apk,
+    Aab,
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct Opts {
-    /// Defaults to "assembleDebug" on the app module.
+    /// An explicit task (tests, lint): run as given, no outputs read. A bare name runs on the
+    /// app module. When None, module, variant and kind pick the task.
     pub task: Option<String>,
+    /// Gradle path, ":app"; defaults to the app module.
+    pub module: Option<String>,
+    /// Defaults to the module's first debuggable variant ("debug", "freeDebug").
+    pub variant: Option<String>,
+    pub kind: OutputKind,
     /// -Pandroid.injected.build.api / .abi from the target device.
     pub device_api: Option<u32>,
     pub device_abi: Option<String>,
@@ -232,6 +246,7 @@ pub struct BuildResult {
     pub duration_ms: u64,
     pub problems: Vec<Problem>,
     pub tasks: Vec<TaskTiming>,
+    /// The APKs, or the .aab for an AAB build.
     pub apks: Vec<PathBuf>,
     pub application_id: Option<String>,
     /// The exact command line that ran.
@@ -244,13 +259,107 @@ pub struct BuildResult {
 
 /// What one gradlew invocation produced.
 #[derive(Default)]
-struct Attempt {
-    success: bool,
-    problems: Vec<Problem>,
-    tasks: Vec<TaskTiming>,
-    daemon: Option<u32>,
-    daemon_started: bool,
-    cc_rejected: bool,
+pub(crate) struct Attempt {
+    pub success: bool,
+    pub problems: Vec<Problem>,
+    pub tasks: Vec<TaskTiming>,
+    pub daemon: Option<u32>,
+    pub daemon_started: bool,
+    pub cc_rejected: bool,
+}
+
+/// The task to run and where its outputs are listed.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Target {
+    pub module: String,
+    pub variant: String,
+    /// With the module path: ":app:assembleFreeDebug".
+    pub task: String,
+    /// The redirect file for the APK or bundle listing; None for a library.
+    pub listing: Option<PathBuf>,
+    pub application_id: Option<String>,
+}
+
+/// ":app" for "app" or ":app".
+pub fn module_path(m: &str) -> String {
+    if m.starts_with(':') {
+        m.to_string()
+    } else {
+        format!(":{m}")
+    }
+}
+
+/// The module (default: the app module) and variant (default: its first debuggable variant
+/// in the model, else "debug").
+pub fn module_variant(
+    project: &project::Project,
+    model: Option<&Model>,
+    module: Option<&str>,
+    variant: Option<&str>,
+) -> anyhow::Result<(String, String)> {
+    let module = module_path(module.unwrap_or(&project.app_module));
+    let m = model.and_then(|m| m.module(&module));
+    let variant = match (variant, m) {
+        (Some(v), Some(m)) if m.variant(v).is_none() => anyhow::bail!(
+            "{module} has no variant {v} (variants: {})",
+            m.variants
+                .iter()
+                .map(|v| v.name.as_str())
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+        (Some(v), _) => v.to_string(),
+        (None, m) => m
+            .and_then(|m| m.default_variant())
+            .map_or("debug".to_string(), |v| v.name.clone()),
+    };
+    Ok((module, variant))
+}
+
+/// "assemble<Variant>" / "bundle<Variant>" and the redirect file: from the model when it knows
+/// the module, else by AGP's naming convention.
+pub fn target(
+    project: &project::Project,
+    model: Option<&Model>,
+    opts: &Opts,
+) -> anyhow::Result<Target> {
+    let (module, variant) = module_variant(
+        project,
+        model,
+        opts.module.as_deref(),
+        opts.variant.as_deref(),
+    )?;
+    let in_module = |t: &str| format!("{}:{t}", module.trim_end_matches(':'));
+    let v = model
+        .and_then(|m| m.module(&module))
+        .and_then(|m| m.variant(&variant));
+    let (task, listing) = match (v, opts.kind) {
+        (Some(v), OutputKind::Apk) => (v.assemble_task.clone(), v.apk_listing.clone()),
+        (Some(v), OutputKind::Aab) => (
+            v.bundle_task.clone().with_context(|| {
+                format!("{module} builds no bundle (only application modules do)")
+            })?,
+            v.bundle_listing.clone(),
+        ),
+        (None, kind) => {
+            let v = upper_first(&variant);
+            let (task, dir, what) = match kind {
+                OutputKind::Apk => ("assemble", "apk", "Apk"),
+                OutputKind::Aab => ("bundle", "bundle", "Bundle"),
+            };
+            let redirect = project.module_dir(&module).join(format!(
+                "build/intermediates/{dir}_ide_redirect_file/{variant}/create{v}{what}ListingFileRedirect/redirect.txt"
+            ));
+            (format!("{task}{v}"), Some(redirect))
+        }
+    };
+    Ok(Target {
+        task: in_module(&task),
+        listing,
+        application_id: v.and_then(|v| v.application_id.clone()),
+        module,
+        variant,
+    })
 }
 
 /// Run `gradlew --console=plain -Pandroid.injected.invoked.from.ide=true
@@ -266,9 +375,15 @@ pub fn run(
     on_line: &mut dyn FnMut(&str, &Line),
 ) -> anyhow::Result<BuildResult> {
     let root = &ctx.project.root;
-    let task = match opts.task.as_deref().unwrap_or("assembleDebug") {
-        t if t.starts_with(':') => t.to_string(),
-        t => format!("{}:{t}", ctx.project.app_module),
+    let gradlew = gradlew(ctx)?;
+    let (task, target) = match opts.task.as_deref() {
+        Some(t) if t.starts_with(':') => (t.to_string(), None),
+        Some(t) => (format!("{}:{t}", ctx.project.app_module), None),
+        None => {
+            let model = sync::load(root).and_then(|s| s.model);
+            let t = target(&ctx.project, model.as_ref(), opts)?;
+            (t.task.clone(), Some(t))
+        }
     };
     let init =
         kiln_trace::install_init_script(&cache_dir()).context("writing the Kiln init script")?;
@@ -283,14 +398,14 @@ pub fn run(
         .as_micros() as u64;
 
     let mut args = gradle_args(opts, &init, &task, true);
-    let mut attempt = attempt(ctx, &args, cancel, &mut log_file, on_line)?;
+    let mut attempt = attempt(ctx, &gradlew, &args, cancel, &mut log_file, on_line)?;
     // Per attempt: the retry may land on another daemon, which this build did not start.
     adopt_gradle_daemon(ctx, attempt.daemon, attempt.daemon_started, started_us);
     let mut fallback = false;
     if !attempt.success && attempt.cc_rejected && !cancel.load(Ordering::Relaxed) {
         fallback = true;
         args = gradle_args(opts, &init, &task, false);
-        attempt = self::attempt(ctx, &args, cancel, &mut log_file, on_line)?;
+        attempt = self::attempt(ctx, &gradlew, &args, cancel, &mut log_file, on_line)?;
         adopt_gradle_daemon(ctx, attempt.daemon, attempt.daemon_started, started_us);
     }
     log_file.flush()?;
@@ -298,20 +413,16 @@ pub fn run(
 
     let cancelled = cancel.load(Ordering::Relaxed);
     let success = attempt.success && !cancelled;
-    let (mut apks, mut application_id) = (Vec::new(), ctx.project.application_id.clone());
+    let mut apks = Vec::new();
+    let mut application_id = target.as_ref().and_then(|t| t.application_id.clone());
     if success
-        && let Some(variant) = task
-            .rsplit(':')
-            .next()
-            .and_then(|t| t.strip_prefix("assemble"))
+        && let Some(listing) = target.as_ref().and_then(|t| t.listing.as_ref())
+        && let Ok((files, id)) = outputs(listing)
     {
-        let variant = lower_first(variant);
-        if let Ok((a, id)) = outputs(&ctx.project, &variant) {
-            apks = a;
-            application_id = Some(id);
-        }
+        apks = files;
+        application_id = application_id.or(id);
     }
-    let gradlew = root.join("gradlew");
+    let application_id = application_id.or_else(|| ctx.project.application_id.clone());
     let result = BuildResult {
         success,
         cancelled,
@@ -333,7 +444,7 @@ pub fn run(
 }
 
 /// 15 minutes, the spec's default idle stop for JVM children.
-const DAEMON_IDLE_MS: u64 = 15 * 60 * 1000;
+pub(crate) const DAEMON_IDLE_MS: u64 = 15 * 60 * 1000;
 
 fn gradle_args(opts: &Opts, init: &Path, task: &str, cc: bool) -> Vec<String> {
     let mut a = vec![
@@ -363,14 +474,15 @@ fn gradle_args(opts: &Opts, init: &Path, task: &str, cc: bool) -> Vec<String> {
     a
 }
 
-fn attempt(
+pub(crate) fn attempt(
     ctx: &Ctx,
+    exe: &Path,
     args: &[String],
     cancel: &AtomicBool,
     log: &mut impl Write,
     on_line: &mut dyn FnMut(&str, &Line),
 ) -> anyhow::Result<Attempt> {
-    let mut cmd = ctx.env.command(ctx.project.root.join("gradlew"));
+    let mut cmd = ctx.env.command(exe);
     cmd.args(args)
         .current_dir(&ctx.project.root)
         .stdout(Stdio::piped())
@@ -473,7 +585,12 @@ fn gradle_problem(message: String) -> Problem {
 
 /// Adopt the Gradle daemon if this build printed "Starting a Gradle Daemon", or if it is
 /// unknown to the ledger and started after the build did.
-fn adopt_gradle_daemon(ctx: &Ctx, daemon: Option<u32>, started: bool, build_start_us: u64) {
+pub(crate) fn adopt_gradle_daemon(
+    ctx: &Ctx,
+    daemon: Option<u32>,
+    started: bool,
+    build_start_us: u64,
+) {
     let Some(pid) = daemon else { return };
     if ctx.sup.entries().iter().any(|e| e.pid == pid) {
         return;
@@ -485,7 +602,7 @@ fn adopt_gradle_daemon(ctx: &Ctx, daemon: Option<u32>, started: bool, build_star
 
 /// Adopt every KotlinCompileDaemon that started after the build did and is not in the ledger.
 /// The Gradle daemon spawns it mid-build, so by the end of the build it is there.
-fn adopt_kotlin_daemons(ctx: &Ctx, build_start_us: u64) {
+pub(crate) fn adopt_kotlin_daemons(ctx: &Ctx, build_start_us: u64) {
     let known: Vec<u32> = ctx.sup.entries().iter().map(|e| e.pid).collect();
     for pid in kiln_proc::find_by_argv("KotlinCompileDaemon") {
         let new = kiln_proc::start_time(pid).is_some_and(|t| t >= build_start_us);
@@ -495,14 +612,7 @@ fn adopt_kotlin_daemons(ctx: &Ctx, build_start_us: u64) {
     }
 }
 
-fn lower_first(s: &str) -> String {
-    let mut c = s.chars();
-    c.next()
-        .map(|f| f.to_lowercase().chain(c).collect())
-        .unwrap_or_default()
-}
-
-fn upper_first(s: &str) -> String {
+pub(crate) fn upper_first(s: &str) -> String {
     let mut c = s.chars();
     c.next()
         .map(|f| f.to_uppercase().chain(c).collect())
@@ -518,14 +628,8 @@ fn quote(s: String) -> String {
 }
 
 /// `~/Library/Caches/Kiln/projects/<hash>/build-logs/<epoch ms>.log`; the newest 50 are kept.
-fn log_path(root: &Path) -> PathBuf {
-    // FNV-1a: stable across Rust versions, unlike DefaultHasher.
-    let hash = root
-        .to_string_lossy()
-        .bytes()
-        .fold(0xcbf29ce484222325u64, |h, b| {
-            (h ^ b as u64).wrapping_mul(0x100000001b3)
-        });
+pub(crate) fn log_path(root: &Path) -> PathBuf {
+    let hash = sync::fnv1a(root.to_string_lossy().as_bytes());
     let dir = cache_dir().join(format!("projects/{hash:016x}/build-logs"));
     if let Ok(rd) = fs::read_dir(&dir) {
         let mut logs: Vec<PathBuf> = rd.filter_map(|e| Some(e.ok()?.path())).collect();
@@ -555,17 +659,11 @@ fn save_last(root: &Path, r: &BuildResult) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// The APKs and application id from the redirect file and output-metadata.json.
-pub fn outputs(
-    project: &project::Project,
-    variant: &str,
-) -> anyhow::Result<(Vec<PathBuf>, String)> {
-    let v = upper_first(variant);
-    let redirect = project
-        .module_dir(&project.app_module)
-        .join(format!("build/intermediates/apk_ide_redirect_file/{variant}/create{v}ApkListingFileRedirect/redirect.txt"));
+/// The outputs (APKs, or the .aab) and the application id, from a redirect file
+/// (`listingFile=<relative path>`) and the output-metadata.json it points at.
+pub fn outputs(redirect: &Path) -> anyhow::Result<(Vec<PathBuf>, Option<String>)> {
     let text =
-        fs::read_to_string(&redirect).with_context(|| format!("reading {}", redirect.display()))?;
+        fs::read_to_string(redirect).with_context(|| format!("reading {}", redirect.display()))?;
     let listing = text
         .lines()
         .find_map(|l| l.strip_prefix("listingFile="))
@@ -582,11 +680,126 @@ pub fn outputs(
         .filter_map(|e| e["outputFile"].as_str())
         .map(|f| normalize(&dir.join(f)))
         .collect();
-    let id = meta["applicationId"]
-        .as_str()
-        .context("no applicationId in output-metadata.json")?;
-    anyhow::ensure!(!apks.is_empty(), "no APK listed in {}", metadata.display());
-    Ok((apks, id.to_string()))
+    let id = meta["applicationId"].as_str().map(String::from);
+    anyhow::ensure!(
+        !apks.is_empty(),
+        "no output listed in {}",
+        metadata.display()
+    );
+    Ok((apks, id))
+}
+
+/// `<root>/gradlew`. Without one, an error that names the ways forward: Kiln never writes a
+/// wrapper on its own.
+pub fn gradlew(ctx: &Ctx) -> anyhow::Result<PathBuf> {
+    let root = &ctx.project.root;
+    let g = root.join("gradlew");
+    if g.exists() {
+        return Ok(g);
+    }
+    anyhow::bail!("{}", no_wrapper_message(root, &gradle_installs(&ctx.env)))
+}
+
+fn no_wrapper_message(root: &Path, installs: &[(PathBuf, String)]) -> String {
+    let mut m = format!(
+        "{} has no gradlew, and Kiln never writes a Gradle wrapper on its own. Either:\n",
+        root.display()
+    );
+    if installs.is_empty() {
+        m += "  - install Gradle, then run `kiln wrapper --gradle-version <v>`\n";
+    } else {
+        m += "  - write one with a Gradle you pick: `kiln wrapper --gradle-version <v> --gradle <path>`, from:\n";
+        for (p, v) in installs {
+            m += &format!("      {v:<22} {}\n", p.display());
+        }
+        m += &format!(
+            "  - or run `kiln wrapper --gradle-version <v>`, which uses {}\n",
+            installs[0].0.display()
+        );
+    }
+    m + "<v> must be a Gradle version your Android Gradle Plugin supports (AGP 8.13 needs Gradle 8.13 or newer)."
+}
+
+/// Gradle installs: `~/.gradle/wrapper/dists/gradle-<v>-<bin|all>/<hash>/gradle-<v>/bin/gradle`,
+/// newest stable first, then `gradle` on the login shell's PATH. Each with its version label.
+pub fn gradle_installs(env: &crate::env::Env) -> Vec<(PathBuf, String)> {
+    let mut dists = Vec::new();
+    let base = crate::home().join(".gradle/wrapper/dists");
+    for dist in fs::read_dir(&base).into_iter().flatten().flatten() {
+        for hash in fs::read_dir(dist.path()).into_iter().flatten().flatten() {
+            for g in fs::read_dir(hash.path()).into_iter().flatten().flatten() {
+                let name = g.file_name().to_string_lossy().into_owned();
+                let bin = g.path().join("bin/gradle");
+                if let Some(v) = name.strip_prefix("gradle-")
+                    && bin.is_file()
+                    && !dists.iter().any(|(p, _)| *p == bin)
+                {
+                    dists.push((bin, v.to_string()));
+                }
+            }
+        }
+    }
+    // Stable before pre-release, then by numeric parts, newest first.
+    let key = |v: &str| {
+        let nums: Vec<u32> = v.split(['.', '-']).map_while(|p| p.parse().ok()).collect();
+        (!v.contains('-'), nums)
+    };
+    dists.sort_by_key(|d| std::cmp::Reverse(key(&d.1)));
+    let path = env
+        .vars
+        .iter()
+        .find(|(k, _)| k == "PATH")
+        .map(|(_, v)| v.clone())
+        .or_else(|| std::env::var("PATH").ok())
+        .unwrap_or_default();
+    if let Some(g) = path
+        .split(':')
+        .map(|d| Path::new(d).join("gradle"))
+        .find(|g| g.is_file())
+    {
+        dists.push((g, "on PATH".into()));
+    }
+    dists
+}
+
+/// `<gradle> --no-daemon wrapper --gradle-version <v>` in the project, only on the user's
+/// `kiln wrapper` command. Refuses when a gradlew exists. `--no-daemon`: no daemon of another
+/// Gradle version is left behind.
+pub fn wrapper(
+    ctx: &Ctx,
+    version: &str,
+    gradle: Option<&Path>,
+    cancel: &AtomicBool,
+    on_line: &mut dyn FnMut(&str, &Line),
+) -> anyhow::Result<bool> {
+    let root = &ctx.project.root;
+    anyhow::ensure!(
+        !root.join("gradlew").exists(),
+        "{} already has a gradlew",
+        root.display()
+    );
+    let gradle = match gradle {
+        Some(g) => g.to_path_buf(),
+        None => gradle_installs(&ctx.env)
+            .into_iter()
+            .next()
+            .map(|(p, _)| p)
+            .context(
+                "no Gradle install in ~/.gradle/wrapper/dists or on PATH: pass --gradle <path>",
+            )?,
+    };
+    let args: Vec<String> = [
+        "--console=plain",
+        "--no-daemon",
+        "wrapper",
+        "--gradle-version",
+        version,
+    ]
+    .map(String::from)
+    .into();
+    let mut log = std::io::sink();
+    let a = attempt(ctx, &gradle, &args, cancel, &mut log, on_line)?;
+    Ok(a.success && root.join("gradlew").exists())
 }
 
 /// Drop `..` segments lexically, so the path reads well in the UI.
@@ -713,8 +926,7 @@ mod tests {
             Line::DaemonStarted
         );
         assert_eq!(parse_line("KILN-DAEMON 4242"), Line::Daemon(4242));
-        let Line::Task(t) = parse_line("KILN-TASK :app:preBuild 1000 1005 SKIPPED")
-        else {
+        let Line::Task(t) = parse_line("KILN-TASK :app:preBuild 1000 1005 SKIPPED") else {
             panic!()
         };
         assert_eq!((t.path.as_str(), t.end_ms), (":app:preBuild", 1005));
@@ -747,9 +959,9 @@ mod tests {
     #[test]
     fn args_and_names() {
         let o = Opts {
-            task: None,
             device_api: Some(35),
             device_abi: Some("arm64-v8a".into()),
+            ..Default::default()
         };
         let a = gradle_args(
             &o,
@@ -767,11 +979,98 @@ mod tests {
             gradle_args(&Opts::default(), Path::new("/i"), ":a", false)
                 .contains(&"--no-configuration-cache".into())
         );
-        assert_eq!(
-            (lower_first("FreeDebug"), upper_first("freeDebug")),
-            ("freeDebug".into(), "FreeDebug".into())
-        );
+        assert_eq!(upper_first("freeDebug"), "FreeDebug");
         assert_eq!(quote("/a b/c".into()), "'/a b/c'");
+    }
+
+    #[test]
+    fn targets_from_model() {
+        let read = |m: &str, f: &str| -> Value {
+            serde_json::from_str(&data(&format!("model/{m}/{f}.json"))).unwrap()
+        };
+        let dsl = read("app", "AndroidDsl");
+        let model = Model {
+            agp: None,
+            modules: vec![
+                sync::parse_module(
+                    &read("app", "BasicAndroidProject"),
+                    &read("app", "AndroidProject"),
+                    Some(&dsl),
+                ),
+                sync::parse_module(
+                    &read("core", "BasicAndroidProject"),
+                    &read("core", "AndroidProject"),
+                    None,
+                ),
+            ],
+            errors: vec![],
+        };
+        let p = project::Project {
+            root: "/p".into(),
+            name: "multi".into(),
+            app_module: ":app".into(),
+            application_id: None,
+        };
+        let t = target(&p, Some(&model), &Opts::default()).unwrap();
+        assert_eq!(
+            (t.task.as_str(), t.variant.as_str()),
+            (":app:assembleFreeDebug", "freeDebug")
+        );
+        assert_eq!(t.application_id.as_deref(), Some("dev.kiln.multi.free"));
+        let aab = Opts {
+            kind: OutputKind::Aab,
+            variant: Some("paidRelease".into()),
+            ..Default::default()
+        };
+        let t = target(&p, Some(&model), &aab).unwrap();
+        assert_eq!(t.task, ":app:bundlePaidRelease");
+        assert!(
+            t.listing
+                .unwrap()
+                .ends_with("createPaidReleaseBundleListingFileRedirect/redirect.txt")
+        );
+        let core = Opts {
+            module: Some("core".into()),
+            ..Default::default()
+        };
+        let t = target(&p, Some(&model), &core).unwrap();
+        assert_eq!((t.task.as_str(), t.listing), (":core:assembleDebug", None));
+        assert!(
+            target(
+                &p,
+                Some(&model),
+                &Opts {
+                    kind: OutputKind::Aab,
+                    ..core
+                }
+            )
+            .is_err()
+        );
+        let bogus = Opts {
+            variant: Some("bogus".into()),
+            ..Default::default()
+        };
+        assert!(
+            target(&p, Some(&model), &bogus)
+                .unwrap_err()
+                .to_string()
+                .contains("freeDebug, paidDebug")
+        );
+    }
+
+    #[test]
+    fn no_wrapper_lists_the_ways_forward() {
+        let m = no_wrapper_message(
+            Path::new("/p"),
+            &[("/g/9/bin/gradle".into(), "9.0.0".into())],
+        );
+        assert!(m.contains("never writes a Gradle wrapper"), "{m}");
+        assert!(
+            m.contains("kiln wrapper --gradle-version <v> --gradle <path>"),
+            "{m}"
+        );
+        assert!(m.contains("9.0.0") && m.contains("/g/9/bin/gradle"), "{m}");
+        assert!(no_wrapper_message(Path::new("/p"), &[]).contains("install Gradle"));
     }
 
     #[test]
@@ -799,9 +1098,12 @@ mod tests {
             app_module: ":app".into(),
             application_id: None,
         };
-        let (apks, id) = outputs(&p, "debug").unwrap();
+        // No model: AGP's naming convention.
+        let t = target(&p, None, &Opts::default()).unwrap();
+        assert_eq!(t.task, ":app:assembleDebug");
+        let (apks, id) = outputs(t.listing.as_ref().unwrap()).unwrap();
         assert_eq!(apks, [out.join("app-debug.apk")]);
-        assert_eq!(id, "dev.kiln.hello");
+        assert_eq!(id.as_deref(), Some("dev.kiln.hello"));
         let _ = fs::remove_dir_all(&root);
     }
 }
