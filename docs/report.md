@@ -6,7 +6,44 @@ was run on an Apple-silicon Mac against one headless, read-only emulator (API 35
 `fixtures/hello` app. The spec puts all of v1 at about 105 engineer-weeks; this slice covers part
 of M1 (toolbelt) and a thin part of M2 (editor shell).
 
-## What works, verified by running it
+## Android feature set (second pass)
+
+After the slice, the owner asked for every Android feature in v1, v1.5, v2 and v3.
+`docs/android-scope.md` has the item-by-item table (A1–A17, B1–B4, C1–C9) with status. All of
+it was run against the same headless, read-only emulator, on scratch copies of `fixtures/hello`
+and a new `fixtures/multi` (two modules, free and paid flavours, a JUnit test).
+
+| Area | Verified by |
+|---|---|
+| Sync and model (A1–A3) | `kiln sync` 1.0–1.6 s; never-synced, stale and failed states; `kiln model` lists modules, variants and each variant's source sets (a `src/free/java` file only under the free variants). `--variant paidDebug` and `--aab` (760 KB bundle) build. |
+| Run paths (A5–A8, C1, C3) | Signature mismatch classified and `--reinstall` retried; no launcher activity lists activities; `track-app` pid equals `pidof`; session install 72–75 ms vs 81–96 ms for `adb install`; `--delta` sent a 16 KB patch for a 20 MB APK and the new code ran. |
+| Tests and lint (B2–B4) | `kiln test --module :core` (pass and fail runs, JUnit XML); `kiln lint` 2 warnings on the fixture. Instrumented tests built but not run (no androidTest). |
+| Debugger (A14, B1) | `kiln run --debug` then `kiln debug --break MainActivity.kt:20`: hit in `Counter.next` with `n = 1`, step over to `m = 2`; a blank line reports "no code on line 17 (nearest: 18)"; the forward is removed. |
+| Device tools (A9, A11) | `kiln avds`, `screenshot` (590×1280 JPEG, 0.3 s), `ui` (found the GREET button), `tap` (the app logged `Hello, tap`), `swipe`, `type`, `key`. |
+| Logcat (A12, C2) | Studio-style queries (`package:mine` follows the flavour's app id), reconnect with `-T` and no duplicates after adb EOF, `--binary` missed 0 of 5,361 lines. |
+| SDK, AVD, signing (A10, A13, C5, C7) | `kiln sdk list` matched `sdkmanager --list_installed` (22 packages) with no JVM; licences shown one by one (decline path, real sdkmanager, temp roots); `kiln avd create` against a temp AVD home; `kiln signing init` produced a release APK that `apksigner` verifies, for Kotlin and Groovy DSL. |
+| MCP (A15) | 17 tools over stdio, each annotated; tap and Gradle tasks refused without their opt-in flag; build, install and run, ui_tree, tap then logcat, screenshot (image content), tests, lint, sync; every call in `.kiln/command-log.jsonl`. |
+| App (A16, A17, C8) | Scripted flags drove: variant builds (APK and AAB), sync banner states, a problem opening the file at 10:54, tests and lint panes, debug launch and forward cleanup, XML completion (`@string/g` → `@string/greet`, `visibility` values, manifest attributes), logcat filter and a clickable stack frame, Running Devices at 3.9 fps. |
+| Install on other Macs | `scripts/dmg.sh` builds `target/Kiln-0.1.0-arm64.dmg`; it mounted, `kiln env` and the app ran from it, no `/Users/` paths in the binaries. Not tried on a second Mac; Gatekeeper rejects the ad-hoc signature, as expected. |
+
+**Not verified in the Android pass**
+- **Visuals.** No screenshots of the app were possible, so the menus, banner, completion popup,
+  Device Manager and Running Devices panel are unseen.
+- **Paths that would change the user's machine** ran only against temp folders or fakes: real
+  SDK installs (accepting a licence), AVD creation in `~/.android/avd`, booting a Rust-written
+  AVD. Emulator start and stop through MCP were run for their refusals only.
+- **Unit-tested only:** the emulator's discovery file and `-grpc-use-token` (this emulator wrote
+  no `pid_*.ini`); wireless pairing (no phone); app click-to-tap; stack-trace joining on a real
+  crash.
+- **Changed on this Mac:** an early SDK probe rewrote `~/Library/Android/sdk/.knownPackages`, a
+  16-byte hash that sdkmanager rewrites whenever it loads the SDK. No package or AVD changed;
+  `~/.android/avd` is untouched.
+- **Licence rule source.** The SDK agent first found sdklib's licence normalisation with
+  `javap`, against the owner's no-decompiling rule. It is now sourced from AOSP's public
+  `TrimStringAdapter` (Apache-2.0), which matches; a test checks it against the hashes in the real
+  SDK's `licenses/` folder.
+
+## What works in the first slice, verified by running it
 
 | Area | Verified by |
 |---|---|
@@ -51,11 +88,10 @@ of M1 (toolbelt) and a thin part of M2 (editor shell).
   end, `kiln daemons stop` stopped the Gradle daemon (the only daemon in the ledger), and right
   after, no Kotlin daemon was running; when it exited wasn't observed. Kiln stops a Kotlin daemon
   by pid when it is in the ledger.
-- **Not built:** the "sync needed" state from the design. The app always builds directly.
+- **Not built in the slice:** the "sync needed" state from the design. (Built in the Android pass.)
 - **Known limits:**
   - Each CLI invocation spends about 1 s capturing the login-shell environment. That's needed for
     Finder launches, but redundant from a terminal.
-  - Logcat has no `-T` reconnect after adb EOF.
   - MCP has no request cancellation, and stdio handles one request at a time.
 
 ## Measurements
@@ -116,22 +152,18 @@ of M1 (toolbelt) and a thin part of M2 (editor shell).
   - **M0 gates.** None run: G0 editor spike, G1 kotlin-lsp, G2 vs Studio, G5 index, G6 AGP 9.
   - **M1.**
     - The fake adb, fake gradlew and scripted LSP used for testing.
-    - The adb socket protocol (hotplug, `shell,v2`).
-    - Emulator gRPC.
-    - The MCP tools `start_emulator`, `screenshot`, `ui_tree`, `tap`, `open_file`, `show_diff`,
-      `run_gradle_task` and `sync_project`.
-    - The project sync init script and model.
-    - AAB builds.
+    - Emulator gRPC (see Q1).
+    - The MCP tools `open_file` and `show_diff` (they need the editor's LSP side).
     - One Kiln instance per user (`flock` on `lock`), and `kiln.sock`.
-    - The "click needed" gate for side effects.
+    - The "click needed" gate for side effects; the MCP opt-in flags stand in for it.
+    - (Built in the Android pass: the adb socket client, project sync and model, AAB builds, and
+      the other MCP Android tools.)
   - **M2.**
     - Crash journal, undo, multi-cursor, search, terminal.
     - Docks with draggable splits, VS Code themes, settings, session restore.
   - **M3–M6.**
     - The LSP client and kotlin-lsp; the Rust index.
     - Git.
-    - Logcat parity: saved filters, clickable stack traces.
-    - The debugger.
     - Notarisation and Sparkle.
 
 ## Decisions and questions for the owner
@@ -150,6 +182,14 @@ Each of these is recorded in `docs/decisions.md`, with the safer default chosen.
    never stops a daemon that a terminal build is using.
 6. **D1, shaders.** gpui uses `runtime_shaders`, because Xcode's Metal Toolchain isn't installed.
    It wasn't installed because that's outside the approved installs.
+7. **Q1, embedded emulator.** Running Devices uses `screencap` frames over adb (about 3.9 fps)
+   plus a button for `android device hub`; gRPC streaming waits for your call (it needs an async
+   runtime).
+8. **Q2, NDK and C++.** Not built; the spec gives it no release.
+9. **Q3, SDK installs.** `sdkmanager` installs and updates, with Kiln showing each licence; the
+   Android CLI 1.1 writes licence files itself, so it is used only for uninstall.
+10. **Distribution.** A DMG for other Macs needs a Developer ID Application certificate and a
+    notary profile to pass Gatekeeper; this Mac has only Apple Development and Distribution.
 
 ## Process hygiene
 
