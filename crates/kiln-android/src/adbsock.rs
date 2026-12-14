@@ -49,7 +49,10 @@ pub fn connect_or_start(
 
 fn frame(service: &str) -> io::Result<Vec<u8>> {
     if service.len() > 0xffff {
-        return Err(io::Error::new(io::ErrorKind::InvalidInput, "adb request too long"));
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "adb request too long",
+        ));
     }
     let mut b = format!("{:04x}", service.len()).into_bytes();
     b.extend_from_slice(service.as_bytes());
@@ -63,9 +66,15 @@ fn status(r: &mut impl Read) -> io::Result<()> {
         b"OKAY" => Ok(()),
         b"FAIL" => {
             let why = read_hex4(r)?;
-            Err(io::Error::other(format!("adb: {}", String::from_utf8_lossy(&why))))
+            Err(io::Error::other(format!(
+                "adb: {}",
+                String::from_utf8_lossy(&why)
+            )))
         }
-        _ => Err(bad(format!("adb replied {:?}", String::from_utf8_lossy(&s)))),
+        _ => Err(bad(format!(
+            "adb replied {:?}",
+            String::from_utf8_lossy(&s)
+        ))),
     }
 }
 
@@ -106,7 +115,9 @@ fn read_full(r: &mut impl Read, buf: &mut [u8], stop: &dyn Fn() -> bool) -> io::
             Err(e)
                 if matches!(
                     e.kind(),
-                    io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut | io::ErrorKind::Interrupted
+                    io::ErrorKind::WouldBlock
+                        | io::ErrorKind::TimedOut
+                        | io::ErrorKind::Interrupted
                 ) =>
             {
                 if stop() {
@@ -305,7 +316,9 @@ pub fn decode_app_processes(b: &[u8]) -> Option<Vec<AppProcess>> {
     let text = |v: &[u8]| String::from_utf8_lossy(v).into_owned();
     let mut procs = Vec::new();
     for (n, v) in fields(b)? {
-        let (1, Value::Bytes(entry)) = (n, v) else { continue };
+        let (1, Value::Bytes(entry)) = (n, v) else {
+            continue;
+        };
         let mut p = AppProcess::default();
         for (n, v) in fields(entry)? {
             match (n, v) {
@@ -370,7 +383,12 @@ mod tests {
             }
         }
         let timeout = || Err(io::ErrorKind::WouldBlock.into());
-        let mut r = Trickle(vec![Ok(b"00".to_vec()), timeout(), Ok(b"03".to_vec()), Ok(b"abc".to_vec())]);
+        let mut r = Trickle(vec![
+            Ok(b"00".to_vec()),
+            timeout(),
+            Ok(b"03".to_vec()),
+            Ok(b"abc".to_vec()),
+        ]);
         let mut got = Vec::new();
         track(&mut r, &|| false, &mut |b| {
             got = b.to_vec();
@@ -385,7 +403,13 @@ mod tests {
     #[test]
     fn shell_v2_decoder() {
         let mut b = Vec::new();
-        for (id, d) in [(1u8, &b"hel"[..]), (2, b"oops\n"), (1, b"lo\n"), (9, b"?"), (3, &[1])] {
+        for (id, d) in [
+            (1u8, &b"hel"[..]),
+            (2, b"oops\n"),
+            (1, b"lo\n"),
+            (9, b"?"),
+            (3, &[1]),
+        ] {
             b.push(id);
             b.extend_from_slice(&(d.len() as u32).to_le_bytes());
             b.extend_from_slice(d);
@@ -393,7 +417,11 @@ mod tests {
         let out = read_shell_v2(&mut Cursor::new(&b)).unwrap();
         assert_eq!(
             out,
-            ShellOutput { stdout: b"hello\n".to_vec(), stderr: b"oops\n".to_vec(), exit: 1 }
+            ShellOutput {
+                stdout: b"hello\n".to_vec(),
+                stderr: b"oops\n".to_vec(),
+                exit: 1
+            }
         );
         // No exit packet: an error, not a silent exit 0.
         assert!(read_shell_v2(&mut Cursor::new(&b[..b.len() - 6])).is_err());
@@ -427,7 +455,12 @@ mod tests {
         b.extend_from_slice(&e);
         let p = &decode_app_processes(&b).unwrap()[0];
         assert_eq!(
-            (p.pid, p.profileable, p.process_name.as_str(), p.package_names.clone()),
+            (
+                p.pid,
+                p.profileable,
+                p.process_name.as_str(),
+                p.package_names.clone()
+            ),
             (42, true, "a.b", vec!["a.b".to_string()])
         );
         assert_eq!(decode_app_processes(b""), Some(vec![]));
@@ -437,7 +470,10 @@ mod tests {
     #[test]
     fn start_server_once_on_refusal() {
         // A port with nothing listening.
-        let addr = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap();
+        let addr = TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap();
         let mut calls = 0;
         assert!(connect_or_start(addr, Duration::from_secs(1), || calls += 1).is_err());
         assert_eq!(calls, 1);
@@ -447,5 +483,45 @@ mod tests {
             server = Some(TcpListener::bind(addr).unwrap())
         });
         assert!(c.is_ok() && server.is_some());
+    }
+
+    /// Against the running adb server and its first online device; skips when there is none.
+    #[test]
+    fn live_server() {
+        let connect = || Conn::connect(ADDR.into(), Duration::from_secs(10));
+        let Ok(c) = connect() else { return };
+        assert_eq!(host_query(c, "host:version").unwrap().len(), 4);
+        let mut list = String::new();
+        track_devices(connect().unwrap(), &|| false, &mut |l| {
+            list = l.to_string();
+            false
+        })
+        .unwrap();
+        let Some(serial) = list
+            .lines()
+            .map(|l| l.split_whitespace().collect::<Vec<_>>())
+            .find(|w| w.get(1) == Some(&"device"))
+            .map(|w| w[0].to_string())
+        else {
+            return;
+        };
+        let out = shell(connect().unwrap(), &serial, "echo hi; echo no >&2; false").unwrap();
+        assert_eq!(
+            out,
+            ShellOutput {
+                stdout: b"hi\n".to_vec(),
+                stderr: b"no\n".to_vec(),
+                exit: 1
+            }
+        );
+        assert_eq!(
+            exec(connect().unwrap(), &serial, "echo raw").unwrap(),
+            b"raw\n"
+        );
+        let features = host_query(
+            connect().unwrap(),
+            &format!("host-serial:{serial}:features"),
+        );
+        assert!(features.unwrap().contains("shell_v2"));
     }
 }

@@ -83,7 +83,10 @@ pub fn shell(env: &env::Env, serial: &str, cmd: &str) -> anyhow::Result<ShellOut
 
 /// `host-serial:<serial>:features` (shell_v2, abb_exec, track_app, …).
 pub fn features(env: &env::Env, serial: &str) -> anyhow::Result<Vec<String>> {
-    let f = adbsock::host_query(sock(env, TIMEOUT)?, &format!("host-serial:{serial}:features"))?;
+    let f = adbsock::host_query(
+        sock(env, TIMEOUT)?,
+        &format!("host-serial:{serial}:features"),
+    )?;
     Ok(f.trim().split(',').map(str::to_string).collect())
 }
 
@@ -295,7 +298,11 @@ pub fn classify_install(text: &str) -> Option<InstallError> {
         .lines()
         .map(str::trim)
         .find(|l| l.contains("INSTALL_FAILED_") || l.contains("INSTALL_PARSE_FAILED_"))
-        .or_else(|| text.lines().map(str::trim).find(|l| l.contains("Failure [")))?;
+        .or_else(|| {
+            text.lines()
+                .map(str::trim)
+                .find(|l| l.contains("Failure ["))
+        })?;
     let code = ["INSTALL_FAILED_", "INSTALL_PARSE_FAILED_"]
         .iter()
         .filter_map(|p| line.find(p))
@@ -308,7 +315,12 @@ pub fn classify_install(text: &str) -> Option<InstallError> {
         })
         .unwrap_or_else(|| {
             let inner = line.split_once("Failure [").map_or("", |(_, r)| r);
-            inner.split([':', ']']).next().unwrap_or("").trim().to_string()
+            inner
+                .split([':', ']'])
+                .next()
+                .unwrap_or("")
+                .trim()
+                .to_string()
         });
     Some(InstallError {
         kind: InstallFailure::from_code(&code),
@@ -398,10 +410,22 @@ fn abb(
 fn session_install(env: &env::Env, serial: &str, apks: &[PathBuf]) -> anyhow::Result<()> {
     let mut sizes = Vec::new();
     for apk in apks {
-        sizes.push(std::fs::metadata(apk).with_context(|| apk.display().to_string())?.len());
+        sizes.push(
+            std::fs::metadata(apk)
+                .with_context(|| apk.display().to_string())?
+                .len(),
+        );
     }
     let total = sizes.iter().sum::<u64>().to_string();
-    let flags = ["-r", "-t", "--user", "current", "--full", "--dont-kill", "-S"];
+    let flags = [
+        "-r",
+        "-t",
+        "--user",
+        "current",
+        "--full",
+        "--dont-kill",
+        "-S",
+    ];
     let mut args = vec!["package", "install-create"];
     args.extend(flags);
     args.push(&total);
@@ -415,7 +439,10 @@ fn session_install(env: &env::Env, serial: &str, apks: &[PathBuf]) -> anyhow::Re
         .ok_or_else(|| install_error(&out))?;
     let steps = || -> anyhow::Result<()> {
         for (apk, size) in apks.iter().zip(&sizes) {
-            let name = apk.file_name().map(|n| n.to_string_lossy()).unwrap_or_default();
+            let name = apk
+                .file_name()
+                .map(|n| n.to_string_lossy())
+                .unwrap_or_default();
             let size = size.to_string();
             let mut f = std::fs::File::open(apk)?;
             let args = ["package", "install-write", "-S", &size, &id, &name, "-"];
@@ -549,7 +576,11 @@ pub fn launch_activity(
         None => launcher_activity(env, serial, app_id)?,
     };
     let args = launch_command(&component);
-    let out = adb(env, Some(serial), &args.iter().map(String::as_str).collect::<Vec<_>>())?;
+    let out = adb(
+        env,
+        Some(serial),
+        &args.iter().map(String::as_str).collect::<Vec<_>>(),
+    )?;
     let mut launch = parse_am_start(&out)?;
     launch.component = component;
     launch.pid = pidof(env, serial, app_id);
@@ -614,27 +645,43 @@ fn launcher_activity(env: &env::Env, serial: &str, app_id: &str) -> anyhow::Resu
     if !component.contains('/') {
         // "No activity found"
         let activities = activities(env, serial, app_id).unwrap_or_default();
-        return Err(NoLauncherActivity { app_id: app_id.to_string(), activities }.into());
+        return Err(NoLauncherActivity {
+            app_id: app_id.to_string(),
+            activities,
+        }
+        .into());
     }
     Ok(component)
 }
 
-/// The package's activities that an intent for the package resolves to
-/// (`cmd package query-activities --brief --components <appId>`).
+/// The package's activities that have an intent filter: the "Activity Resolver Table" of
+/// `dumpsys package <appId>`. (`cmd package query-activities` needs an intent that matches,
+/// and lists nothing for a MAIN-only activity.)
+// ponytail: activities with no intent filter are missing; read the APK manifest
+// (`aapt2 dump xmltree`) if a picker needs them.
 pub fn activities(env: &env::Env, serial: &str, app_id: &str) -> anyhow::Result<Vec<String>> {
-    let cmd = format!("cmd package query-activities --brief --components {app_id}");
-    let out = shell(env, serial, &cmd)?;
-    Ok(parse_activities(&String::from_utf8_lossy(&out.stdout), app_id))
+    let out = shell(env, serial, &format!("dumpsys package {app_id}"))?;
+    Ok(parse_activities(
+        &String::from_utf8_lossy(&out.stdout),
+        app_id,
+    ))
 }
 
-fn parse_activities(out: &str, app_id: &str) -> Vec<String> {
-    let mut v: Vec<String> = out
+fn parse_activities(dumpsys: &str, app_id: &str) -> Vec<String> {
+    let prefix = format!("{app_id}/");
+    let mut v: Vec<String> = Vec::new();
+    let table = dumpsys
         .lines()
-        .map(str::trim)
-        .filter(|l| l.starts_with(&format!("{app_id}/")))
-        .map(str::to_string)
-        .collect();
-    v.dedup();
+        .skip_while(|l| l.trim_end() != "Activity Resolver Table:")
+        .skip(1);
+    // The table ends at the next unindented section header.
+    for l in table.take_while(|l| l.is_empty() || l.starts_with(' ')) {
+        for c in l.split_whitespace().filter(|w| w.starts_with(&prefix)) {
+            if !v.iter().any(|x| x == c) {
+                v.push(c.to_string());
+            }
+        }
+    }
     v
 }
 
@@ -735,7 +782,11 @@ fn package_uid(env: &env::Env, serial: &str, app_id: &str) -> Option<u32> {
 fn parse_uid(out: &str, app_id: &str) -> Option<u32> {
     out.lines().find_map(|l| {
         let rest = l.trim().strip_prefix("package:")?.strip_prefix(app_id)?;
-        rest.strip_prefix(" uid:")?.split([' ', ',']).next()?.parse().ok()
+        rest.strip_prefix(" uid:")?
+            .split([' ', ','])
+            .next()?
+            .parse()
+            .ok()
     })
 }
 
@@ -753,7 +804,12 @@ impl JdwpForward {
     pub fn remove(mut self) -> anyhow::Result<()> {
         self.removed = true;
         let port = format!("tcp:{}", self.port);
-        adb(&self.env, Some(&self.serial), &["forward", "--remove", &port]).map(|_| ())
+        adb(
+            &self.env,
+            Some(&self.serial),
+            &["forward", "--remove", &port],
+        )
+        .map(|_| ())
     }
 }
 
@@ -761,7 +817,11 @@ impl Drop for JdwpForward {
     fn drop(&mut self) {
         if !self.removed {
             let port = format!("tcp:{}", self.port);
-            let _ = adb(&self.env, Some(&self.serial), &["forward", "--remove", &port]);
+            let _ = adb(
+                &self.env,
+                Some(&self.serial),
+                &["forward", "--remove", &port],
+            );
         }
     }
 }
@@ -788,18 +848,32 @@ pub fn launch_debug(
         None => launcher_activity(env, serial, app_id)?,
     };
     let args = debug_launch_command(&component);
-    let out = adb(env, Some(serial), &args.iter().map(String::as_str).collect::<Vec<_>>())?;
+    let out = adb(
+        env,
+        Some(serial),
+        &args.iter().map(String::as_str).collect::<Vec<_>>(),
+    )?;
     let mut launch = parse_am_start(&out)?;
     let pid = app_pid(env, serial, app_id, Duration::from_secs(10))
         .with_context(|| format!("{app_id} did not start"))?;
     launch.component = component;
     launch.pid = Some(pid);
-    let out = adb(env, Some(serial), &["forward", "tcp:0", &format!("jdwp:{pid}")])?;
+    let out = adb(
+        env,
+        Some(serial),
+        &["forward", "tcp:0", &format!("jdwp:{pid}")],
+    )?;
     let port = out
         .trim()
         .parse()
         .with_context(|| format!("adb forward printed {out:?}"))?;
-    let fwd = JdwpForward { env: env.clone(), serial: serial.to_string(), port, pid, removed: false };
+    let fwd = JdwpForward {
+        env: env.clone(),
+        serial: serial.to_string(),
+        port,
+        pid,
+        removed: false,
+    };
     Ok((launch, fwd))
 }
 
@@ -883,11 +957,18 @@ mod tests {
         assert!(e.to_string().contains("--reinstall"), "{e}");
         let kind = |t: &str| classify_install(t).map(|e| (e.kind, e.code));
         assert_eq!(
-            kind("Failure [INSTALL_PARSE_FAILED_NOT_APK: Failed to parse /data/app/x.tmp/base.apk]"),
-            Some((InstallFailure::InvalidApk, "INSTALL_PARSE_FAILED_NOT_APK".into()))
+            kind(
+                "Failure [INSTALL_PARSE_FAILED_NOT_APK: Failed to parse /data/app/x.tmp/base.apk]"
+            ),
+            Some((
+                InstallFailure::InvalidApk,
+                "INSTALL_PARSE_FAILED_NOT_APK".into()
+            ))
         );
         assert_eq!(
-            kind("Failure [INSTALL_FAILED_OLDER_SDK: Requires newer sdk version #36 (current version is #35)]"),
+            kind(
+                "Failure [INSTALL_FAILED_OLDER_SDK: Requires newer sdk version #36 (current version is #35)]"
+            ),
             Some((InstallFailure::OlderSdk, "INSTALL_FAILED_OLDER_SDK".into()))
         );
         assert_eq!(
@@ -905,13 +986,26 @@ mod tests {
     fn activity_names() {
         assert_eq!(full_component("a.b", ".Main"), "a.b/.Main");
         assert_eq!(full_component("a.b", "a.b/x.Y"), "a.b/x.Y");
-        let out = "dev.kiln.hello/.MainActivity\ndev.kiln.hello/.Other\nother/.X\nNo activities found\n";
+        let out = "Activity Resolver Table:\n  Non-Data Actions:\n      android.intent.action.MAIN:\n\
+                   \x20       1f2fb30 dev.kiln.hello/.MainActivity filter 41dc3a9\n\
+                   \x20         Action: \"android.intent.action.MAIN\"\n\
+                   \x20     android.intent.action.VIEW:\n\
+                   \x20       2a dev.kiln.hello/.Other filter 3b\n\
+                   \x20       4c dev.kiln.hello/.MainActivity filter 5d\n\n\
+                   Receiver Resolver Table:\n  x dev.kiln.hello/.Receiver filter y\n";
         assert_eq!(
             parse_activities(out, "dev.kiln.hello"),
             ["dev.kiln.hello/.MainActivity", "dev.kiln.hello/.Other"]
         );
-        let e = NoLauncherActivity { app_id: "a.b".into(), activities: vec!["a.b/.X".into()] };
-        assert_eq!(e.to_string(), "a.b has no launcher activity; pick one with --activity:\n  a.b/.X");
+        assert!(parse_activities("Key Set Manager:\n", "a.b").is_empty());
+        let e = NoLauncherActivity {
+            app_id: "a.b".into(),
+            activities: vec!["a.b/.X".into()],
+        };
+        assert_eq!(
+            e.to_string(),
+            "a.b has no launcher activity; pick one with --activity:\n  a.b/.X"
+        );
         assert_eq!(
             debug_launch_command("a.b/.X")[..7],
             ["shell", "am", "start", "-D", "-S", "-n", "a.b/.X"]
@@ -920,7 +1014,10 @@ mod tests {
 
     #[test]
     fn pid_from_track_app() {
-        assert_eq!(parse_uid("package:dev.kiln.hello uid:10149\n", "dev.kiln.hello"), Some(10149));
+        assert_eq!(
+            parse_uid("package:dev.kiln.hello uid:10149\n", "dev.kiln.hello"),
+            Some(10149)
+        );
         // The filter is a substring: dev.kiln.multi also lists dev.kiln.multi.free.
         let out = "package:dev.kiln.multi.free uid:10151\npackage:dev.kiln.multi uid:10150\n";
         assert_eq!(parse_uid(out, "dev.kiln.multi"), Some(10150));
