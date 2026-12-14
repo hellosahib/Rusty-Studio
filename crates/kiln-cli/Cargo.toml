@@ -14,6 +14,7 @@ kiln-android.workspace = true
 kiln-mcp.workspace = true
 kiln-proc.workspace = true
 kiln-trace.workspace = true
+kiln-debug = { path = "../kiln-debug" }
 anyhow.workspace = true
 libc.workspace = true
 

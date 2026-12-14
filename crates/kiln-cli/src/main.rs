@@ -3,7 +3,7 @@
 //! kiln [--project <path>] env | devices | build | run [--serial S] |
 //!      logcat [--serial S] [--until <text>] [--timeout <s>] | trace |
 //!      emulator start <avd> [--headless] | emulator stop <serial> |
-//!      daemons [stop] | mcp [--http]
+//!      daemons [stop] | mcp [--http] | debug --port <p> --break <File.kt:LINE>
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -16,6 +16,8 @@ use kiln_android::build::{BuildResult, Line, Severity};
 use kiln_android::{Ctx, adb, emulator, env, logcat, ops};
 use kiln_proc::Supervisor;
 
+mod debug_cmds;
+
 const USAGE: &str = "usage: kiln [--project <path>] [-v] <command>
   env                                   SDK and JDK Kiln will use
   devices                               connected devices
@@ -25,7 +27,8 @@ const USAGE: &str = "usage: kiln [--project <path>] [-v] <command>
   trace                                 summary of the newest trace
   emulator start <avd> [--headless] | emulator stop <serial>
   daemons [stop]                        Kiln-managed processes and their memory
-  mcp [--http]                          MCP server on stdio, or on 127.0.0.1";
+  mcp [--http]                          MCP server on stdio, or on 127.0.0.1
+  debug --port <p> --break <File.kt|class>:<line> [--step over|into|out] [--timeout <s>]";
 
 /// Enough for gradlew's SIGINT ladder (10 s) to finish.
 const SHUTDOWN: Duration = Duration::from_secs(12);
@@ -43,6 +46,7 @@ enum Cmd {
     EmulatorStop { serial: String },
     Daemons { stop: bool },
     Mcp { http: bool },
+    Debug(Vec<String>),
 }
 
 #[derive(Debug, PartialEq)]
@@ -74,6 +78,9 @@ fn take_opt(a: &mut Vec<String>, name: &str) -> Result<Option<String>, String> {
 fn parse(mut a: Vec<String>) -> Result<Args, String> {
     let project = take_opt(&mut a, "--project")?.map(PathBuf::from);
     let verbose = take_flag(&mut a, "-v") | take_flag(&mut a, "--verbose");
+    if a.first().is_some_and(|c| c == "debug") {
+        return Ok(Args { project, verbose, cmd: Cmd::Debug(a.split_off(1)) });
+    }
     if take_flag(&mut a, "-h") | take_flag(&mut a, "--help") || a.first().is_some_and(|c| c == "help") {
         return Ok(Args { project, verbose, cmd: Cmd::Help });
     }
@@ -181,6 +188,7 @@ fn run(args: Args, root: &Path) -> anyhow::Result<bool> {
     let ctx = |sup: &Arc<Supervisor>| Ctx::open(root, sup.clone());
     match args.cmd {
         Cmd::Help => Ok(true),
+        Cmd::Debug(a) => debug_cmds::run(&a),
         Cmd::Env => {
             let e = env::detect(root)?;
             println!("SDK  {}  ({})", e.sdk.display(), e.sdk_source);
