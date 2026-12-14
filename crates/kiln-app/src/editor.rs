@@ -659,7 +659,10 @@ impl Render for Editor {
                                 window.handle_input(&focus, ElementInputHandler::new(bounds, entity), cx)
                             },
                         )
+                        // Pinned to the top: an absolute child of a block sits after the list.
                         .absolute()
+                        .top_0()
+                        .left_0()
                         .size_full(),
                     ),
             )
@@ -729,4 +732,51 @@ fn utf16_to_chars(b: &Buffer, r: Range<usize>) -> Range<usize> {
 
 fn chars_to_utf16(b: &Buffer, r: Range<usize>) -> Range<usize> {
     b.rope.char_to_utf16_cu(r.start)..b.rope.char_to_utf16_cu(r.end)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::theme::Palette;
+    use gpui::{Entity, Modifiers};
+    use std::cell::RefCell;
+
+    /// Lays the editor out as the workspace does: in a flex column that fills the window.
+    struct Host(Entity<Editor>);
+
+    impl Render for Host {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().size_full().flex().flex_col().child(self.0.clone())
+        }
+    }
+
+    /// A click in the gutter toggles (emits GutterClick) and leaves the cursor; a click in the
+    /// code moves it.
+    #[gpui::test]
+    fn gutter_click_emits_and_keeps_cursor(cx: &mut gpui::TestAppContext) {
+        let dir = std::env::temp_dir().join(format!("kiln-app-gutter-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("A.kt");
+        std::fs::write(&file, "a\nb\nc\nd\n").unwrap();
+        cx.update(|cx| cx.set_global(crate::theme::Theme(Palette::light())));
+        let ed = cx.new(|cx| Editor::new(dir.clone(), cx));
+        let (_host, cx) = cx.add_window_view(|_, _| Host(ed.clone()));
+        ed.update_in(cx, |ed, w, cx| ed.open(&file, None, w, cx));
+        let got = Rc::new(RefCell::new(Vec::new()));
+        let g = got.clone();
+        cx.update(|_, app| app.subscribe(&ed, move |_, e: &GutterClick, _| g.borrow_mut().push((e.0.clone(), e.1))).detach());
+        cx.run_until_parked();
+        let origin = ed.read_with(cx, |ed, _| ed.origin.get());
+        // The list has 10 px of top padding; row 2 (line 3) is centred LINE_H further down each row.
+        let row_y = |row: f32| origin.y + px(10. + LINE_H * row + LINE_H / 2.);
+        cx.simulate_click(point(origin.x + px(20.), row_y(2.)), Modifiers::default());
+        cx.run_until_parked();
+        assert_eq!(*got.borrow(), [(file.clone(), 2)]);
+        assert_eq!(ed.read_with(cx, |ed, _| ed.line_col()), Some((0, 0)));
+        cx.simulate_click(point(origin.x + px(GUTTER + 2.), row_y(1.)), Modifiers::default());
+        cx.run_until_parked();
+        assert_eq!(got.borrow().len(), 1);
+        assert_eq!(ed.read_with(cx, |ed, _| ed.line_col().map(|l| l.0)), Some(1));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }
