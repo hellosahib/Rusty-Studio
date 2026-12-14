@@ -28,9 +28,10 @@ pub struct Avd {
     pub api: Option<String>,
 }
 
-/// From ~/.android/avd/*.ini and each `<name>.avd/config.ini`.
+/// From `<avd home>/*.ini` and each `<name>.avd/config.ini`; the home honours
+/// `ANDROID_AVD_HOME` and `ANDROID_USER_HOME` like the SDK tools do.
 pub fn avds() -> Vec<Avd> {
-    avds_in(&home().join(".android/avd"))
+    avds_in(&crate::avd::avd_home())
 }
 
 fn avds_in(dir: &Path) -> Vec<Avd> {
