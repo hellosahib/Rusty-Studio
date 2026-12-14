@@ -1,0 +1,582 @@
+//! The editor card: tabs, breadcrumb and the code view over [`Buffer`].
+
+use std::cell::Cell;
+use std::ops::Range;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+
+use gpui::{
+    App, Bounds, ClipboardItem, Context, ElementInputHandler, EntityInputHandler, FocusHandle, Focusable, FontWeight,
+    HighlightStyle, MouseButton, MouseDownEvent, MouseMoveEvent, Pixels, ScrollStrategy, SharedString, StyledText,
+    UTF16Selection, UniformListScrollHandle, Window, actions, canvas, div, font, prelude::*, px, uniform_list,
+};
+use tree_sitter::Tree;
+
+use crate::buffer::Buffer;
+use crate::highlight::{Highlighter, Kind};
+use crate::icons::icon;
+use crate::theme::{MONO_FONT, Palette, Theme};
+
+actions!(
+    editor,
+    [
+        Backspace, Delete, Newline, Indent, Left, Right, Up, Down, SelectLeft, SelectRight, SelectUp, SelectDown, Home,
+        End, SelectHome, SelectEnd, SelectAll, Save, Copy, Cut, Paste
+    ]
+);
+
+pub fn bindings() -> Vec<gpui::KeyBinding> {
+    use gpui::KeyBinding as K;
+    let c = Some("Editor");
+    vec![
+        K::new("backspace", Backspace, c),
+        K::new("delete", Delete, c),
+        K::new("enter", Newline, c),
+        K::new("tab", Indent, c),
+        K::new("left", Left, c),
+        K::new("right", Right, c),
+        K::new("up", Up, c),
+        K::new("down", Down, c),
+        K::new("shift-left", SelectLeft, c),
+        K::new("shift-right", SelectRight, c),
+        K::new("shift-up", SelectUp, c),
+        K::new("shift-down", SelectDown, c),
+        K::new("home", Home, c),
+        K::new("end", End, c),
+        K::new("cmd-left", Home, c),
+        K::new("cmd-right", End, c),
+        K::new("shift-home", SelectHome, c),
+        K::new("shift-end", SelectEnd, c),
+        K::new("cmd-shift-left", SelectHome, c),
+        K::new("cmd-shift-right", SelectEnd, c),
+        K::new("cmd-a", SelectAll, c),
+        K::new("cmd-s", Save, c),
+        K::new("cmd-c", Copy, c),
+        K::new("cmd-x", Cut, c),
+        K::new("cmd-v", Paste, c),
+    ]
+}
+
+const LINE_H: f32 = 23.;
+const GUTTER: f32 = 40. + 18.;
+/// Files larger than this open without highlighting.
+const HIGHLIGHT_MAX: usize = 1 << 20;
+
+struct Tab {
+    buf: Buffer,
+    tree: Option<Tree>,
+}
+
+pub struct Editor {
+    tabs: Vec<Tab>,
+    active: usize,
+    hl: Highlighter,
+    focus: FocusHandle,
+    scroll: UniformListScrollHandle,
+    /// Top-left of the code list, from the last paint.
+    origin: Rc<Cell<gpui::Point<Pixels>>>,
+    char_w: Option<Pixels>,
+    marked: Option<Range<usize>>,
+    dragging: bool,
+    root: PathBuf,
+    /// A build error to show inline: (file, 0-based line, message).
+    pub error: Option<(PathBuf, usize, String)>,
+    pub note: Option<String>,
+}
+
+impl Editor {
+    pub fn new(root: PathBuf, cx: &mut Context<Self>) -> Self {
+        Self {
+            tabs: Vec::new(),
+            active: 0,
+            hl: Highlighter::new(),
+            focus: cx.focus_handle(),
+            scroll: UniformListScrollHandle::new(),
+            origin: Rc::default(),
+            char_w: None,
+            marked: None,
+            dragging: false,
+            root,
+            error: None,
+            note: None,
+        }
+    }
+
+    pub fn active_path(&self) -> Option<&Path> {
+        self.tabs.get(self.active).map(|t| t.buf.path.as_path())
+    }
+
+    pub fn has_unsaved(&self) -> bool {
+        self.tabs.iter().any(|t| t.buf.dirty)
+    }
+
+    /// Open (or switch to) `path`, with the cursor on `line` (0-based) if given.
+    pub fn open(&mut self, path: &Path, line: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {
+        let ix = match self.tabs.iter().position(|t| t.buf.path == path) {
+            Some(ix) => ix,
+            None => match Buffer::open(path) {
+                Ok(buf) => {
+                    let mut tab = Tab { buf, tree: None };
+                    reparse(&mut self.hl, &mut tab);
+                    self.tabs.push(tab);
+                    self.tabs.len() - 1
+                }
+                Err(e) => {
+                    self.note = Some(format!("Can't open {}: {e}", path.display()));
+                    cx.notify();
+                    return;
+                }
+            },
+        };
+        self.active = ix;
+        self.marked = None;
+        if let Some(line) = line {
+            self.tabs[ix].buf.set_cursor(line, 0, false);
+            self.scroll.scroll_to_item(line, ScrollStrategy::Center);
+        }
+        window.focus(&self.focus, cx);
+        cx.notify();
+    }
+
+    fn close(&mut self, ix: usize, cx: &mut Context<Self>) {
+        if self.tabs[ix].buf.dirty {
+            self.note = Some(format!("{} has unsaved changes: save it first (⌘S)", self.tabs[ix].buf.name()));
+        } else {
+            self.tabs.remove(ix);
+            self.active = self.active.min(self.tabs.len().saturating_sub(1));
+        }
+        cx.notify();
+    }
+
+    /// Run `f` on the active buffer, then reparse if the text changed and keep the cursor visible.
+    fn edit(&mut self, cx: &mut Context<Self>, f: impl FnOnce(&mut Buffer)) {
+        let Some(tab) = self.tabs.get_mut(self.active) else { return };
+        let version = tab.buf.version;
+        f(&mut tab.buf);
+        if tab.buf.version != version {
+            reparse(&mut self.hl, tab);
+        }
+        self.scroll.scroll_to_item(tab.buf.line_col().0, ScrollStrategy::Nearest);
+        self.note = None;
+        cx.notify();
+    }
+
+    /// Save every changed tab (before a build).
+    pub fn save_all(&mut self) {
+        for t in self.tabs.iter_mut().filter(|t| t.buf.dirty) {
+            if let Err(e) = t.buf.save() {
+                self.note = Some(format!("Save failed: {e}"));
+            }
+        }
+    }
+
+    fn buf(&self) -> Option<&Buffer> {
+        self.tabs.get(self.active).map(|t| &t.buf)
+    }
+
+    fn save(&mut self, _: &Save, _: &mut Window, cx: &mut Context<Self>) {
+        let Some(tab) = self.tabs.get_mut(self.active) else { return };
+        self.note = match tab.buf.save() {
+            Ok(()) => {
+                eprintln!("kiln-app: saved {}", tab.buf.path.display());
+                None
+            }
+            Err(e) => Some(format!("Save failed: {e}")),
+        };
+        cx.notify();
+    }
+
+    fn copy(&mut self, _: &Copy, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(b) = self.buf()
+            && let Some(r) = b.selection()
+        {
+            cx.write_to_clipboard(ClipboardItem::new_string(b.rope.slice(r).to_string()));
+        }
+    }
+
+    fn cut(&mut self, _: &Cut, window: &mut Window, cx: &mut Context<Self>) {
+        self.copy(&Copy, window, cx);
+        if self.buf().is_some_and(|b| b.selection().is_some()) {
+            self.edit(cx, |b| b.insert(""));
+        }
+    }
+
+    fn paste(&mut self, _: &Paste, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(text) = cx.read_from_clipboard().and_then(|i| i.text()) {
+            self.edit(cx, |b| b.insert(&text));
+        }
+    }
+
+    fn row_col(&self, ix: usize, x: Pixels) -> (usize, usize) {
+        let cw = self.char_w.unwrap_or(px(7.8));
+        let col = ((x - self.origin.get().x - px(GUTTER)) / cw).round().max(0.) as usize;
+        (ix, col)
+    }
+
+    fn mouse_down(&mut self, ix: usize, e: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        window.focus(&self.focus, cx);
+        let (line, col) = self.row_col(ix, e.position.x);
+        self.dragging = true;
+        self.marked = None;
+        self.edit(cx, |b| b.set_cursor(line, col, e.modifiers.shift));
+    }
+
+    fn mouse_move(&mut self, ix: usize, e: &MouseMoveEvent, cx: &mut Context<Self>) {
+        if !self.dragging || e.pressed_button != Some(MouseButton::Left) {
+            self.dragging = false;
+            return;
+        }
+        let (line, col) = self.row_col(ix, e.position.x);
+        self.edit(cx, |b| b.set_cursor(line, col, true));
+    }
+
+    fn rows(&mut self, range: Range<usize>, window: &mut Window, cx: &mut Context<Self>) -> Vec<gpui::AnyElement> {
+        let p = cx.global::<Theme>().0;
+        let focused = self.focus.is_focused(window);
+        let cw = *self.char_w.get_or_insert_with(|| {
+            let ts = window.text_system();
+            ts.advance(ts.resolve_font(&font(MONO_FONT)), px(13.), 'm').map(|s| s.width).unwrap_or(px(7.8))
+        });
+        let Some(tab) = self.tabs.get(self.active) else { return vec![] };
+        let b = &tab.buf;
+        let (cur_line, cur_col) = b.line_col();
+        let sel = b.selection();
+        let lines = b.rope.len_lines();
+        let range = range.start.min(lines)..range.end.min(lines);
+        let bytes = b.rope.line_to_byte(range.start)..b.rope.line_to_byte(range.end);
+        let spans = tab.tree.as_ref().map(|t| self.hl.spans(t, &b.rope, bytes)).unwrap_or_default();
+        let err = self.error.as_ref().filter(|(f, _, _)| *f == b.path);
+        let mut si = 0;
+        let entity = cx.entity();
+        range
+            .map(|ix| {
+                let start_byte = b.rope.line_to_byte(ix);
+                let text = b.line_text(ix);
+                let end_byte = start_byte + text.len();
+                let mut hl = Vec::new();
+                while si < spans.len() && spans[si].0.start < end_byte {
+                    let (r, k) = &spans[si];
+                    let (s, e) = (r.start.max(start_byte) - start_byte, r.end.min(end_byte).saturating_sub(start_byte));
+                    if s < e {
+                        hl.push((s..e, HighlightStyle { color: Some(kind_color(&p, *k)), ..Default::default() }));
+                    }
+                    if r.end > end_byte {
+                        break; // continues on the next line
+                    }
+                    si += 1;
+                }
+                let current = ix == cur_line;
+                let err_here = err.filter(|(_, l, _)| *l == ix);
+                let line_start = b.rope.line_to_char(ix);
+                let line_chars = text.chars().count();
+                let sel_cols = sel.as_ref().and_then(|r| {
+                    let s = r.start.max(line_start);
+                    let e = r.end.min(line_start + line_chars + 1);
+                    (s < e).then(|| (s - line_start, e - line_start))
+                });
+                let marker_color = if err_here.is_some() { p.err } else { p.ok };
+                let ent = entity.clone();
+                let ent2 = entity.clone();
+                div()
+                    .id(ix)
+                    .h(px(LINE_H))
+                    .w_full()
+                    .flex()
+                    .items_center()
+                    .when(err_here.is_some(), |d| d.bg(p.err_tint))
+                    .when(current && err_here.is_none(), |d| d.bg(p.cur))
+                    .on_mouse_down(MouseButton::Left, move |e, w, cx| ent.update(cx, |ed, cx| ed.mouse_down(ix, e, w, cx)))
+                    .on_mouse_move(move |e, _, cx| ent2.update(cx, |ed, cx| ed.mouse_move(ix, e, cx)))
+                    .child(
+                        div()
+                            .w(px(40.))
+                            .flex_none()
+                            .text_right()
+                            .text_color(if current { p.text } else { p.muted })
+                            .child(SharedString::from((ix + 1).to_string())),
+                    )
+                    .child(
+                        div().w(px(18.)).flex_none().flex().justify_center().when(current || err_here.is_some(), |d| {
+                            d.child(div().w(px(3.)).h(px(LINE_H - 4.)).rounded(px(2.)).bg(marker_color))
+                        }),
+                    )
+                    .child(
+                        div()
+                            .relative()
+                            .flex_1()
+                            .h_full()
+                            .flex()
+                            .items_center()
+                            .whitespace_nowrap()
+                            .text_color(p.text)
+                            .when_some(sel_cols, |d, (s, e)| {
+                                d.child(
+                                    div()
+                                        .absolute()
+                                        .top(px(2.))
+                                        .left(cw * s as f32)
+                                        .w(cw * (e - s) as f32)
+                                        .h(px(LINE_H - 4.))
+                                        .bg(p.accent_tint),
+                                )
+                            })
+                            .child(StyledText::new(text).with_highlights(hl))
+                            .when_some(err_here, |d, (_, _, msg)| {
+                                d.child(
+                                    div()
+                                        .ml(px(24.))
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(6.))
+                                        .font_family(crate::theme::UI_FONT)
+                                        .text_size(px(12.))
+                                        .text_color(p.err)
+                                        .child(icon("xcircle", 13., p.err))
+                                        .child(msg.clone()),
+                                )
+                            })
+                            .when(current && focused && sel_cols.is_none(), |d| {
+                                d.child(div().absolute().top(px(2.)).left(cw * cur_col as f32).w(px(2.)).h(px(LINE_H - 4.)).bg(p.accent))
+                            }),
+                    )
+                    .into_any_element()
+            })
+            .collect()
+    }
+
+    fn breadcrumb(&self) -> String {
+        let Some(tab) = self.tabs.get(self.active) else { return String::new() };
+        let project = self.root.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let mut parts = vec![project];
+        if let Ok(rel) = tab.buf.path.strip_prefix(&self.root)
+            && rel.components().count() > 1
+            && let Some(first) = rel.components().next()
+        {
+            parts.push(first.as_os_str().to_string_lossy().into_owned());
+        }
+        parts.push(tab.buf.name());
+        if let Some(tree) = &tab.tree {
+            let byte = tab.buf.rope.char_to_byte(tab.buf.cursor);
+            parts.extend(Highlighter::scope_at(tree, &tab.buf.rope, byte));
+        }
+        parts.join(" › ")
+    }
+}
+
+fn reparse(hl: &mut Highlighter, tab: &mut Tab) {
+    let kotlin = tab.buf.path.extension().is_some_and(|e| e == "kt" || e == "kts");
+    tab.tree = (kotlin && tab.buf.rope.len_bytes() <= HIGHLIGHT_MAX).then(|| hl.parse(&tab.buf.rope)).flatten();
+}
+
+fn kind_color(p: &Palette, k: Kind) -> gpui::Hsla {
+    match k {
+        Kind::Kw => p.kw,
+        Kind::Str => p.str_,
+        Kind::Ty => p.ty,
+        Kind::Fn => p.fn_,
+        Kind::Comment => p.muted,
+    }
+}
+
+impl Focusable for Editor {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+
+impl Render for Editor {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = cx.global::<Theme>().0;
+        let tabs = self.tabs.iter().enumerate().map(|(ix, t)| {
+            let on = ix == self.active;
+            div()
+                .id(("tab", ix))
+                .h(px(28.))
+                .px(px(10.))
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .rounded(px(8.))
+                .text_size(px(13.))
+                .when(on, |d| d.bg(p.ctl).font_weight(FontWeight::SEMIBOLD))
+                .when(!on, |d| d.text_color(p.muted).hover(|s| s.bg(p.hov)))
+                .on_click(cx.listener(move |ed, _, w, cx| {
+                    ed.active = ix;
+                    ed.marked = None;
+                    w.focus(&ed.focus, cx);
+                    cx.notify();
+                }))
+                .child(icon("files", 14., if on { p.accent } else { p.muted }))
+                .child(t.buf.name())
+                .when(t.buf.dirty, |d| d.child(div().size(px(7.)).rounded_full().bg(p.muted)))
+                .when(on && !t.buf.dirty, |d| {
+                    d.child(
+                        div()
+                            .id(("close", ix))
+                            .flex()
+                            .on_click(cx.listener(move |ed, _, _, cx| {
+                                cx.stop_propagation();
+                                ed.close(ix, cx);
+                            }))
+                            .child(icon("x", 12., p.muted)),
+                    )
+                })
+        });
+        let lines = self.buf().map(|b| b.rope.len_lines()).unwrap_or(0);
+        let crumb = self.breadcrumb();
+        let note = self.note.clone();
+        let origin = self.origin.clone();
+        let entity = cx.entity();
+        let focus = self.focus.clone();
+        div()
+            .flex_1()
+            .min_h(px(0.))
+            .flex()
+            .flex_col()
+            .overflow_hidden()
+            .bg(p.editor)
+            .border_1()
+            .border_color(p.hair)
+            .rounded(px(14.))
+            .track_focus(&self.focus)
+            .key_context("Editor")
+            .on_action(cx.listener(|ed, _: &Backspace, _, cx| ed.edit(cx, Buffer::backspace)))
+            .on_action(cx.listener(|ed, _: &Delete, _, cx| ed.edit(cx, Buffer::delete)))
+            .on_action(cx.listener(|ed, _: &Newline, _, cx| ed.edit(cx, Buffer::newline)))
+            .on_action(cx.listener(|ed, _: &Indent, _, cx| ed.edit(cx, |b| b.insert("    "))))
+            .on_action(cx.listener(|ed, _: &Left, _, cx| ed.edit(cx, |b| b.left(false))))
+            .on_action(cx.listener(|ed, _: &Right, _, cx| ed.edit(cx, |b| b.right(false))))
+            .on_action(cx.listener(|ed, _: &Up, _, cx| ed.edit(cx, |b| b.vertical(false, false))))
+            .on_action(cx.listener(|ed, _: &Down, _, cx| ed.edit(cx, |b| b.vertical(true, false))))
+            .on_action(cx.listener(|ed, _: &SelectLeft, _, cx| ed.edit(cx, |b| b.left(true))))
+            .on_action(cx.listener(|ed, _: &SelectRight, _, cx| ed.edit(cx, |b| b.right(true))))
+            .on_action(cx.listener(|ed, _: &SelectUp, _, cx| ed.edit(cx, |b| b.vertical(false, true))))
+            .on_action(cx.listener(|ed, _: &SelectDown, _, cx| ed.edit(cx, |b| b.vertical(true, true))))
+            .on_action(cx.listener(|ed, _: &Home, _, cx| ed.edit(cx, |b| b.home(false))))
+            .on_action(cx.listener(|ed, _: &End, _, cx| ed.edit(cx, |b| b.end(false))))
+            .on_action(cx.listener(|ed, _: &SelectHome, _, cx| ed.edit(cx, |b| b.home(true))))
+            .on_action(cx.listener(|ed, _: &SelectEnd, _, cx| ed.edit(cx, |b| b.end(true))))
+            .on_action(cx.listener(|ed, _: &SelectAll, _, cx| ed.edit(cx, Buffer::select_all)))
+            .on_action(cx.listener(Self::save))
+            .on_action(cx.listener(Self::copy))
+            .on_action(cx.listener(Self::cut))
+            .on_action(cx.listener(Self::paste))
+            .on_mouse_up(MouseButton::Left, cx.listener(|ed, _, _, _| ed.dragging = false))
+            .child(
+                div()
+                    .h(px(40.))
+                    .flex_none()
+                    .px(px(8.))
+                    .flex()
+                    .items_center()
+                    .gap(px(4.))
+                    .border_b_1()
+                    .border_color(p.hair)
+                    .children(tabs),
+            )
+            .child(
+                div()
+                    .h(px(30.))
+                    .flex_none()
+                    .px(px(16.))
+                    .flex()
+                    .items_center()
+                    .gap(px(12.))
+                    .text_size(px(12.))
+                    .text_color(p.muted)
+                    .child(crumb)
+                    .when_some(note, |d, n| d.child(div().text_color(p.err).child(n))),
+            )
+            .child(
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_h(px(0.))
+                    .font_family(MONO_FONT)
+                    .text_size(px(13.))
+                    .line_height(px(LINE_H))
+                    .cursor_text()
+                    .child(
+                        uniform_list("code", lines, cx.processor(|ed, range, window, cx| ed.rows(range, window, cx)))
+                            .track_scroll(&self.scroll)
+                            .py(px(10.))
+                            .size_full(),
+                    )
+                    .child(
+                        canvas(
+                            move |bounds, _, _| origin.set(bounds.origin),
+                            move |bounds: Bounds<Pixels>, _, window, cx| {
+                                window.handle_input(&focus, ElementInputHandler::new(bounds, entity), cx)
+                            },
+                        )
+                        .absolute()
+                        .size_full(),
+                    ),
+            )
+    }
+}
+
+impl EntityInputHandler for Editor {
+    fn text_for_range(&mut self, r: Range<usize>, actual: &mut Option<Range<usize>>, _: &mut Window, _: &mut Context<Self>) -> Option<String> {
+        let b = self.buf()?;
+        let r = utf16_to_chars(b, r);
+        *actual = Some(chars_to_utf16(b, r.clone()));
+        Some(b.rope.slice(r).to_string())
+    }
+
+    fn selected_text_range(&mut self, _: bool, _: &mut Window, _: &mut Context<Self>) -> Option<UTF16Selection> {
+        let b = self.buf()?;
+        let r = b.selection().unwrap_or(b.cursor..b.cursor);
+        Some(UTF16Selection { range: chars_to_utf16(b, r), reversed: b.anchor.is_some_and(|a| a > b.cursor) })
+    }
+
+    fn marked_text_range(&self, _: &mut Window, _: &mut Context<Self>) -> Option<Range<usize>> {
+        let b = self.buf()?;
+        self.marked.clone().map(|r| chars_to_utf16(b, r))
+    }
+
+    fn unmark_text(&mut self, _: &mut Window, _: &mut Context<Self>) {
+        self.marked = None;
+    }
+
+    fn replace_text_in_range(&mut self, r: Option<Range<usize>>, text: &str, _: &mut Window, cx: &mut Context<Self>) {
+        let marked = self.marked.take();
+        let Some(b) = self.buf() else { return };
+        let range = r.map(|r| utf16_to_chars(b, r)).or(marked).or_else(|| b.selection()).unwrap_or(b.cursor..b.cursor);
+        self.edit(cx, |b| b.replace(range, text));
+    }
+
+    fn replace_and_mark_text_in_range(
+        &mut self,
+        r: Option<Range<usize>>,
+        text: &str,
+        _sel: Option<Range<usize>>,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let marked = self.marked.take();
+        let Some(b) = self.buf() else { return };
+        let range = r.map(|r| utf16_to_chars(b, r)).or(marked).or_else(|| b.selection()).unwrap_or(b.cursor..b.cursor);
+        let n = text.chars().count();
+        self.marked = (n > 0).then(|| range.start..range.start + n);
+        self.edit(cx, |b| b.replace(range, text));
+    }
+
+    // ponytail: no IME candidate-window placement; return the cursor's bounds if that matters.
+    fn bounds_for_range(&mut self, _: Range<usize>, _: Bounds<Pixels>, _: &mut Window, _: &mut Context<Self>) -> Option<Bounds<Pixels>> {
+        None
+    }
+
+    fn character_index_for_point(&mut self, _: gpui::Point<Pixels>, _: &mut Window, _: &mut Context<Self>) -> Option<usize> {
+        None
+    }
+}
+
+fn utf16_to_chars(b: &Buffer, r: Range<usize>) -> Range<usize> {
+    let max = b.rope.len_utf16_cu();
+    b.rope.utf16_cu_to_char(r.start.min(max))..b.rope.utf16_cu_to_char(r.end.min(max))
+}
+
+fn chars_to_utf16(b: &Buffer, r: Range<usize>) -> Range<usize> {
+    b.rope.char_to_utf16_cu(r.start)..b.rope.char_to_utf16_cu(r.end)
+}
