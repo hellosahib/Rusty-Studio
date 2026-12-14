@@ -1,0 +1,583 @@
+//! Project sync: AGP's v2 models dumped by Kiln's init script, read into a small [`Model`] saved
+//! at `<root>/.kiln/model.json`. Opening a project never syncs; a sync runs on `kiln sync`, or on
+//! Build/Run while the model is never-synced or stale ([`ensure`]).
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
+
+use anyhow::Context;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use crate::build::{self, Line, Problem};
+use crate::{Ctx, cache_dir};
+
+const INIT_SCRIPT: &str = include_str!("kiln.sync.init.gradle.kts");
+const MODELS: [&str; 4] = [
+    "BasicAndroidProject",
+    "AndroidProject",
+    "AndroidDsl",
+    "Versions",
+];
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Model {
+    /// AGP version, from Versions.
+    pub agp: Option<String>,
+    pub modules: Vec<Module>,
+    /// One per KILN-MODEL-ERROR line or unreadable dump: "<path> <message>".
+    pub errors: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Module {
+    /// Gradle path, ":app".
+    pub path: String,
+    /// projectType: APPLICATION, LIBRARY, DYNAMIC_FEATURE, …
+    pub kind: String,
+    pub namespace: Option<String>,
+    pub variants: Vec<Variant>,
+    /// main source set: java and kotlin directories.
+    pub sources: Vec<PathBuf>,
+    pub res: Vec<PathBuf>,
+    pub manifest: Option<PathBuf>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Variant {
+    pub name: String,
+    pub build_type: Option<String>,
+    pub debuggable: bool,
+    /// The variant's signingConfig is set (release without one builds an unsigned APK).
+    pub signed: bool,
+    pub application_id: Option<String>,
+    pub min_sdk: Option<u32>,
+    /// Task names without the module path: "assembleFreeDebug".
+    pub assemble_task: String,
+    /// The redirect file that points at output-metadata.json.
+    pub apk_listing: Option<PathBuf>,
+    pub bundle_task: Option<String>,
+    pub bundle_listing: Option<PathBuf>,
+}
+
+impl Model {
+    pub fn module(&self, path: &str) -> Option<&Module> {
+        self.modules.iter().find(|m| m.path == path)
+    }
+}
+
+impl Module {
+    pub fn variant(&self, name: &str) -> Option<&Variant> {
+        self.variants.iter().find(|v| v.name == name)
+    }
+
+    /// The first debuggable variant ("debug", "freeDebug"), else the first.
+    pub fn default_variant(&self) -> Option<&Variant> {
+        self.variants
+            .iter()
+            .find(|v| v.debuggable)
+            .or(self.variants.first())
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum State {
+    NeverSynced,
+    Synced,
+    /// A build file changed since the last sync.
+    Stale,
+    /// The last sync failed; the model (if any) is the last good one, and stale.
+    Failed(String),
+}
+
+impl State {
+    /// Build and Run sync first unless the model is synced.
+    pub fn needs_sync(&self) -> bool {
+        *self != State::Synced
+    }
+}
+
+/// What a build file looked like when a sync started.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Stamp {
+    /// Relative to the project root.
+    pub path: String,
+    pub mtime_ns: u64,
+    pub hash: u64,
+}
+
+/// `<root>/.kiln/model.json`.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct Saved {
+    pub model: Option<Model>,
+    pub files: Vec<Stamp>,
+    pub failed: Option<String>,
+}
+
+pub fn load(root: &Path) -> Option<Saved> {
+    serde_json::from_slice(&fs::read(root.join(".kiln/model.json")).ok()?).ok()
+}
+
+/// The state and the model to use (the last good one after a failure).
+pub fn state(root: &Path) -> (State, Option<Model>) {
+    let Some(saved) = load(root) else {
+        return (State::NeverSynced, None);
+    };
+    let state = if let Some(e) = saved.failed {
+        State::Failed(e)
+    } else if saved.model.is_none() {
+        State::NeverSynced
+    } else if stamps(root) != saved.files {
+        State::Stale
+    } else {
+        State::Synced
+    };
+    (state, saved.model)
+}
+
+/// Every *.gradle(.kts), gradle.properties, local.properties and gradle/libs.versions.toml,
+/// sorted. Skips build outputs, sources and dot directories.
+pub fn stamps(root: &Path) -> Vec<Stamp> {
+    let mut out = Vec::new();
+    let mut dirs = vec![root.to_path_buf()];
+    while let Some(dir) = dirs.pop() {
+        let Ok(rd) = fs::read_dir(&dir) else { continue };
+        for e in rd.flatten() {
+            let name = e.file_name().to_string_lossy().into_owned();
+            let path = e.path();
+            let Ok(ft) = e.file_type() else { continue };
+            if ft.is_dir() {
+                if !name.starts_with('.')
+                    && !matches!(name.as_str(), "build" | "src" | "node_modules")
+                {
+                    dirs.push(path);
+                }
+                continue;
+            }
+            let rel = path
+                .strip_prefix(root)
+                .unwrap_or(&path)
+                .to_string_lossy()
+                .into_owned();
+            let wanted = name.ends_with(".gradle")
+                || name.ends_with(".gradle.kts")
+                || name == "gradle.properties"
+                || name == "local.properties"
+                || rel == "gradle/libs.versions.toml";
+            if !wanted {
+                continue;
+            }
+            let mtime_ns = e
+                .metadata()
+                .and_then(|m| m.modified())
+                .ok()
+                .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                .map_or(0, |d| d.as_nanos() as u64);
+            let hash = fs::read(&path).map_or(0, |b| fnv1a(&b));
+            out.push(Stamp {
+                path: rel,
+                mtime_ns,
+                hash,
+            });
+        }
+    }
+    out.sort_by(|a, b| a.path.cmp(&b.path));
+    out
+}
+
+/// FNV-1a: stable across Rust versions, unlike DefaultHasher.
+pub(crate) fn fnv1a(b: &[u8]) -> u64 {
+    b.iter().fold(0xcbf29ce484222325u64, |h, b| {
+        (h ^ *b as u64).wrapping_mul(0x100000001b3)
+    })
+}
+
+#[derive(Clone, Debug)]
+pub struct Report {
+    pub success: bool,
+    pub duration_ms: u64,
+    /// The model now in use: the new one, or the last good one after a failure.
+    pub model: Option<Model>,
+    /// Gradle's "What went wrong" block and tool errors when the sync failed.
+    pub problems: Vec<Problem>,
+    pub command: String,
+    pub log: PathBuf,
+}
+
+/// Sync when the model is never-synced or stale. A failed sync is not an error here: the
+/// caller carries on with the last good model.
+pub fn ensure(
+    ctx: &Ctx,
+    cancel: &AtomicBool,
+    on_line: &mut dyn FnMut(&str, &Line),
+) -> anyhow::Result<Option<Report>> {
+    if state(&ctx.project.root).0.needs_sync() {
+        return run(ctx, cancel, on_line).map(Some);
+    }
+    Ok(None)
+}
+
+/// `gradlew --no-configuration-cache --init-script <trace> --init-script <sync> kilnDumpModels`,
+/// then read every dump the KILN-MODEL lines name.
+pub fn run(
+    ctx: &Ctx,
+    cancel: &AtomicBool,
+    on_line: &mut dyn FnMut(&str, &Line),
+) -> anyhow::Result<Report> {
+    let root = &ctx.project.root;
+    // Taken first: a build file edited during the sync leaves the model stale.
+    let files = stamps(root);
+    let trace_init =
+        kiln_trace::install_init_script(&cache_dir()).context("writing the Kiln init script")?;
+    let sync_init = install(&cache_dir())?;
+    let args: Vec<String> = vec![
+        "--console=plain".into(),
+        "--no-configuration-cache".into(),
+        format!("-Dorg.gradle.daemon.idletimeout={}", build::DAEMON_IDLE_MS),
+        "--init-script".into(),
+        trace_init.to_string_lossy().into_owned(),
+        "--init-script".into(),
+        sync_init.to_string_lossy().into_owned(),
+        "kilnDumpModels".into(),
+    ];
+    let log = build::log_path(root);
+    fs::create_dir_all(log.parent().unwrap())?;
+    let mut log_file = std::io::BufWriter::new(fs::File::create(&log)?);
+    let started = Instant::now();
+    let started_us = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_micros() as u64;
+
+    let mut dumps: Vec<(String, String, PathBuf)> = Vec::new();
+    let mut errors = Vec::new();
+    let gradlew = build::gradlew(ctx)?;
+    let attempt = build::attempt(
+        ctx,
+        &gradlew,
+        &args,
+        cancel,
+        &mut log_file,
+        &mut |raw, line| {
+            if let Some(d) = parse_model_line(raw) {
+                dumps.push(d);
+            } else if let Some(e) = raw.strip_prefix("KILN-MODEL-ERROR ") {
+                errors.push(e.to_string());
+            }
+            on_line(raw, line);
+        },
+    )?;
+    log_file.flush()?;
+    build::adopt_gradle_daemon(ctx, attempt.daemon, attempt.daemon_started, started_us);
+    build::adopt_kotlin_daemons(ctx, started_us);
+
+    let mut saved = load(root).unwrap_or_default();
+    if cancel.load(Ordering::Relaxed) {
+        // A cancelled sync says nothing about the build files: leave the state as it was.
+    } else if attempt.success {
+        let mut model = assemble(&dumps);
+        model.errors.splice(0..0, errors);
+        saved.model = Some(model);
+        saved.files = files;
+        saved.failed = None;
+        save(root, &saved)?;
+    } else {
+        // The last good model and its stamps stay.
+        let why = attempt
+            .problems
+            .first()
+            .map_or("the sync failed".to_string(), |p| p.message.clone());
+        saved.failed = Some(why);
+        save(root, &saved)?;
+    }
+    Ok(Report {
+        success: attempt.success,
+        duration_ms: started.elapsed().as_millis() as u64,
+        model: saved.model,
+        problems: attempt.problems,
+        command: format!("{} {}", gradlew.display(), args.join(" ")),
+        log,
+    })
+}
+
+/// Write the sync init script next to the build one (write then rename, like kiln-trace).
+fn install(dir: &Path) -> anyhow::Result<PathBuf> {
+    let path = dir.join("kiln.sync.init.gradle.kts");
+    if fs::read_to_string(&path).ok().as_deref() != Some(INIT_SCRIPT) {
+        fs::create_dir_all(dir)?;
+        let tmp = dir.join(format!(".kiln.sync.init.gradle.kts.{}", std::process::id()));
+        fs::write(&tmp, INIT_SCRIPT)?;
+        fs::rename(&tmp, &path)?;
+    }
+    Ok(path)
+}
+
+fn save(root: &Path, s: &Saved) -> anyhow::Result<()> {
+    let dir = root.join(".kiln");
+    fs::create_dir_all(&dir)?;
+    let ignore = dir.join(".gitignore");
+    if !ignore.exists() {
+        fs::write(&ignore, "*\n")?;
+    }
+    let tmp = dir.join(format!(".model.json.{}", std::process::id()));
+    fs::write(&tmp, serde_json::to_vec_pretty(s)?)?;
+    fs::rename(&tmp, dir.join("model.json"))?;
+    Ok(())
+}
+
+/// `KILN-MODEL <module-path> <model> <abs-path>`; the path may hold spaces.
+fn parse_model_line(line: &str) -> Option<(String, String, PathBuf)> {
+    let mut it = line.strip_prefix("KILN-MODEL ")?.splitn(3, ' ');
+    Some((it.next()?.into(), it.next()?.into(), it.next()?.into()))
+}
+
+/// Read each module's dumps, in the order Gradle printed them.
+fn assemble(dumps: &[(String, String, PathBuf)]) -> Model {
+    let mut by_module: BTreeMap<&str, BTreeMap<&str, &Path>> = BTreeMap::new();
+    let mut order: Vec<&str> = Vec::new();
+    for (module, model, path) in dumps {
+        if !order.contains(&module.as_str()) {
+            order.push(module);
+        }
+        by_module.entry(module).or_default().insert(model, path);
+    }
+    let mut out = Model::default();
+    for module in order {
+        let read = |m: &str| -> anyhow::Result<Value> {
+            let p = by_module[module]
+                .get(m)
+                .with_context(|| format!("no {m} dump"))?;
+            Ok(serde_json::from_slice(&fs::read(p)?)?)
+        };
+        let [basic, android, dsl, versions] = MODELS.map(read);
+        if let Ok(v) = &versions {
+            out.agp = out.agp.take().or(v["agp"].as_str().map(String::from));
+        }
+        match (basic, android) {
+            (Ok(b), Ok(a)) => out.modules.push(parse_module(&b, &a, dsl.as_ref().ok())),
+            (Err(e), _) | (_, Err(e)) => out.errors.push(format!("{module} {e:#}")),
+        }
+    }
+    out
+}
+
+/// One module from BasicAndroidProject, AndroidProject and (for debuggable) AndroidDsl.
+pub fn parse_module(basic: &Value, android: &Value, dsl: Option<&Value>) -> Module {
+    let file = |v: &Value| v["absolutePath"].as_str().map(PathBuf::from);
+    let files = |v: &Value| -> Vec<PathBuf> {
+        v.as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(file)
+            .collect()
+    };
+    let str_ = |v: &Value| v.as_str().map(String::from);
+    let sp = &basic["mainSourceSet"]["sourceProvider"];
+    let mut sources = files(&sp["javaDirectories"]);
+    for d in files(&sp["kotlinDirectories"]) {
+        if !sources.contains(&d) {
+            sources.push(d);
+        }
+    }
+    let build_type = |name: &str| {
+        basic["variants"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|v| v["name"] == name)
+            .and_then(|v| str_(&v["buildType"]))
+    };
+    let debuggable = |bt: &str| {
+        dsl.and_then(|d| d["buildTypes"].as_array())
+            .into_iter()
+            .flatten()
+            .find(|t| t["name"] == bt)
+            .and_then(|t| t["debuggable"].as_bool())
+            // AGP's own default when the DSL dump is missing.
+            .unwrap_or(bt == "debug")
+    };
+    let variants = android["variants"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|v| {
+            let name = v["name"].as_str()?.to_string();
+            let a = &v["mainArtifact"];
+            let bt = build_type(&name);
+            Some(Variant {
+                debuggable: bt.as_deref().is_some_and(debuggable),
+                build_type: bt,
+                signed: a["signed"].as_bool().unwrap_or(false),
+                application_id: str_(&a["applicationId"]),
+                min_sdk: a["minSdkVersion"]["apiLevel"].as_u64().map(|n| n as u32),
+                assemble_task: str_(&a["assembleTaskName"])?,
+                apk_listing: file(&a["assembleTaskOutputListingFile"]),
+                bundle_task: str_(&a["bundleInfo"]["bundleTaskName"]),
+                bundle_listing: file(&a["bundleInfo"]["bundleTaskOutputListingFile"]),
+                name,
+            })
+        })
+        .collect();
+    Module {
+        path: str_(&basic["path"]).unwrap_or_default(),
+        kind: str_(&basic["projectType"]).unwrap_or_default(),
+        namespace: str_(&android["namespace"]),
+        variants,
+        sources,
+        res: files(&sp["resDirectories"]),
+        manifest: file(&sp["manifestFile"]),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn data(module: &str, model: &str) -> Value {
+        let p = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/data/model")
+            .join(module)
+            .join(format!("{model}.json"));
+        serde_json::from_slice(&fs::read(p).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn app_module_from_dumps() {
+        let dsl = data("app", "AndroidDsl");
+        let m = parse_module(
+            &data("app", "BasicAndroidProject"),
+            &data("app", "AndroidProject"),
+            Some(&dsl),
+        );
+        assert_eq!((m.path.as_str(), m.kind.as_str()), (":app", "APPLICATION"));
+        assert_eq!(m.namespace.as_deref(), Some("dev.kiln.multi"));
+        let names: Vec<_> = m.variants.iter().map(|v| v.name.as_str()).collect();
+        assert_eq!(
+            names,
+            ["freeDebug", "paidDebug", "freeRelease", "paidRelease"]
+        );
+        let v = m.default_variant().unwrap();
+        assert_eq!(v.name, "freeDebug");
+        assert!(v.debuggable && v.signed);
+        assert_eq!(v.application_id.as_deref(), Some("dev.kiln.multi.free"));
+        assert_eq!(v.min_sdk, Some(26));
+        assert_eq!(v.assemble_task, "assembleFreeDebug");
+        assert!(v.apk_listing.as_ref().unwrap().ends_with(
+            "app/build/intermediates/apk_ide_redirect_file/freeDebug/createFreeDebugApkListingFileRedirect/redirect.txt"
+        ));
+        assert_eq!(v.bundle_task.as_deref(), Some("bundleFreeDebug"));
+        assert!(
+            v.bundle_listing
+                .as_ref()
+                .unwrap()
+                .ends_with("createFreeDebugBundleListingFileRedirect/redirect.txt")
+        );
+        let r = m.variant("paidRelease").unwrap();
+        assert!(!r.debuggable && !r.signed);
+        assert_eq!(r.application_id.as_deref(), Some("dev.kiln.multi"));
+        assert!(m.sources.iter().any(|s| s.ends_with("app/src/main/java")));
+        assert!(m.sources.iter().any(|s| s.ends_with("app/src/main/kotlin")));
+        assert!(m.res[0].ends_with("app/src/main/res"));
+        assert!(
+            m.manifest
+                .unwrap()
+                .ends_with("app/src/main/AndroidManifest.xml")
+        );
+    }
+
+    #[test]
+    fn library_module_has_no_outputs_to_install() {
+        let m = parse_module(
+            &data("core", "BasicAndroidProject"),
+            &data("core", "AndroidProject"),
+            None,
+        );
+        assert_eq!((m.path.as_str(), m.kind.as_str()), (":core", "LIBRARY"));
+        let v = m.default_variant().unwrap();
+        assert_eq!((v.name.as_str(), v.debuggable), ("debug", true));
+        assert_eq!(
+            (v.apk_listing.as_ref(), v.bundle_task.as_ref()),
+            (None, None)
+        );
+    }
+
+    #[test]
+    fn model_lines() {
+        assert_eq!(
+            parse_model_line("KILN-MODEL :app AndroidProject /p/a b/AndroidProject.json"),
+            Some((
+                ":app".into(),
+                "AndroidProject".into(),
+                "/p/a b/AndroidProject.json".into()
+            ))
+        );
+        assert_eq!(parse_model_line("KILN-MODEL-ERROR :app x"), None);
+    }
+
+    #[test]
+    fn stale_when_a_build_file_changes() {
+        let root = std::env::temp_dir().join(format!("kiln-sync-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(root.join("app/build")).unwrap();
+        fs::create_dir_all(root.join("gradle")).unwrap();
+        fs::write(root.join("settings.gradle.kts"), "include(\":app\")").unwrap();
+        fs::write(root.join("app/build.gradle.kts"), "plugins {}").unwrap();
+        fs::write(root.join("app/build/x.gradle"), "ignored").unwrap();
+        fs::write(root.join("gradle/libs.versions.toml"), "").unwrap();
+        let paths: Vec<_> = stamps(&root).into_iter().map(|s| s.path).collect();
+        assert_eq!(
+            paths,
+            [
+                "app/build.gradle.kts",
+                "gradle/libs.versions.toml",
+                "settings.gradle.kts"
+            ]
+        );
+
+        assert_eq!(state(&root).0, State::NeverSynced);
+        let saved = Saved {
+            model: Some(Model::default()),
+            files: stamps(&root),
+            failed: None,
+        };
+        save(&root, &saved).unwrap();
+        assert_eq!(state(&root).0, State::Synced);
+
+        // Same bytes, new mtime (touch): stale.
+        let f = fs::File::options()
+            .write(true)
+            .open(root.join("app/build.gradle.kts"))
+            .unwrap();
+        f.set_modified(SystemTime::now() + std::time::Duration::from_secs(5))
+            .unwrap();
+        assert_eq!(state(&root).0, State::Stale);
+        assert!(state(&root).0.needs_sync());
+
+        // A failed sync keeps the last good model, and it still needs a sync.
+        let failed = Saved {
+            failed: Some("boom".into()),
+            files: stamps(&root),
+            ..saved.clone()
+        };
+        save(&root, &failed).unwrap();
+        let (s, model) = state(&root);
+        assert_eq!(s, State::Failed("boom".into()));
+        assert!(s.needs_sync() && model.is_some());
+        save(
+            &root,
+            &Saved {
+                files: stamps(&root),
+                ..saved
+            },
+        )
+        .unwrap();
+        assert_eq!(state(&root).0, State::Synced);
+        fs::write(root.join("local.properties"), "sdk.dir=/x").unwrap();
+        assert_eq!(state(&root).0, State::Stale);
+        let _ = fs::remove_dir_all(&root);
+    }
+}

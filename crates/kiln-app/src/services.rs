@@ -162,7 +162,7 @@ impl Services {
                 };
                 let _ = tx.send(Ev::BuildLine { text: raw.to_string(), task, problem });
             };
-            let res = ops::run(&ctx, serial.as_deref(), &cancel, &mut on_line).map(|r| RunSummary {
+            let res = ops::run(&ctx, &Default::default(), serial.as_deref(), &cancel, &mut on_line).map(|r| RunSummary {
                 success: r.build.success,
                 cancelled: r.build.cancelled,
                 duration_ms: r.build.duration_ms,

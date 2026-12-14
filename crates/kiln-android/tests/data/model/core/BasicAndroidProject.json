@@ -1,0 +1,63 @@
+{
+ "path": ":core",
+ "projectType": "LIBRARY",
+ "mainSourceSet": {
+  "sourceProvider": {
+   "name": "main",
+   "manifestFile": {
+    "absolute": true,
+    "absolutePath": "/p/core/src/main/AndroidManifest.xml",
+    "canonicalPath": "/p/core/src/main/AndroidManifest.xml",
+    "name": "AndroidManifest.xml",
+    "path": "/p/core/src/main/AndroidManifest.xml"
+   },
+   "javaDirectories": [
+    {
+     "absolute": true,
+     "absolutePath": "/p/core/src/main/java",
+     "canonicalPath": "/p/core/src/main/java",
+     "name": "java",
+     "path": "/p/core/src/main/java"
+    }
+   ],
+   "kotlinDirectories": [
+    {
+     "absolute": true,
+     "absolutePath": "/p/core/src/main/java",
+     "canonicalPath": "/p/core/src/main/java",
+     "name": "java",
+     "path": "/p/core/src/main/java"
+    },
+    {
+     "absolute": true,
+     "absolutePath": "/p/core/src/main/kotlin",
+     "canonicalPath": "/p/core/src/main/kotlin",
+     "name": "kotlin",
+     "path": "/p/core/src/main/kotlin"
+    }
+   ],
+   "resDirectories": [
+    {
+     "absolute": true,
+     "absolutePath": "/p/core/src/main/res",
+     "canonicalPath": "/p/core/src/main/res",
+     "name": "res",
+     "path": "/p/core/src/main/res"
+    }
+   ]
+  }
+ },
+ "variants": [
+  {
+   "name": "debug",
+   "buildType": "debug",
+   "productFlavors": []
+  },
+  {
+   "name": "release",
+   "buildType": "release",
+   "productFlavors": []
+  }
+ ],
+ "buildName": "n/a"
+}

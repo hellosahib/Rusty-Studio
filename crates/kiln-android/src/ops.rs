@@ -10,7 +10,7 @@ use kiln_trace::Trace;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
-use crate::{Ctx, adb, build};
+use crate::{Ctx, adb, build, sync};
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct RunReport {
@@ -83,20 +83,51 @@ fn traced_build(
     Ok(result)
 }
 
-/// Build only, traced.
+/// Sync first unless the model is synced (spec: Build and Run do). A failed sync stops the
+/// build only when there is no last good model to build with.
+fn traced_sync(
+    ctx: &Ctx,
+    trace: &mut Trace,
+    cancel: &AtomicBool,
+    on_line: &mut dyn FnMut(&str, &build::Line),
+) -> anyhow::Result<()> {
+    let start = SystemTime::now();
+    let Some(r) = sync::ensure(ctx, cancel, on_line)? else {
+        return Ok(());
+    };
+    trace.span(
+        "sync",
+        "kiln",
+        start,
+        SystemTime::now(),
+        json!({ "command": r.command, "success": r.success }),
+    );
+    if !r.success && r.model.is_none() && !cancel.load(Ordering::Relaxed) {
+        let why: Vec<_> = r.problems.iter().map(|p| p.message.as_str()).collect();
+        bail!("sync failed (log {}): {}", r.log.display(), why.join("\n"));
+    }
+    Ok(())
+}
+
+/// Build only, traced: `opts` picks module, variant and APK or AAB (defaults: the app module,
+/// its first debuggable variant, APK).
 pub fn build(
     ctx: &Ctx,
+    opts: &build::Opts,
     cancel: &AtomicBool,
     on_line: &mut dyn FnMut(&str, &build::Line),
 ) -> anyhow::Result<(build::BuildResult, Option<PathBuf>)> {
     let mut trace = Trace::new();
-    let result = traced_build(ctx, &build::Opts::default(), &mut trace, cancel, on_line)?;
+    traced_sync(ctx, &mut trace, cancel, on_line)?;
+    let result = traced_build(ctx, opts, &mut trace, cancel, on_line)?;
     Ok((result, trace.write(&ctx.project.root).ok()))
 }
 
-/// Build for the device, install (skipping when unchanged), launch; one trace for all.
+/// Build the APK of `opts`' module and variant for the device, install (skipping when
+/// unchanged), launch; one trace for all.
 pub fn run(
     ctx: &Ctx,
+    opts: &build::Opts,
     serial: Option<&str>,
     cancel: &AtomicBool,
     on_line: &mut dyn FnMut(&str, &build::Line),
@@ -104,11 +135,14 @@ pub fn run(
     let device = pick_device(ctx, serial)?;
     let opts = build::Opts {
         task: None,
+        kind: build::OutputKind::Apk,
         device_api: device.api,
         device_abi: device.abi.clone(),
+        ..opts.clone()
     };
     let mut trace = Trace::new();
-    let result = steps(ctx, &device.serial, &opts, &mut trace, cancel, on_line);
+    let result = traced_sync(ctx, &mut trace, cancel, on_line)
+        .and_then(|()| steps(ctx, &device.serial, &opts, &mut trace, cancel, on_line));
     // Written on failure too: the trace shows where it stopped.
     let path = trace.write(&ctx.project.root).ok();
     let mut report = result?;

@@ -1,0 +1,15 @@
+{
+ "groupId": "multi",
+ "buildTypes": [
+  {
+   "name": "debug",
+   "debuggable": true,
+   "minifyEnabled": false
+  },
+  {
+   "name": "release",
+   "debuggable": false,
+   "minifyEnabled": false
+  }
+ ]
+}

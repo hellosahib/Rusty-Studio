@@ -44,7 +44,7 @@ fn main() -> anyhow::Result<()> {
             });
         }
         let t = Instant::now();
-        let (r, trace) = ops::build(&ctx, &cancel, &mut |l, p| {
+        let (r, trace) = ops::build(&ctx, &Default::default(), &cancel, &mut |l, p| {
             if l.starts_with("AGPBI") || matches!(p, Line::DaemonStarted | Line::Daemon(_)) {
                 println!("  | {l}");
             }
@@ -68,7 +68,7 @@ fn main() -> anyhow::Result<()> {
     for label in ["first", "second"] {
         let (mut daemon, mut started) = (None, false);
         let t = Instant::now();
-        let r = ops::run(&ctx, None, &cancel, &mut |_, l| match l {
+        let r = ops::run(&ctx, &Default::default(), None, &cancel, &mut |_, l| match l {
             Line::Daemon(p) => daemon = Some(*p),
             Line::DaemonStarted => started = true,
             _ => {}

@@ -1,0 +1,40 @@
+{
+ "namespace": "dev.kiln.core",
+ "androidTestNamespace": "dev.kiln.core.test",
+ "variants": [
+  {
+   "name": "debug",
+   "displayName": "debug",
+   "mainArtifact": {
+    "minSdkVersion": {
+     "apiLevel": 26,
+     "codename": null
+    },
+    "signingConfigName": null,
+    "applicationId": null,
+    "bundleInfo": null,
+    "assembleTaskName": "assembleDebug",
+    "assembleTaskOutputListingFile": null,
+    "signed": false,
+    "compileTaskName": "compileDebugSources"
+   }
+  },
+  {
+   "name": "release",
+   "displayName": "release",
+   "mainArtifact": {
+    "minSdkVersion": {
+     "apiLevel": 26,
+     "codename": null
+    },
+    "signingConfigName": null,
+    "applicationId": null,
+    "bundleInfo": null,
+    "assembleTaskName": "assembleRelease",
+    "assembleTaskOutputListingFile": null,
+    "signed": false,
+    "compileTaskName": "compileReleaseSources"
+   }
+  }
+ ]
+}

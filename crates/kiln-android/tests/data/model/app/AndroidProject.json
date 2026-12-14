@@ -1,0 +1,166 @@
+{
+ "namespace": "dev.kiln.multi",
+ "androidTestNamespace": "dev.kiln.multi.test",
+ "variants": [
+  {
+   "name": "freeDebug",
+   "displayName": "free-debug",
+   "mainArtifact": {
+    "minSdkVersion": {
+     "apiLevel": 26,
+     "codename": null
+    },
+    "signingConfigName": "debug",
+    "applicationId": "dev.kiln.multi.free",
+    "bundleInfo": {
+     "bundleTaskName": "bundleFreeDebug",
+     "bundleTaskOutputListingFile": {
+      "absolute": true,
+      "absolutePath": "/p/app/build/intermediates/bundle_ide_redirect_file/freeDebug/createFreeDebugBundleListingFileRedirect/redirect.txt",
+      "canonicalPath": "/p/app/build/intermediates/bundle_ide_redirect_file/freeDebug/createFreeDebugBundleListingFileRedirect/redirect.txt",
+      "name": "redirect.txt",
+      "path": "/p/app/build/intermediates/bundle_ide_redirect_file/freeDebug/createFreeDebugBundleListingFileRedirect/redirect.txt"
+     },
+     "apkFromBundleTaskName": "extractApksForFreeDebug",
+     "apkFromBundleTaskOutputListingFile": {
+      "absolute": true,
+      "absolutePath": "/p/app/build/intermediates/apk_from_bundle_ide_redirect_file/freeDebug/createFreeDebugApksFromBundleListingFileRedirect/redirect.txt",
+      "canonicalPath": "/p/app/build/intermediates/apk_from_bundle_ide_redirect_file/freeDebug/createFreeDebugApksFromBundleListingFileRedirect/redirect.txt",
+      "name": "redirect.txt",
+      "path": "/p/app/build/intermediates/apk_from_bundle_ide_redirect_file/freeDebug/createFreeDebugApksFromBundleListingFileRedirect/redirect.txt"
+     }
+    },
+    "assembleTaskName": "assembleFreeDebug",
+    "assembleTaskOutputListingFile": {
+     "absolute": true,
+     "absolutePath": "/p/app/build/intermediates/apk_ide_redirect_file/freeDebug/createFreeDebugApkListingFileRedirect/redirect.txt",
+     "canonicalPath": "/p/app/build/intermediates/apk_ide_redirect_file/freeDebug/createFreeDebugApkListingFileRedirect/redirect.txt",
+     "name": "redirect.txt",
+     "path": "/p/app/build/intermediates/apk_ide_redirect_file/freeDebug/createFreeDebugApkListingFileRedirect/redirect.txt"
+    },
+    "signed": true,
+    "compileTaskName": "compileFreeDebugSources"
+   }
+  },
+  {
+   "name": "paidDebug",
+   "displayName": "paid-debug",
+   "mainArtifact": {
+    "minSdkVersion": {
+     "apiLevel": 26,
+     "codename": null
+    },
+    "signingConfigName": "debug",
+    "applicationId": "dev.kiln.multi",
+    "bundleInfo": {
+     "bundleTaskName": "bundlePaidDebug",
+     "bundleTaskOutputListingFile": {
+      "absolute": true,
+      "absolutePath": "/p/app/build/intermediates/bundle_ide_redirect_file/paidDebug/createPaidDebugBundleListingFileRedirect/redirect.txt",
+      "canonicalPath": "/p/app/build/intermediates/bundle_ide_redirect_file/paidDebug/createPaidDebugBundleListingFileRedirect/redirect.txt",
+      "name": "redirect.txt",
+      "path": "/p/app/build/intermediates/bundle_ide_redirect_file/paidDebug/createPaidDebugBundleListingFileRedirect/redirect.txt"
+     },
+     "apkFromBundleTaskName": "extractApksForPaidDebug",
+     "apkFromBundleTaskOutputListingFile": {
+      "absolute": true,
+      "absolutePath": "/p/app/build/intermediates/apk_from_bundle_ide_redirect_file/paidDebug/createPaidDebugApksFromBundleListingFileRedirect/redirect.txt",
+      "canonicalPath": "/p/app/build/intermediates/apk_from_bundle_ide_redirect_file/paidDebug/createPaidDebugApksFromBundleListingFileRedirect/redirect.txt",
+      "name": "redirect.txt",
+      "path": "/p/app/build/intermediates/apk_from_bundle_ide_redirect_file/paidDebug/createPaidDebugApksFromBundleListingFileRedirect/redirect.txt"
+     }
+    },
+    "assembleTaskName": "assemblePaidDebug",
+    "assembleTaskOutputListingFile": {
+     "absolute": true,
+     "absolutePath": "/p/app/build/intermediates/apk_ide_redirect_file/paidDebug/createPaidDebugApkListingFileRedirect/redirect.txt",
+     "canonicalPath": "/p/app/build/intermediates/apk_ide_redirect_file/paidDebug/createPaidDebugApkListingFileRedirect/redirect.txt",
+     "name": "redirect.txt",
+     "path": "/p/app/build/intermediates/apk_ide_redirect_file/paidDebug/createPaidDebugApkListingFileRedirect/redirect.txt"
+    },
+    "signed": true,
+    "compileTaskName": "compilePaidDebugSources"
+   }
+  },
+  {
+   "name": "freeRelease",
+   "displayName": "free-release",
+   "mainArtifact": {
+    "minSdkVersion": {
+     "apiLevel": 26,
+     "codename": null
+    },
+    "signingConfigName": null,
+    "applicationId": "dev.kiln.multi.free",
+    "bundleInfo": {
+     "bundleTaskName": "bundleFreeRelease",
+     "bundleTaskOutputListingFile": {
+      "absolute": true,
+      "absolutePath": "/p/app/build/intermediates/bundle_ide_redirect_file/freeRelease/createFreeReleaseBundleListingFileRedirect/redirect.txt",
+      "canonicalPath": "/p/app/build/intermediates/bundle_ide_redirect_file/freeRelease/createFreeReleaseBundleListingFileRedirect/redirect.txt",
+      "name": "redirect.txt",
+      "path": "/p/app/build/intermediates/bundle_ide_redirect_file/freeRelease/createFreeReleaseBundleListingFileRedirect/redirect.txt"
+     },
+     "apkFromBundleTaskName": "extractApksForFreeRelease",
+     "apkFromBundleTaskOutputListingFile": {
+      "absolute": true,
+      "absolutePath": "/p/app/build/intermediates/apk_from_bundle_ide_redirect_file/freeRelease/createFreeReleaseApksFromBundleListingFileRedirect/redirect.txt",
+      "canonicalPath": "/p/app/build/intermediates/apk_from_bundle_ide_redirect_file/freeRelease/createFreeReleaseApksFromBundleListingFileRedirect/redirect.txt",
+      "name": "redirect.txt",
+      "path": "/p/app/build/intermediates/apk_from_bundle_ide_redirect_file/freeRelease/createFreeReleaseApksFromBundleListingFileRedirect/redirect.txt"
+     }
+    },
+    "assembleTaskName": "assembleFreeRelease",
+    "assembleTaskOutputListingFile": {
+     "absolute": true,
+     "absolutePath": "/p/app/build/intermediates/apk_ide_redirect_file/freeRelease/createFreeReleaseApkListingFileRedirect/redirect.txt",
+     "canonicalPath": "/p/app/build/intermediates/apk_ide_redirect_file/freeRelease/createFreeReleaseApkListingFileRedirect/redirect.txt",
+     "name": "redirect.txt",
+     "path": "/p/app/build/intermediates/apk_ide_redirect_file/freeRelease/createFreeReleaseApkListingFileRedirect/redirect.txt"
+    },
+    "signed": false,
+    "compileTaskName": "compileFreeReleaseSources"
+   }
+  },
+  {
+   "name": "paidRelease",
+   "displayName": "paid-release",
+   "mainArtifact": {
+    "minSdkVersion": {
+     "apiLevel": 26,
+     "codename": null
+    },
+    "signingConfigName": null,
+    "applicationId": "dev.kiln.multi",
+    "bundleInfo": {
+     "bundleTaskName": "bundlePaidRelease",
+     "bundleTaskOutputListingFile": {
+      "absolute": true,
+      "absolutePath": "/p/app/build/intermediates/bundle_ide_redirect_file/paidRelease/createPaidReleaseBundleListingFileRedirect/redirect.txt",
+      "canonicalPath": "/p/app/build/intermediates/bundle_ide_redirect_file/paidRelease/createPaidReleaseBundleListingFileRedirect/redirect.txt",
+      "name": "redirect.txt",
+      "path": "/p/app/build/intermediates/bundle_ide_redirect_file/paidRelease/createPaidReleaseBundleListingFileRedirect/redirect.txt"
+     },
+     "apkFromBundleTaskName": "extractApksForPaidRelease",
+     "apkFromBundleTaskOutputListingFile": {
+      "absolute": true,
+      "absolutePath": "/p/app/build/intermediates/apk_from_bundle_ide_redirect_file/paidRelease/createPaidReleaseApksFromBundleListingFileRedirect/redirect.txt",
+      "canonicalPath": "/p/app/build/intermediates/apk_from_bundle_ide_redirect_file/paidRelease/createPaidReleaseApksFromBundleListingFileRedirect/redirect.txt",
+      "name": "redirect.txt",
+      "path": "/p/app/build/intermediates/apk_from_bundle_ide_redirect_file/paidRelease/createPaidReleaseApksFromBundleListingFileRedirect/redirect.txt"
+     }
+    },
+    "assembleTaskName": "assemblePaidRelease",
+    "assembleTaskOutputListingFile": {
+     "absolute": true,
+     "absolutePath": "/p/app/build/intermediates/apk_ide_redirect_file/paidRelease/createPaidReleaseApkListingFileRedirect/redirect.txt",
+     "canonicalPath": "/p/app/build/intermediates/apk_ide_redirect_file/paidRelease/createPaidReleaseApkListingFileRedirect/redirect.txt",
+     "name": "redirect.txt",
+     "path": "/p/app/build/intermediates/apk_ide_redirect_file/paidRelease/createPaidReleaseApkListingFileRedirect/redirect.txt"
+    },
+    "signed": false,
+    "compileTaskName": "compilePaidReleaseSources"
+   }
+  }
+ ]
+}

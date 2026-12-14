@@ -173,12 +173,12 @@ pub fn exec(ctx: &Ctx, call: Call) -> Outcome {
         }
         Call::Build => {
             let _busy = BUSY.lock().unwrap_or_else(|e| e.into_inner());
-            let (b, trace) = ops::build(ctx, &cancel, quiet)?;
+            let (b, trace) = ops::build(ctx, &build::Opts::default(), &cancel, quiet)?;
             Ok((build_summary(&b, trace.as_deref()), !b.success))
         }
         Call::InstallAndRun { serial } => {
             let _busy = BUSY.lock().unwrap_or_else(|e| e.into_inner());
-            let r = ops::run(ctx, serial.as_deref(), &cancel, quiet)?;
+            let r = ops::run(ctx, &build::Opts::default(), serial.as_deref(), &cancel, quiet)?;
             let ok = r.build.success && r.launch.is_some();
             let v = json!({
                 "build": build_summary(&r.build, r.trace.as_deref()),
