@@ -655,6 +655,9 @@ impl Workspace {
         let errors = self.problems.iter().filter(|p| p.severity == Severity::Error).count();
         self.status = Status::Failed(errors.max(1));
         self.pane = Pane::Problems;
+        for p in &self.problems {
+            eprintln!("kiln-app: problem {}", problem_place(p, self.root.as_deref()));
+        }
         if let Some(p) = self.problems.iter().find(|p| p.severity == Severity::Error && p.file.is_some()).cloned() {
             self.open_problem(&p, window, cx);
         }
@@ -686,7 +689,7 @@ impl Workspace {
                 return self.finish(false, cx);
             }
             if !b.success && !matches!(done, Done::Test(_)) {
-                eprintln!("kiln-app: {:?} build failed ({} problems)", self.job, self.problems.len());
+                eprintln!("kiln-app: {:?} failed: the build failed", self.job);
                 self.failed(window, cx);
                 return self.finish(false, cx);
             }
@@ -717,7 +720,7 @@ impl Workspace {
                 };
                 let detail = format!("{passed} passed · {failed} failed{}", if skipped > 0 { format!(" · {skipped} skipped") } else { String::new() });
                 eprintln!("kiln-app: tests {} {title}: {detail}", r.task);
-                for l in self.tests.iter().filter(|l| l.starts_with('✗')) {
+                for l in self.tests.iter().filter(|l| !l.starts_with('✓')).take(12) {
                     eprintln!("kiln-app: {l}");
                 }
                 self.status = Status::Done { ok, title: title.into(), detail };
