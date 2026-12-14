@@ -1,0 +1,9 @@
+/target
+/target-*
+/reference/
+.kiln/
+fixtures/**/build/
+fixtures/**/.gradle/
+fixtures/**/.kotlin/
+fixtures/**/local.properties
+.DS_Store

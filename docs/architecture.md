@@ -1,0 +1,136 @@
+# Kiln architecture (v1 vertical slice)
+
+Kiln is a native Rust shell over the Android toolchain. Every heavy piece (gradlew, the Gradle
+and Kotlin daemons, adb logcat, the emulator) is a supervised child process; nothing JVM-based
+runs in Kiln's address space. This document is the contract between the crates. The public
+signatures live in each crate's `lib.rs`; change them only through the tech lead.
+
+## Crates and dependencies
+
+```
+kiln-proc     supervisor, ledger, stop ladders, memory (no Kiln deps)
+kiln-trace    init script, KILN-TASK parsing, Chrome-trace writer (no Kiln deps)
+kiln-android  env (SDK, JDK), project, build, adb, logcat, emulator, ops  -> proc, trace
+kiln-mcp      MCP over stdio and loopback HTTP                            -> android, proc, trace
+kiln-cli      the `kiln` binary                                           -> android, mcp, proc, trace
+kiln-app      the `kiln-app` binary (gpui)                                -> android, mcp, proc
+```
+
+No async runtime. Children are driven with `std::process` and one reader thread per pipe;
+results reach the UI over channels. A tokio runtime would add threads and memory for nothing
+this slice needs (see `docs/decisions.md`).
+
+## Process model (`kiln-proc`)
+
+- `Supervisor::spawn(kind, cmd)` makes the child lead its own process group
+  (`CommandExt::process_group(0)`), pipes stdin so the child sees EOF if Kiln dies, and writes the
+  ledger entry before returning.
+- Ledger: `~/Library/Application Support/Kiln/ledger.json`, a JSON array of `Entry {kind, pid,
+  start_time, exe, argv, cwd, owner}`. `start_time` comes from `proc_pidinfo(PROC_PIDTBSDINFO)`.
+  Every read-modify-write holds `flock` on the file, because the CLI, the app and `kiln mcp` share
+  it.
+- On `open`, entries that still match a live `(pid, start_time)` and whose owner is dead are
+  reaped: persistent kinds (GradleDaemon, KotlinDaemon, Emulator) are adopted by the new owner,
+  everything else is stopped. Entries that do not match are dropped. A pid alone never proves
+  ownership.
+- Stop ladders: gradlew SIGINT, 10 s, SIGKILL; others SIGTERM, 3 s, SIGKILL; signals go to the
+  process group when the pid leads one.
+- Gradle daemons leave gradlew's process group. The init script prints `KILN-DAEMON <pid>`; when
+  the same build printed "Starting a Gradle Daemon", Kiln adopts that pid. A Kotlin compile daemon
+  is adopted when a `KotlinCompileDaemon` pid appears during a build that was not there before it.
+  Kiln stops daemons only by ledger pid, never with `gradlew --stop`.
+- Memory: `footprint(pid)` (phys_footprint via `proc_pid_rusage`) and `rss(pid)`.
+
+## Environment (`kiln-android::env`)
+
+- SDK: `local.properties` `sdk.dir`, then `ANDROID_HOME`/`ANDROID_SDK_ROOT`, then
+  `~/Library/Android/sdk`.
+- Gradle's JDK, first hit wins: `gradle/gradle-daemon-jvm.properties`, `org.gradle.java.home`,
+  `.idea/gradle.xml` `gradleJvm`, `/usr/libexec/java_home -v 21`, then `-v 17` with a warning.
+  Each candidate's major version is read from its `release` file: on this Mac `java_home -v 21`
+  exits 0 and prints a JDK 17 home.
+- Children get the login-shell environment (`$SHELL -l -i -c '/usr/bin/env -0'`, 5 s timeout),
+  plus `JAVA_HOME` and `ANDROID_HOME`. It is never stored or logged.
+
+## Build (`kiln-android::build`)
+
+```
+<root>/gradlew --console=plain -Pandroid.injected.invoked.from.ide=true \
+  [-Pandroid.injected.build.api=<n> -Pandroid.injected.build.abi=<abi>] \
+  --configuration-cache --build-cache --init-script <cache>/kiln.init.gradle.kts :app:assembleDebug
+```
+
+- Output is parsed line by line as it arrives. Problems come from AGPBI JSON (0-based, +1),
+  kotlinc `e:`/`w: file://…:l:c`, aapt2 `ERROR: …:l:c-c: AAPT: error:`, and javac `X.java:l:
+  error:`. The AGPBI twin wins over its plain echo.
+- If the configuration cache is rejected, Kiln retries once without it and records that.
+- The full log spills to `~/Library/Caches/Kiln/projects/<hash>/build-logs/<ts>.log`. The result
+  is saved to `<root>/.kiln/last-build.json` so that MCP `diagnostics` works across processes.
+- `org.gradle.jvmargs` is never touched, so Kiln reuses the terminal's daemon.
+- APKs come from the redirect file `app/build/intermediates/apk_ide_redirect_file/<variant>/
+  create<Variant>ApkListingFileRedirect/redirect.txt` → `output-metadata.json`.
+
+## Install, launch, logcat (`kiln-android::adb`, `::logcat`)
+
+- Devices: `adb devices -l`, plus `getprop ro.build.version.sdk` and `ro.product.cpu.abilist`.
+- Install skip: `pm path <appId>` lists N paths. For each, `sha256sum` on the device is compared
+  with the local APK of the same file name (base.apk ↔ the single APK). It is skipped only when
+  every path matches and the counts agree; otherwise `adb install -r -t`.
+- Launch: `cmd package resolve-activity --brief -c android.intent.category.LAUNCHER <appId>`
+  (last line), then `am start -W -n <c> -a android.intent.action.MAIN -c
+  android.intent.category.LAUNCHER`, which gives TotalTime, then `pidof`.
+- Logcat: `adb -s <serial> logcat -v epoch,uid` through the supervisor (Kind::Logcat), with
+  history, so `KilnHello onCreate` shows even when it was logged before the stream attached.
+  Filtering happens in Kiln: by package pid, re-resolved when a line from an unknown pid arrives
+  after a restart, and by tag and level. The UI keeps a ring buffer of 200,000 entries.
+
+## Tracing (`kiln-trace`)
+
+- `kiln.init.gradle.kts` (from the proven probe) prints `KILN-TASK <path> <startMs> <endMs>
+  <result>` and `KILN-DAEMON <pid>`. It is configuration-cache safe.
+- One run gives one Chrome trace (`{"traceEvents":[{"ph":"X","ts":µs,"dur":µs,…}]}`) holding
+  Kiln's spans (build, install, launch, each with its exact command and RSS) plus every Gradle
+  task on its own track. It is written to `<root>/.kiln/traces/<YYYYmmdd-HHMMSS-mmm>.json`; the
+  newest 50 are kept, and `<root>/.kiln/.gitignore` holds `*`.
+
+## MCP (`kiln-mcp`)
+
+- JSON-RPC 2.0, protocol revision negotiated from `initialize` (Kiln offers 2025-06-18). Methods:
+  `initialize`, `notifications/initialized`, `ping`, `tools/list`, `tools/call`.
+- Tools: `list_devices`, `build`, `install_and_run {serial?}`, `logcat {package|tag, level?,
+  max_lines≤200}`, `diagnostics {max≤50}`, `get_trace {path?}`. Each carries
+  `annotations.readOnlyHint` / `destructiveHint`.
+- Transports: stdio for `kiln mcp`; HTTP POST on `127.0.0.1:<random>` inside the app. Any
+  `Origin` header → 403, `Host` ≠ `127.0.0.1:<port>` → 403, wrong or missing bearer token → 401.
+  The token is 32 random bytes from `/dev/urandom`, hex, in `mcp.json` (0600).
+
+## CLI (`kiln-cli`)
+
+```
+kiln [--project <path>] env | devices | build | run [--serial S]
+kiln logcat [--serial S] [--until <text>] [--timeout <s>]
+kiln trace | emulator start <avd> [--headless] | emulator stop <serial>
+kiln daemons [stop] | mcp [--http]
+```
+
+`--project` defaults to the current directory. Exit code 0 on success. `logcat --until` exits once
+a line containing the text arrives, so scripts and tests terminate.
+
+## App (`kiln-app`)
+
+- gpui 0.3.0 with `runtime_shaders`. One window that matches `reference/design/Main.dc.html`
+  (Apple style; palette in `apple_states.py` `APPLE`).
+  - Toolbar: traffic lights, sidebar toggle, Run/Stop capsule, the module and device picker, a
+    status capsule ("Build Succeeded · 0.70 s"), and the branch.
+  - Navigator: a floating rounded panel with the file tree.
+  - Editor: tabs, breadcrumb, line numbers, tree-sitter Kotlin highlighting, edit and save
+    (Cmd-S, atomic: temp file + rename).
+  - Console: a segmented Logcat / Build / Problems.
+  - Footer: branch, problem count, launch time, and one memory chip per child (Gradle daemon,
+    Kotlin daemon, emulator, logcat).
+- The right panel stays closed (reserved for previews).
+- States from the design: building (progress in the capsule, Stop active), failed (Problems
+  badge), no device, and welcome.
+- `--project <path>` opens a project; `--run` builds and runs on start (for scripted end-to-end
+  checks). The app also starts the MCP HTTP server.
+- Work runs on background threads; the UI thread only drains channels.

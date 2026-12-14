@@ -1,0 +1,16 @@
+[package]
+name = "kiln-android"
+description = "SDK and JDK detection, Gradle builds, adb install and launch, logcat, emulator"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+kiln-proc.workspace = true
+kiln-trace.workspace = true
+anyhow.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true

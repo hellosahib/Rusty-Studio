@@ -1,0 +1,30 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[workspace.dependencies]
+kiln-proc = { path = "crates/kiln-proc" }
+kiln-trace = { path = "crates/kiln-trace" }
+kiln-android = { path = "crates/kiln-android" }
+kiln-mcp = { path = "crates/kiln-mcp" }
+anyhow = "1"
+libc = "0.2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[workspace.lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+
+[profile.release]
+panic = "abort"      # spec: a caught panic could leave shared state half-changed
+lto = "thin"
+codegen-units = 4
+strip = true

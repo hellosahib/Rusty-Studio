@@ -1,0 +1,22 @@
+[package]
+name = "kiln-app"
+description = "Kiln desktop app (gpui)"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "kiln-app"
+path = "src/main.rs"
+
+[dependencies]
+kiln-android.workspace = true
+kiln-mcp.workspace = true
+kiln-proc.workspace = true
+anyhow.workspace = true
+gpui = "0.3.0"
+# runtime_shaders: this Mac's Xcode has no Metal Toolchain; see docs/decisions.md
+gpui_platform = { version = "0.3.0", features = ["runtime_shaders"] }
+
+[lints]
+workspace = true
