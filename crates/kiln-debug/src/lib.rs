@@ -3,9 +3,14 @@
 //!
 //! ```no_run
 //! # fn main() -> anyhow::Result<()> {
-//! use kiln_debug::{Event, Session, Where};
+//! use kiln_debug::{BpState, Event, Session, Where};
 //! let mut s = Session::attach(8700)?; // the VM is now suspended
-//! s.set_breakpoint(&Where::File("MainActivity.kt".into()), 10)?;
+//! let at = Where::File { name: "MainActivity.kt".into(), package: Some("dev.kiln.multi".into()) };
+//! match s.set_breakpoint(&at, 10)?.state {
+//!     BpState::Pending => println!("pending: no loaded class compiled from MainActivity.kt yet"),
+//!     BpState::NoCode { nearest } => println!("no code on line 10 (nearest: {nearest:?})"),
+//!     BpState::Set { locations } => println!("{locations} location(s)"),
+//! }
 //! s.resume()?;
 //! if let Some(Event::BreakpointHit { thread, .. }) = s.next_event(None)? {
 //!     let frames = s.frames(thread)?;
@@ -41,13 +46,58 @@ const MOD_SOURCE_NAME_MATCH: u8 = 12;
 /// Step into skips these, as IDEs do by default.
 const STEP_EXCLUDES: &[&str] = &["java.*", "javax.*", "sun.*", "jdk.*", "android.*", "androidx.*", "kotlin.*", "dalvik.*", "libcore.*", "com.android.*"];
 
-
-/// Where a line breakpoint goes: a source file name (`MainActivity.kt`) or a class
-/// (`dev.kiln.multi.MainActivity`, which also covers its nested classes).
+/// Where a line breakpoint goes: a source file or a class (`dev.kiln.multi.MainActivity`, which
+/// also covers its nested classes).
 #[derive(Debug, Clone, PartialEq)]
 pub enum Where {
-    File(String),
+    /// `name` is the file name (`MainActivity.kt`). `package` comes from the file's `package`
+    /// line ([`package_of`]); every loaded class in exactly that package is a candidate, which
+    /// covers other classes declared in the file, `ComposableSingletons$…` and `@file:JvmName`.
+    /// Without it, loaded classes are found by the file's stem only.
+    File { name: String, package: Option<String> },
     Class(String),
+}
+
+/// A line breakpoint. Its state moves on as classes load: a class from the file that has the
+/// line sets it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Breakpoint {
+    pub at: Where,
+    pub line: i32,
+    pub state: BpState,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum BpState {
+    /// No class compiled from the file (or the named class) has loaded yet.
+    Pending,
+    /// Classes from the file have loaded, but none has code on the line. `nearest` is the
+    /// closest line that has code in them (the later one on a tie).
+    NoCode { nearest: Option<i32> },
+    Set { locations: usize },
+}
+
+impl Breakpoint {
+    pub fn pending(&self) -> bool {
+        self.state == BpState::Pending
+    }
+}
+
+impl BpState {
+    /// The state after one more matching class: `n` locations set in it, `near` its nearest line.
+    fn add(self, n: usize, near: Option<i32>, line: i32) -> BpState {
+        match self {
+            BpState::Set { locations } => BpState::Set { locations: locations + n },
+            _ if n > 0 => BpState::Set { locations: n },
+            BpState::NoCode { nearest } => BpState::NoCode { nearest: nearest_line(nearest.into_iter().chain(near), line) },
+            BpState::Pending => BpState::NoCode { nearest: near },
+        }
+    }
+}
+
+/// The line closest to `target`; on a tie the later one, where execution goes next.
+fn nearest_line(lines: impl IntoIterator<Item = i32>, target: i32) -> Option<i32> {
+    lines.into_iter().filter(|l| *l > 0).min_by_key(|l| ((l - target).abs(), *l < target))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -113,8 +163,9 @@ pub struct Session {
     conn: Conn,
     events: Receiver<Vec<u8>>,
     queue: VecDeque<Event>,
-    /// ClassPrepare request id → the breakpoint it defers.
-    deferred: HashMap<i32, (Where, i32)>,
+    breakpoints: Vec<Breakpoint>,
+    /// ClassPrepare request id → index in `breakpoints`.
+    deferred: HashMap<i32, usize>,
     steps: HashMap<u64, i32>,
     classes: HashMap<u64, Class>,
     dead: bool,
@@ -134,6 +185,7 @@ impl Session {
             conn,
             events,
             queue: VecDeque::new(),
+            breakpoints: Vec::new(),
             deferred: HashMap::new(),
             steps: HashMap::new(),
             classes: HashMap::new(),
@@ -151,20 +203,22 @@ impl Session {
     }
 
     /// Sets a line breakpoint in every loaded class that matches, and defers it for classes not
-    /// loaded yet. Returns how many locations were set now.
-    pub fn set_breakpoint(&mut self, at: &Where, line: i32) -> Result<usize> {
+    /// loaded yet. Returns its state now; [`Session::breakpoints`] has it as later loads set it.
+    pub fn set_breakpoint(&mut self, at: &Where, line: i32) -> Result<Breakpoint> {
+        let idx = self.breakpoints.len();
+        self.breakpoints.push(Breakpoint { at: at.clone(), line, state: BpState::Pending });
         let w = self.conn.w().u8(EV_CLASS_PREPARE).u8(SUSPEND_THREAD);
         let req = match at {
             // SourceNameMatch also catches classes whose names don't follow the file's
             // (`MainActivityKt`, synthetic lambda classes).
-            Where::File(f) => self.set_request(w.i32(1).u8(MOD_SOURCE_NAME_MATCH).str(f)),
+            Where::File { name, .. } => self.set_request(w.i32(1).u8(MOD_SOURCE_NAME_MATCH).str(name)),
             Where::Class(c) => self.set_request(w.i32(1).u8(MOD_CLASS_MATCH).str(c)),
         }?;
-        self.deferred.insert(req, (at.clone(), line));
+        self.deferred.insert(req, idx);
         if let Where::Class(c) = at {
             let w = self.conn.w().u8(EV_CLASS_PREPARE).u8(SUSPEND_THREAD).i32(1).u8(MOD_CLASS_MATCH);
             let req = self.set_request(w.str(&format!("{c}$*")))?;
-            self.deferred.insert(req, (at.clone(), line));
+            self.deferred.insert(req, idx);
         }
 
         let d = self.conn.cmd(1, 3, self.conn.w())?; // AllClasses
@@ -177,11 +231,14 @@ impl Session {
                 candidates.push(id);
             }
         }
-        let mut n = 0;
         for class in candidates {
-            n += self.set_lines_in(class, at, line)?;
+            self.add_class(idx, class)?;
         }
-        Ok(n)
+        Ok(self.breakpoints[idx].clone())
+    }
+
+    pub fn breakpoints(&self) -> &[Breakpoint] {
+        &self.breakpoints
     }
 
     pub fn resume(&mut self) -> Result<()> {
@@ -321,9 +378,9 @@ impl Session {
                         self.queue.push_back(Event::StepDone { thread, location: loc, file, line });
                     }
                     RawEvent::ClassPrepare { req, thread, class, signature } => {
-                        if let Some((at, line)) = self.deferred.get(&req).cloned() {
+                        if let Some(&idx) = self.deferred.get(&req) {
                             self.classes.entry(class).or_default().signature = Some(signature);
-                            self.set_lines_in(class, &at, line)?;
+                            self.add_class(idx, class)?;
                         }
                         resume_thread = Some(thread);
                     }
@@ -367,18 +424,28 @@ impl Session {
         Ok(())
     }
 
+    fn add_class(&mut self, idx: usize, class: u64) -> Result<()> {
+        let Breakpoint { at, line, state } = self.breakpoints[idx].clone();
+        if let Some((n, near)) = self.set_lines_in(class, &at, line)? {
+            self.breakpoints[idx].state = state.add(n, near, line);
+        }
+        Ok(())
+    }
+
     /// Sets the breakpoint at the first code index of `line` in each method of `class` that has
     /// it (a line can sit in several: a method and a lambda body inlined from it).
-    fn set_lines_in(&mut self, class: u64, at: &Where, line: i32) -> Result<usize> {
-        if let Where::File(f) = at
-            && self.source_file(class)?.as_deref() != Some(f.as_str())
+    fn set_lines_in(&mut self, class: u64, at: &Where, line: i32) -> Result<Option<(usize, Option<i32>)>> {
+        if let Where::File { name, .. } = at
+            && self.source_file(class)?.as_deref() != Some(name.as_str())
         {
-            return Ok(0);
+            return Ok(None);
         }
         let ids: Vec<u64> = self.methods(class)?.iter().map(|m| m.id).collect();
-        let mut n = 0;
+        let (mut n, mut near) = (0, None);
         for m in ids {
-            let first = self.lines(class, m)?.iter().filter(|(_, l)| *l == line).map(|(i, _)| *i).min();
+            let lines = self.lines(class, m)?;
+            near = nearest_line(near.into_iter().chain(lines.iter().map(|(_, l)| *l)), line);
+            let first = lines.iter().filter(|(_, l)| *l == line).map(|(i, _)| *i).min();
             if let Some(index) = first {
                 let loc = Location { tag: 1, class, method: m, index };
                 let w = self.conn.w().u8(EV_BREAKPOINT).u8(SUSPEND_ALL).i32(1).u8(MOD_LOCATION_ONLY).location(&loc);
@@ -386,7 +453,7 @@ impl Session {
                 n += 1;
             }
         }
-        Ok(n)
+        Ok(Some((n, near)))
     }
 
     fn signature(&mut self, class: u64) -> Result<String> {
@@ -502,17 +569,50 @@ fn java_name(sig: &str) -> String {
     sig.strip_prefix('L').and_then(|s| s.strip_suffix(';')).map_or(sig.to_string(), |s| s.replace('/', "."))
 }
 
+/// The package a Kotlin or Java source declares, `""` for the default package. Comments and
+/// file annotations (`@file:JvmName`) may precede the `package` line.
+pub fn package_of(source: &str) -> String {
+    let mut in_block = false;
+    for line in source.lines() {
+        let mut l = line.trim();
+        if in_block {
+            let Some((_, rest)) = l.split_once("*/") else { continue };
+            in_block = false;
+            l = rest.trim();
+        }
+        if let Some(rest) = l.strip_prefix("/*") {
+            match rest.split_once("*/") {
+                Some((_, after)) => l = after.trim(),
+                None => {
+                    in_block = true;
+                    continue;
+                }
+            }
+        }
+        if let Some(rest) = l.strip_prefix("package ") {
+            let p = rest.split("//").next().unwrap_or_default();
+            return p.trim().trim_end_matches(';').trim().replace('`', "");
+        }
+        if l.starts_with("import ") || l.contains("class ") || l.starts_with("fun ") {
+            break;
+        }
+    }
+    String::new()
+}
+
 /// Whether a loaded class could hold the breakpoint, by name alone; SourceFile confirms it.
-// ponytail: a file's classes are found by name (Foo, Foo$*, FooKt). A loaded class whose name
-// doesn't start with the file's stem is missed; ClassPrepare still catches ones loaded later.
 fn name_may_match(at: &Where, sig: &str) -> bool {
+    if !sig.starts_with('L') {
+        return false;
+    }
     let name = java_name(sig);
+    let (pkg, simple) = name.rsplit_once('.').unwrap_or(("", &name));
     match at {
         Where::Class(c) => name == *c || name.strip_prefix(c.as_str()).is_some_and(|r| r.starts_with('$')),
-        Where::File(f) => {
-            let stem = f.rsplit_once('.').map_or(f.as_str(), |(s, _)| s);
-            name.rsplit_once('.').map_or(name.as_str(), |(_, s)| s).starts_with(stem)
-        }
+        Where::File { package: Some(p), .. } => pkg == p,
+        // ponytail: without the package only Foo, Foo$*, FooKt match; a class `Bar` in Foo.kt
+        // that is already loaded is missed (one loaded later is still caught on ClassPrepare).
+        Where::File { name: f, package: None } => simple.starts_with(f.rsplit_once('.').map_or(f.as_str(), |(s, _)| s)),
     }
 }
 
@@ -533,15 +633,52 @@ mod tests {
     fn names() {
         assert_eq!(java_name("Ldev/kiln/multi/MainActivity$1;"), "dev.kiln.multi.MainActivity$1");
         assert_eq!(java_name("[I"), "[I");
-        let file = Where::File("MainActivity.kt".into());
+        let file = Where::File { name: "MainActivity.kt".into(), package: None };
         assert!(name_may_match(&file, "Ldev/kiln/multi/MainActivity;"));
         assert!(name_may_match(&file, "Ldev/kiln/multi/MainActivity$$ExternalSyntheticLambda0;"));
         assert!(name_may_match(&file, "LMainActivityKt;"));
         assert!(!name_may_match(&file, "Ldev/kiln/multi/OtherActivity;"));
+        let file = Where::File { name: "MainActivity.kt".into(), package: Some("dev.kiln.multi".into()) };
+        assert!(name_may_match(&file, "Ldev/kiln/multi/Counter;"));
+        assert!(name_may_match(&file, "Ldev/kiln/multi/ComposableSingletons$MainActivityKt;"));
+        assert!(!name_may_match(&file, "Ldev/kiln/multi/ui/Theme;"));
+        assert!(!name_may_match(&file, "Ldev/kiln/Other;"));
+        assert!(!name_may_match(&file, "[Ldev/kiln/multi/Counter;"));
+        let default = Where::File { name: "Main.kt".into(), package: Some(String::new()) };
+        assert!(name_may_match(&default, "LMainKt;"));
+        assert!(!name_may_match(&default, "Ldev/MainKt;"));
         let class = Where::Class("dev.kiln.Foo".into());
         assert!(name_may_match(&class, "Ldev/kiln/Foo;"));
         assert!(name_may_match(&class, "Ldev/kiln/Foo$Bar;"));
         assert!(!name_may_match(&class, "Ldev/kiln/FooBar;"));
+    }
+
+    #[test]
+    fn nearest_line_and_state() {
+        assert_eq!(nearest_line([9, 10, 11, 13, 14, 15, 20], 12), Some(13));
+        assert_eq!(nearest_line([10, 20], 17), Some(20));
+        assert_eq!(nearest_line([10, 20], 13), Some(10));
+        assert_eq!(nearest_line([0, -1, 30], 2), Some(30));
+        assert_eq!(nearest_line([], 5), None);
+        let s = BpState::Pending.add(0, Some(15), 17);
+        assert_eq!(s, BpState::NoCode { nearest: Some(15) });
+        let s = s.add(0, Some(18), 17);
+        assert_eq!(s, BpState::NoCode { nearest: Some(18) });
+        let s = s.add(2, Some(17), 17);
+        assert_eq!(s, BpState::Set { locations: 2 });
+        assert_eq!(s.add(0, Some(3), 17), BpState::Set { locations: 2 });
+        assert_eq!(s.add(1, Some(17), 17), BpState::Set { locations: 3 });
+    }
+
+    #[test]
+    fn package_parse() {
+        let kt = "/* Licence\n * package not.this\n */\n@file:JvmName(\"Utils\")\n\npackage dev.kiln.multi // app\n\nimport x.Y\n";
+        assert_eq!(package_of(kt), "dev.kiln.multi");
+        assert_eq!(package_of("// c\npackage dev.kiln.core;\npublic final class Greeter {}"), "dev.kiln.core");
+        assert_eq!(package_of("package `dev`.`in`.x\n"), "dev.in.x");
+        assert_eq!(package_of("/* a */ package a.b\n"), "a.b");
+        assert_eq!(package_of("import a.B\nclass C\n// package late.one\n"), "");
+        assert_eq!(package_of("fun main() {}\n"), "");
     }
 
     #[test]

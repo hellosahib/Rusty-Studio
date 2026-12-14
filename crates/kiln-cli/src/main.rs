@@ -21,6 +21,7 @@ use kiln_proc::Supervisor;
 mod debug_cmds;
 mod device_cmds;
 mod project_cmds;
+mod ui_cmds;
 
 const USAGE: &str = "usage: kiln [--project <path>] [-v] <command>
   env                                   SDK and JDK Kiln will use
@@ -44,7 +45,13 @@ const USAGE: &str = "usage: kiln [--project <path>] [-v] <command>
   emulator start <avd> [--headless] | emulator stop <serial>
   daemons [stop]                        Kiln-managed processes and their memory
   mcp [--http]                          MCP server on stdio, or on 127.0.0.1
-  debug --port <p> --break <File.kt|class>:<line> [--step over|into|out] [--timeout <s>]";
+  debug --port <p> --break <File.kt|class>:<line> [--step over|into|out] [--timeout <s>]
+  screenshot [--serial S]               JPEG (1280 px, q70) of the screen
+  ui [--serial S]                       clickable and text nodes with bounds
+  tap <x> <y> | swipe <x1> <y1> <x2> <y2> [ms] | type <text> | key <code>   [--serial S]
+  avds                                  AVDs with their details, and which are running
+  logcat --filter <query> [--binary] [--serial S] [--until <text>] [--timeout <s>]
+                                        query: package:mine tag:X -tag:Y level:W text";
 
 /// Enough for gradlew's SIGINT ladder (10 s) to finish.
 const SHUTDOWN: Duration = Duration::from_secs(12);
@@ -174,7 +181,11 @@ fn catch_signals() {
 }
 
 fn main() -> ExitCode {
-    let args = match parse(std::env::args().skip(1).collect()) {
+    let raw: Vec<String> = std::env::args().skip(1).collect();
+    if let Some(code) = ui_cmds::main(&raw) {
+        return code;
+    }
+    let args = match parse(raw) {
         Ok(a) => a,
         Err(e) => {
             eprintln!("kiln: {e}\n{USAGE}");
@@ -218,7 +229,7 @@ fn run(args: Args, root: &Path) -> anyhow::Result<bool> {
     match args.cmd {
         Cmd::Help => Ok(true),
         Cmd::Device(cmd) => device_cmds::run(cmd, &project_cmds::opts(&flags), root, verbose),
-        Cmd::Debug(a) => debug_cmds::run(&a),
+        Cmd::Debug(a) => debug_cmds::run(&a, root),
         Cmd::Env => {
             let e = env::detect(root)?;
             println!("SDK  {}  ({})", e.sdk.display(), e.sdk_source);
