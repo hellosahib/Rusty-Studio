@@ -10,9 +10,12 @@ signatures live in each crate's `lib.rs`; change them only through the tech lead
 ```
 kiln-proc     supervisor, ledger, stop ladders, memory (no Kiln deps)
 kiln-trace    init script, KILN-TASK parsing, Chrome-trace writer (no Kiln deps)
-kiln-android  env (SDK, JDK), project, build, adb, logcat, emulator, ops  -> proc, trace
+kiln-android  env (SDK, JDK), project, sync (model), build, testrun, lint, adb + adbsock,
+              logcat, emulator, avd, device, delta, pairing, sdk, signing, res, xml, ops
+                                                                          -> proc, trace
+kiln-debug    JDWP client: breakpoints, step, frames, locals              (no Kiln deps)
 kiln-mcp      MCP over stdio and loopback HTTP                            -> android, proc, trace
-kiln-cli      the `kiln` binary                                           -> android, mcp, proc, trace
+kiln-cli      the `kiln` binary                                           -> android, debug, mcp, proc, trace
 kiln-app      the `kiln-app` binary (gpui)                                -> android, mcp, proc
 ```
 
@@ -99,21 +102,35 @@ this slice needs (see `docs/decisions.md`).
 
 - JSON-RPC 2.0, protocol revision negotiated from `initialize` (Kiln offers 2025-06-18). Methods:
   `initialize`, `notifications/initialized`, `ping`, `tools/list`, `tools/call`.
-- Tools: `list_devices`, `build`, `install_and_run {serial?}`, `logcat {package|tag, level?,
-  max_lines≤200}`, `diagnostics {max≤50}`, `get_trace {path?}`. Each carries
-  `annotations.readOnlyHint` / `destructiveHint`.
+- Tools (17, `crates/kiln-mcp/src/tools.rs`): `list_devices` (devices and AVDs), `build {module,
+  variant, kind}`, `install_and_run {module, variant, serial}`, `logcat {package|tag|query, level,
+  since, max_lines≤200}`, `diagnostics {max≤50}`, `get_trace`, `start_emulator`, `stop_emulator`
+  (ledger emulators only), `screenshot` (image content), `ui_tree` (≤300 nodes), `tap`, `swipe`,
+  `type_text`, `sync_project`, `run_tests` (≤20 failures), `lint` (≤50 problems),
+  `run_gradle_task`. Each carries readOnly / destructive / idempotent / openWorld hints, and
+  descriptions say device and app text is untrusted.
+- Opt-ins until the app has a confirm click: `--allow-device-input` (tap, swipe, type_text),
+  `--allow-gradle-tasks` (run_gradle_task), `--allow-first-build` (any side-effecting tool on a
+  project with no `.kiln/last-build.json`). A refusal names the flag.
+- Every call, refusals included, is appended to `<root>/.kiln/command-log.jsonl` with the command
+  it ran (never image bytes).
 - Transports: stdio for `kiln mcp`; HTTP POST on `127.0.0.1:<random>` inside the app. Any
   `Origin` header → 403, `Host` ≠ `127.0.0.1:<port>` → 403, wrong or missing bearer token → 401.
   The token is 32 random bytes from `/dev/urandom`, hex, in `mcp.json` (0600).
 
 ## CLI (`kiln-cli`)
 
-```
-kiln [--project <path>] env | devices | build | run [--serial S]
-kiln logcat [--serial S] [--until <text>] [--timeout <s>]
-kiln trace | emulator start <avd> [--headless] | emulator stop <serial>
-kiln daemons [stop] | mcp [--http]
-```
+`kiln --help` is the full list. Groups: project (`sync`, `model`, `build`, `run`, `test`,
+`lint`, `wrapper`), device (`devices`, `shell`, `pid`, `screenshot`, `ui`, `tap`, `swipe`,
+`type`, `key`, `logcat [--filter]`), emulator and SDK (`avds`, `emulator`, `avd`, `sdk`),
+`signing init`, `debug`, `trace`, `daemons`, `mcp`. Subcommands live in their own files
+(`project_cmds`, `device_cmds`, `ui_cmds`, `sdk_cmds`, `debug_cmds`) with dispatch in `main.rs`.
+Commands that change the SDK, AVDs or app data are dry runs unless `--yes` (or opt in with
+`--reinstall`).
+
+`.kiln/last-build.json` is the last app build (outputs, app id); explicit-task runs (tests, lint,
+`run_gradle_task`) go to `.kiln/last-task.json`. `package:mine` resolves to the last build's app
+id, so flavour suffixes are followed.
 
 `--project` defaults to the current directory. Exit code 0 on success. `logcat --until` exits once
 a line containing the text arrives, so scripts and tests terminate.
@@ -133,6 +150,17 @@ a line containing the text arrives, so scripts and tests terminate.
 - The right panel stays closed (reserved for previews).
 - States from the design: building (progress in the capsule, Stop active), failed (Problems
   badge), no device, and welcome.
-- `--project <path>` opens a project; `--run` builds and runs on start (for scripted end-to-end
-  checks). The app also starts the MCP HTTP server.
+- Run configuration: module and variant pickers from the synced model; Product menu with Build
+  APK / AAB (⌘B), Test (⌘U), Lint, Sync; a Sync Now banner when the model is stale or failed.
+- Problems and test failures open the file at line and column. Debug launches with a JDWP
+  forward the app owns and removes.
+- XML completion from `res::Schema` (platform `attrs.xml`) and `res::ResIndex` (`@string/…`).
+- Device Manager (AVDs, boot and stop), a logcat console with Studio-style queries, saved
+  filters and clickable stack frames, and Running Devices: `screencap` frames (about 3.9 fps)
+  with click-to-tap, plus a button that opens `android --no-metrics device hub`. Frames pause
+  when the panel is hidden.
+- `--project <path>` opens a project; `--run` builds and runs on start, and `--build`,
+  `--build-aab`, `--test`, `--lint`, `--sync`, `--avds`, `--frames <n>`, `--complete f:l:c`,
+  `--logcat-filter` drive the same code paths for scripted checks. The app also starts the MCP
+  HTTP server.
 - Work runs on background threads; the UI thread only drains channels.

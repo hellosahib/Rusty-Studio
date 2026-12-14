@@ -22,12 +22,12 @@ is given), **todo**, **deferred** (the spec puts it after v3 or rules it out).
 | A9 | AVDs and emulator | AVD list from `.ini` + `config.ini` keys; boot flags `-netdelay none -netspeed full -grpc-use-token`; discovery file `pid_<pid>.ini` matched by `avd.id`; ready check; `emu kill` | built (`kiln avds`; AVD home honours `ANDROID_AVD_HOME`). Discovery file and `-grpc-use-token` unit-tested only: this emulator wrote no `pid_*.ini`, so boot keeps the `-port` serial as fallback |
 | A10 | Create AVD | `avdmanager create avd` | built (`kiln avd create|delete`, dry run unless `--yes`); verified only against a temp AVD home |
 | A11 | Device interaction | screenshot (`screencap -p`, JPEG q70, ≤1280 px), UI tree (`uiautomator dump`, clickable/text nodes ≤300), tap, swipe, type text | built (`kiln screenshot|ui|tap|swipe|type|key`; 590×1280 JPEG in 0.3 s; tap reached the app) |
-| A12 | Logcat parity | filters (done), stack-trace continuation lines, "N lines dropped" marker, package:mine across restarts (done), saved filters, clickable stack traces | built (`kiln logcat --filter` Studio-style queries, joined stack traces, dropped marker, reconnect with `-T`, saved filters backend). Stack-trace joining is a heuristic, not seen on a real crash |
+| A12 | Logcat parity | filters (done), stack-trace continuation lines, "N lines dropped" marker, package:mine across restarts (done), saved filters, clickable stack traces | built (CLI `kiln logcat --filter`; app console with query box, saved filters, dropped marker, clickable stack frames). Stack-trace joining is a heuristic, not seen on a real crash |
 | A13 | SDK manager | list from `package.xml`; `sdkmanager` install / uninstall / update; licences shown and accepted one by one; outdated cmdline-tools detected | built (`kiln sdk list|install|uninstall|update|licenses`; list matches `sdkmanager --list_installed`). Installs verified only on temp SDK roots, decline path only; see question Q3 |
 | A14 | Debug launch | `am start -D` plus an adb forward `tcp:<n> jdwp:<pid>` that Kiln owns and removes | built (`kiln run --debug`; jdb attached; forward removed) |
 | A15 | MCP Android tools | `start_emulator`, `stop_emulator`, `screenshot`, `ui_tree`, `tap`/`swipe`/`type_text`, `build {module, variant, kind}`, `install_and_run {module, variant, serial}`, `logcat {level, since}`, `sync_project`, `run_gradle_task`; read-only / side-effecting annotations; destructive steps gated | built (17 tools with annotations; `--allow-device-input`, `--allow-gradle-tasks`, `--allow-first-build`; command log). Emulator start/stop success paths not run |
-| A16 | App UI | variant picker, Build APK / AAB, sync banner, device manager, Gradle tasks, problems click-through, logcat filters, SDK manager | todo |
-| A17 | Android XML | syntax highlighting, schema completion from `attrs.xml`, aapt2 errors after build (done) | partly built: XML highlighting, `res::Schema` (1,882 attrs from attrs.xml); completion UI pending |
+| A16 | App UI | variant picker, Build APK / AAB, sync banner, device manager, Gradle tasks, problems click-through, logcat filters, SDK manager | built (variant picker, Build APK/AAB, sync banner, device manager, tests, lint, problems click-through, logcat filters, debug launch). Visuals not seen (no screenshots); SDK manager panel not built (CLI only) |
+| A17 | Android XML | syntax highlighting, schema completion from `attrs.xml`, aapt2 errors after build (done) | built (XML highlighting; completion of attributes, values and `@string/…` from `res::Schema` and `res::ResIndex`; aapt2 errors) |
 
 ## v1.5
 
@@ -49,8 +49,8 @@ is given), **todo**, **deferred** (the spec puts it after v3 or rules it out).
 | C5 | Signing wizard | Writes a `signingConfig`; keystore through `keytool` | built (`kiln signing init`: keytool keystore, `signingConfigs` patch for Kotlin and Groovy DSL; signed release verified with apksigner; password only via env) |
 | C6 | Dependencies view | `VariantDependencies` through a `ModelBuilderParameter` | todo; spec marks it unverified |
 | C7 | Rust SDK and AVD writers | Replace `sdkmanager` / `avdmanager` | built (zip installer with repository checksum, licence hashes; Rust AVD writer). Temp roots only; Rust-written AVDs never booted |
-| C8 | Running Devices | Embedded device screen; spec: gRPC `streamScreenshot` | frame source built (`screencap` frames, 3.8 fps); UI pending; see question Q1 |
-| C9 | Resource index | Own `res/values` index for XML intelligence | backend built (`res::ResIndex`); UI pending |
+| C8 | Running Devices | Embedded device screen; spec: gRPC `streamScreenshot` | built: Running Devices from `screencap` frames (3.9 fps) with click-to-tap, plus `android device hub` button. Click-to-tap only unit-tested; see question Q1 |
+| C9 | Resource index | Own `res/values` index for XML intelligence | built (`res::ResIndex`, used by XML completion) |
 
 ## v3
 

@@ -54,6 +54,22 @@ kiln daemons                   # Gradle and Kotlin daemons Kiln started, with me
 kiln daemons stop              # stop them by pid (never `gradlew --stop`)
 ```
 
+Android work beyond the basic loop (`kiln --help` lists every flag):
+
+```sh
+kiln sync && kiln model        # read modules, variants and source sets from Gradle
+kiln build --variant freeDebug --aab
+kiln run --variant freeDebug   # also --debug, --session-install, --delta, --reinstall
+kiln test --module :core       # unit tests (--connected for instrumented)
+kiln lint --variant freeDebug
+kiln debug --port <p> --break MainActivity.kt:20   # after `kiln run --debug`
+kiln screenshot | kiln ui | kiln tap 720 1560 | kiln type "hi"
+kiln logcat --filter "package:mine level:W"        # Studio-style query; --binary for logcat -B
+kiln avds | kiln avd create <name> --image <path>  # dry run unless --yes
+kiln sdk list | kiln sdk install <path>            # licences shown one by one; dry run unless --yes
+kiln signing init --keystore release.p12 --alias release
+```
+
 ### What each command does
 
 - **Every build** runs
@@ -78,6 +94,11 @@ target/Kiln.app/Contents/MacOS/kiln-app --project fixtures/hello
 - `--expect-log "KilnHello: onCreate"` exits 0 once that line is in the Logcat console, or 1 after
   120 s. Together with `--run`, this gives a scripted end-to-end check.
 - `--mock ok|fail|nodevice` shows the UI states without a device.
+- The Product menu has Build APK / AAB (⌘B), Test (⌘U), Lint and Sync. The toolbar picks the
+  module and variant. The sidebar has the Device Manager and Running Devices, and the logcat
+  console takes a filter query.
+- `--build`, `--build-aab`, `--test <:m>`, `--lint`, `--sync`, `--avds` and `--frames <n>` run
+  one action and quit with 0 on success, for scripted checks.
 
 The app also starts the MCP server on a random loopback port.
 
@@ -115,7 +136,12 @@ claude mcp add --scope local kiln -- kiln mcp --project /path/to/project
 ```
 
 - **Tools:** `list_devices`, `build`, `install_and_run`, `logcat` (at most 200 lines; needs a
-  package or tag), `diagnostics` (at most 50, errors first) and `get_trace`.
+  package, tag or query), `diagnostics`, `get_trace`, `start_emulator`, `stop_emulator`,
+  `screenshot`, `ui_tree`, `tap`, `swipe`, `type_text`, `sync_project`, `run_tests`, `lint` and
+  `run_gradle_task`.
+- **Opt-ins:** device input needs `kiln mcp --allow-device-input`, arbitrary Gradle tasks need
+  `--allow-gradle-tasks`, and a project Kiln has never built needs `--allow-first-build`. Every
+  call is logged in `.kiln/command-log.jsonl`.
 - **Transports:**
   - `kiln mcp` serves MCP on stdio.
   - `kiln mcp --http` and the app serve it on `127.0.0.1`. Every request needs the bearer token
@@ -128,7 +154,8 @@ claude mcp add --scope local kiln -- kiln mcp --project /path/to/project
 |---|---|
 | `kiln-proc` | Supervisor: process groups, the ledger, stop ladders, memory per process |
 | `kiln-trace` | Gradle init script, task timings, Chrome-trace writer |
-| `kiln-android` | SDK and JDK detection, Gradle build, adb install and launch, logcat, emulator |
+| `kiln-android` | SDK and JDK detection, project sync, build, tests, lint, adb, logcat, emulator and AVDs, device input, SDK manager, signing, resources |
+| `kiln-debug` | JDWP debugger client |
 | `kiln-mcp` | MCP server over stdio and loopback HTTP |
 | `kiln-cli` | The `kiln` binary |
 | `kiln-app` | The `kiln-app` desktop binary |
