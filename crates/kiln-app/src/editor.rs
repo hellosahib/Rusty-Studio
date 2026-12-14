@@ -13,7 +13,7 @@ use gpui::{
 use tree_sitter::Tree;
 
 use crate::buffer::Buffer;
-use crate::highlight::{Highlighter, Kind};
+use crate::highlight::{Highlighter, Kind, Lang};
 use crate::icons::icon;
 use crate::theme::{MONO_FONT, Palette, Theme};
 
@@ -64,6 +64,7 @@ const HIGHLIGHT_MAX: usize = 1 << 20;
 
 struct Tab {
     buf: Buffer,
+    lang: Option<Lang>,
     tree: Option<Tree>,
 }
 
@@ -116,7 +117,8 @@ impl Editor {
             Some(ix) => ix,
             None => match Buffer::open(path) {
                 Ok(buf) => {
-                    let mut tab = Tab { buf, tree: None };
+                    let lang = Lang::for_path(&buf.path);
+                    let mut tab = Tab { buf, lang, tree: None };
                     reparse(&mut self.hl, &mut tab);
                     self.tabs.push(tab);
                     self.tabs.len() - 1
@@ -244,7 +246,10 @@ impl Editor {
         let lines = b.rope.len_lines();
         let range = range.start.min(lines)..range.end.min(lines);
         let bytes = b.rope.line_to_byte(range.start)..b.rope.line_to_byte(range.end);
-        let spans = tab.tree.as_ref().map(|t| self.hl.spans(t, &b.rope, bytes)).unwrap_or_default();
+        let spans = match (tab.lang, &tab.tree) {
+            (Some(lang), Some(t)) => self.hl.spans(lang, t, &b.rope, bytes),
+            _ => Vec::new(),
+        };
         let err = self.error.as_ref().filter(|(f, _, _)| *f == b.path);
         let mut si = 0;
         let entity = cx.entity();
@@ -364,8 +369,10 @@ impl Editor {
 }
 
 fn reparse(hl: &mut Highlighter, tab: &mut Tab) {
-    let kotlin = tab.buf.path.extension().is_some_and(|e| e == "kt" || e == "kts");
-    tab.tree = (kotlin && tab.buf.rope.len_bytes() <= HIGHLIGHT_MAX).then(|| hl.parse(&tab.buf.rope)).flatten();
+    tab.tree = tab
+        .lang
+        .filter(|_| tab.buf.rope.len_bytes() <= HIGHLIGHT_MAX)
+        .and_then(|lang| hl.parse(lang, &tab.buf.rope));
 }
 
 fn kind_color(p: &Palette, k: Kind) -> gpui::Hsla {

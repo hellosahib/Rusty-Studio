@@ -1,4 +1,5 @@
-//! Kotlin syntax highlighting with tree-sitter: keywords, strings, types and function names.
+//! Syntax highlighting with tree-sitter for Kotlin, Java and Android XML: keywords, strings,
+//! types and function names (for XML: tags as types, attributes as functions).
 
 use std::ops::Range;
 
@@ -14,8 +15,27 @@ pub enum Kind {
     Comment,
 }
 
+/// The languages the editor highlights, picked by file extension.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Lang {
+    Kotlin,
+    Java,
+    Xml,
+}
+
+impl Lang {
+    pub fn for_path(path: &std::path::Path) -> Option<Lang> {
+        match path.extension()?.to_str()? {
+            "kt" | "kts" => Some(Lang::Kotlin),
+            "java" => Some(Lang::Java),
+            "xml" => Some(Lang::Xml),
+            _ => None,
+        }
+    }
+}
+
 // Earlier patterns win where captures overlap (see `spans`).
-const QUERY: &str = r#"
+const KOTLIN: &str = r#"
 (line_comment) @comment
 (block_comment) @comment
 (string_literal) @str
@@ -35,18 +55,47 @@ const QUERY: &str = r#"
 ] @kw
 "#;
 
-pub struct Highlighter {
-    parser: Parser,
+const JAVA: &str = r#"
+(line_comment) @comment
+(block_comment) @comment
+(string_literal) @str
+(character_literal) @str
+(marker_annotation) @ty
+(annotation) @ty
+(type_identifier) @ty
+((identifier) @ty (#match? @ty "^[A-Z]"))
+(method_declaration name: (identifier) @fn)
+(method_invocation name: (identifier) @fn)
+[
+  "package" "import" "class" "interface" "enum" "record" "extends" "implements"
+  "public" "private" "protected" "static" "final" "abstract" "synchronized" "native"
+  "transient" "volatile" "return" "if" "else" "for" "while" "do" "try" "catch" "finally"
+  "throw" "throws" "new" "switch" "case" "default" "break" "continue" "instanceof"
+] @kw
+(void_type) @kw
+(this) @kw
+(super) @kw
+"#;
+
+const XML: &str = r#"
+(Comment) @comment
+(AttValue) @str
+(STag (Name) @ty)
+(ETag (Name) @ty)
+(EmptyElemTag (Name) @ty)
+(Attribute (Name) @fn)
+(XMLDecl) @kw
+"#;
+
+struct Grammar {
+    lang: tree_sitter::Language,
     query: Query,
     kinds: Vec<Kind>,
 }
 
-impl Highlighter {
-    pub fn new() -> Self {
-        let lang: tree_sitter::Language = tree_sitter_kotlin_ng::LANGUAGE.into();
-        let mut parser = Parser::new();
-        parser.set_language(&lang).expect("kotlin grammar ABI");
-        let query = Query::new(&lang, QUERY).expect("highlight query");
+impl Grammar {
+    fn new(lang: tree_sitter::Language, src: &str) -> Self {
+        let query = Query::new(&lang, src).expect("highlight query");
         let kinds = query
             .capture_names()
             .iter()
@@ -58,11 +107,37 @@ impl Highlighter {
                 _ => Kind::Comment,
             })
             .collect();
-        Self { parser, query, kinds }
+        Self { lang, query, kinds }
+    }
+}
+
+pub struct Highlighter {
+    parser: Parser,
+    // ponytail: all three grammars and queries are built at start-up (a few hundred KB); build
+    // each on first use if start-up memory matters.
+    grammars: [Grammar; 3],
+}
+
+impl Highlighter {
+    pub fn new() -> Self {
+        Self {
+            parser: Parser::new(),
+            grammars: [
+                Grammar::new(tree_sitter_kotlin_ng::LANGUAGE.into(), KOTLIN),
+                Grammar::new(tree_sitter_java::LANGUAGE.into(), JAVA),
+                Grammar::new(tree_sitter_xml::LANGUAGE_XML.into(), XML),
+            ],
+        }
+    }
+
+    fn grammar(&self, lang: Lang) -> &Grammar {
+        &self.grammars[lang as usize]
     }
 
     // ponytail: full reparse per edit; pass the old tree with InputEdits if big files get slow.
-    pub fn parse(&mut self, rope: &Rope) -> Option<Tree> {
+    pub fn parse(&mut self, lang: Lang, rope: &Rope) -> Option<Tree> {
+        let grammar = &self.grammars[lang as usize].lang;
+        self.parser.set_language(grammar).expect("grammar ABI");
         let len = rope.len_bytes();
         self.parser.parse_with_options(
             &mut |byte, _| {
@@ -78,11 +153,12 @@ impl Highlighter {
     }
 
     /// Sorted, non-overlapping spans inside `range` (byte offsets into the rope).
-    pub fn spans(&self, tree: &Tree, rope: &Rope, range: Range<usize>) -> Vec<(Range<usize>, Kind)> {
+    pub fn spans(&self, lang: Lang, tree: &Tree, rope: &Rope, range: Range<usize>) -> Vec<(Range<usize>, Kind)> {
+        let g = self.grammar(lang);
         let mut cursor = QueryCursor::new();
         cursor.set_byte_range(range.clone());
         let text = |n: Node| rope.byte_slice(n.byte_range()).chunks().map(str::as_bytes);
-        let mut caps = cursor.captures(&self.query, tree.root_node(), text);
+        let mut caps = cursor.captures(&g.query, tree.root_node(), text);
         let mut out: Vec<(Range<usize>, Kind, usize)> = Vec::new();
         while let Some((m, ix)) = caps.next() {
             let c = m.captures()[*ix];
@@ -91,7 +167,7 @@ impl Highlighter {
             if r.is_empty() {
                 continue;
             }
-            out.push((r, self.kinds[c.index as usize], m.pattern_index));
+            out.push((r, g.kinds[c.index as usize], m.pattern_index));
         }
         // Same start: lower pattern index wins; then drop anything overlapping a kept span.
         out.sort_by_key(|(r, _, p)| (r.start, *p));
@@ -109,7 +185,10 @@ impl Highlighter {
     pub fn scope_at(tree: &Tree, rope: &Rope, byte: usize) -> Option<String> {
         let mut node = tree.root_node().descendant_for_byte_range(byte, byte)?;
         loop {
-            if matches!(node.kind(), "function_declaration" | "class_declaration")
+            if matches!(
+                node.kind(),
+                "function_declaration" | "class_declaration" | "method_declaration"
+            )
                 && let Some(name) = node.child_by_field_name("name")
             {
                 return Some(rope.byte_slice(name.byte_range()).to_string());
@@ -125,11 +204,11 @@ mod tests {
 
     const SRC: &str = include_str!("../../../fixtures/hello/app/src/main/java/dev/kiln/hello/MainActivity.kt");
 
-    fn kinds_of(src: &str) -> Vec<(String, Kind)> {
+    fn kinds_of(lang: Lang, src: &str) -> Vec<(String, Kind)> {
         let rope = Rope::from_str(src);
         let mut h = Highlighter::new();
-        let tree = h.parse(&rope).unwrap();
-        h.spans(&tree, &rope, 0..rope.len_bytes())
+        let tree = h.parse(lang, &rope).unwrap();
+        h.spans(lang, &tree, &rope, 0..rope.len_bytes())
             .into_iter()
             .map(|(r, k)| (src[r].to_string(), k))
             .collect()
@@ -137,7 +216,7 @@ mod tests {
 
     #[test]
     fn highlights_fixture() {
-        let got = kinds_of(SRC);
+        let got = kinds_of(Lang::Kotlin, SRC);
         let has = |t: &str, k| got.iter().any(|(s, kk)| s == t && *kk == k);
         assert!(has("package", Kind::Kw), "{got:?}");
         assert!(has("override", Kind::Kw));
@@ -150,8 +229,8 @@ mod tests {
         // Sorted and non-overlapping.
         let rope = Rope::from_str(SRC);
         let mut h = Highlighter::new();
-        let tree = h.parse(&rope).unwrap();
-        let spans = h.spans(&tree, &rope, 0..rope.len_bytes());
+        let tree = h.parse(Lang::Kotlin, &rope).unwrap();
+        let spans = h.spans(Lang::Kotlin, &tree, &rope, 0..rope.len_bytes());
         assert!(spans.windows(2).all(|w| w[0].0.end <= w[1].0.start));
     }
 
@@ -159,10 +238,34 @@ mod tests {
     fn spans_clip_to_range_and_scope() {
         let rope = Rope::from_str(SRC);
         let mut h = Highlighter::new();
-        let tree = h.parse(&rope).unwrap();
+        let tree = h.parse(Lang::Kotlin, &rope).unwrap();
         let line = rope.line_to_byte(8)..rope.line_to_byte(9); // Log.i(...)
-        let spans = h.spans(&tree, &rope, line.clone());
+        let spans = h.spans(Lang::Kotlin, &tree, &rope, line.clone());
         assert!(spans.iter().all(|(r, _)| r.start >= line.start && r.end <= line.end));
         assert_eq!(Highlighter::scope_at(&tree, &rope, line.start + 10).as_deref(), Some("onCreate"));
+    }
+
+    #[test]
+    fn highlights_java_and_xml_fixtures() {
+        let java = kinds_of(
+            Lang::Java,
+            include_str!("../../../fixtures/multi/core/src/main/java/dev/kiln/core/Greeter.java"),
+        );
+        let has = |got: &[(String, Kind)], t: &str, k| got.iter().any(|(s, kk)| s == t && *kk == k);
+        assert!(has(&java, "public", Kind::Kw), "{java:?}");
+        assert!(has(&java, "String", Kind::Ty));
+        assert!(has(&java, "greet", Kind::Fn));
+        assert!(has(&java, "\"Hello, \"", Kind::Str));
+
+        let xml = kinds_of(
+            Lang::Xml,
+            include_str!("../../../fixtures/hello/app/src/main/AndroidManifest.xml"),
+        );
+        assert!(has(&xml, "activity", Kind::Ty), "{xml:?}");
+        assert!(has(&xml, "android:name", Kind::Fn));
+        assert!(has(&xml, "\".MainActivity\"", Kind::Str));
+        assert_eq!(Lang::for_path("a/B.java".as_ref()), Some(Lang::Java));
+        assert_eq!(Lang::for_path("res/values/strings.xml".as_ref()), Some(Lang::Xml));
+        assert_eq!(Lang::for_path("README.md".as_ref()), None);
     }
 }
