@@ -19,8 +19,9 @@ gpui = "0.3.0"
 ropey = "1.6"
 tree-sitter = "0.27"
 tree-sitter-kotlin-ng = "1.1"
-# runtime_shaders: this Mac's Xcode has no Metal Toolchain; see docs/decisions.md
-gpui_platform = { version = "0.3.0", features = ["runtime_shaders"] }
+# runtime_shaders: this Mac's Xcode has no Metal Toolchain (docs/decisions.md D1).
+# font-kit: without it gpui_platform_macos installs a NoopTextSystem and no text draws.
+gpui_platform = { version = "0.3.0", features = ["runtime_shaders", "font-kit"] }
 
 [dev-dependencies]
 gpui = { version = "0.3.0", features = ["test-support"] }

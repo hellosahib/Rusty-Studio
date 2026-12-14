@@ -14,12 +14,12 @@ use gpui::{
 };
 use kiln_android::adb::Device;
 use kiln_android::build::{Problem, Severity};
-use kiln_android::logcat::Entry;
 use kiln_mcp::HttpServer;
 use kiln_proc::Kind;
 
 use crate::editor::Editor;
 use crate::icons::icon;
+use crate::logring::{LogRing, LogRow};
 use crate::services::{Ev, Mock, Services};
 use crate::theme::{MONO_FONT, Palette, Theme, UI_FONT};
 use crate::tree;
@@ -29,8 +29,14 @@ actions!(kiln, [Run, Stop, Quit]);
 /// Set by SIGTERM/SIGINT so a plain `kill` still runs the quit path (stops logcat, MCP).
 pub static TERM: AtomicBool = AtomicBool::new(false);
 
-/// Spec "Logcat": a ring of 200,000 entries per device.
-const LOG_CAP: usize = 200_000;
+/// Exit status for scripted runs (`--expect-log`); NSApplication exits 0 on its own.
+static EXIT_CODE: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
+
+/// `--expect-log`: does this logcat entry, shown as "tag: msg", contain `want`?
+pub fn log_matches(r: &LogRow, want: &str) -> bool {
+    format!("{}: {}", r.tag(), r.msg()).contains(want)
+}
+
 // ponytail: build output is capped in memory too; the full log is on disk (BuildResult.log).
 const BUILD_CAP: usize = 50_000;
 
@@ -70,7 +76,7 @@ pub struct Workspace {
     cancel: Option<Arc<AtomicBool>>,
     build_lines: VecDeque<SharedString>,
     problems: Vec<Problem>,
-    logs: Ring<Entry>,
+    logs: LogRing,
     log_stop: Option<Arc<AtomicBool>>,
     pane: Pane,
     devices: Vec<Device>,
@@ -85,6 +91,8 @@ pub struct Workspace {
     nav_open: bool,
     quit_armed: bool,
     note: Option<String>,
+    /// `--expect-log`: quit once the Logcat console shows a line containing this.
+    expect: Option<String>,
     log_scroll: UniformListScrollHandle,
     build_scroll: UniformListScrollHandle,
     tree_scroll: UniformListScrollHandle,
@@ -92,38 +100,27 @@ pub struct Workspace {
     _subs: Vec<Subscription>,
 }
 
-/// A bounded queue that counts what it dropped.
-pub struct Ring<T> {
-    items: VecDeque<T>,
-    cap: usize,
-    pub dropped: u64,
-}
-
-impl<T> Ring<T> {
-    pub fn new(cap: usize) -> Self {
-        Self { items: VecDeque::new(), cap, dropped: 0 }
-    }
-
-    pub fn push(&mut self, v: T) {
-        if self.items.len() == self.cap {
-            self.items.pop_front();
-            self.dropped += 1;
-        }
-        self.items.push_back(v);
-    }
-
-    pub fn len(&self) -> usize {
-        self.items.len()
-    }
-
-    pub fn get(&self, ix: usize) -> Option<&T> {
-        self.items.get(ix)
-    }
-}
-
 impl Workspace {
-    pub fn new(project: Option<PathBuf>, run: bool, mock: Option<Mock>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        project: Option<PathBuf>,
+        run: bool,
+        mock: Option<Mock>,
+        expect: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let (tx, rx) = channel();
+        let mut tasks = Vec::new();
+        if expect.is_some() {
+            tasks.push(cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(Duration::from_secs(120)).await;
+                let _ = this.update(cx, |_, cx| {
+                    eprintln!("kiln-app: expected log line not seen");
+                    EXIT_CODE.store(1, Ordering::Relaxed);
+                    cx.quit();
+                });
+            }));
+        }
         // ponytail: the UI polls the channel every 50 ms instead of being woken; fine at this volume.
         let pump = cx.spawn_in(window, async move |this, cx| {
             loop {
@@ -164,7 +161,7 @@ impl Workspace {
             cancel: None,
             build_lines: VecDeque::new(),
             problems: Vec::new(),
-            logs: Ring::new(LOG_CAP),
+            logs: LogRing::default(),
             log_stop: None,
             pane: Pane::Logcat,
             devices: Vec::new(),
@@ -182,7 +179,8 @@ impl Workspace {
             log_scroll: UniformListScrollHandle::new(),
             build_scroll: UniformListScrollHandle::new(),
             tree_scroll: UniformListScrollHandle::new(),
-            _tasks: vec![pump],
+            expect,
+            _tasks: tasks.into_iter().chain([pump]).collect(),
             _subs: subs,
         };
         if let Some(p) = project {
@@ -303,6 +301,10 @@ impl Workspace {
         if let Some(ctx) = &self.services.ctx {
             ctx.sup.shutdown(Duration::from_secs(3));
         }
+        let code = EXIT_CODE.load(Ordering::Relaxed);
+        if code != 0 {
+            std::process::exit(code);
+        }
     }
 
     fn drain(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -368,8 +370,15 @@ impl Workspace {
                     if self.logs.len() == 0 {
                         eprintln!("kiln-app: logcat streaming ({} {}: {})", e.level, e.tag, e.msg);
                     }
-                    self.logs.push(e);
+                    let row = LogRow::new(e);
+                    let hit = self.expect.as_deref().is_some_and(|w| log_matches(&row, w)).then(|| format!("{}: {}", row.tag(), row.msg()));
+                    self.logs.push(row);
                     new_logs = true;
+                    if let Some(line) = hit {
+                        eprintln!("kiln-app: console shows \"{line}\"");
+                        self.expect = None;
+                        cx.quit();
+                    }
                 }
                 Ev::Mem(m) => {
                     let kinds = |v: &[(Kind, u64)]| v.iter().map(|(k, _)| *k).collect::<Vec<_>>();
@@ -431,7 +440,7 @@ impl Workspace {
             if let Some(app) = r.app_id.or(self.app_id.clone()) {
                 let stop = Arc::new(AtomicBool::new(false));
                 self.log_stop = Some(stop.clone());
-                self.logs = Ring::new(LOG_CAP);
+                self.logs = LogRing::default();
                 self.services.logcat(r.serial.clone(), app.clone(), stop);
                 self.running_app = Some((r.serial, app));
             }
@@ -809,15 +818,15 @@ impl Workspace {
                 }
                 let Some(e) = self.logs.get(ix - off) else { return row.into_any_element() };
                 let badge = match e.level {
-                    'E' | 'F' | 'A' => p.err_tint,
-                    'W' => p.warn_tint,
-                    'I' => p.logbg,
+                    b'E' | b'F' | b'A' => p.err_tint,
+                    b'W' => p.warn_tint,
+                    b'I' => p.logbg,
                     _ => p.ctl,
                 };
-                row.child(div().text_color(p.muted).child(clock(e.epoch)))
-                    .child(div().w(px(18.)).flex_none().flex().justify_center().rounded(px(4.)).bg(badge).text_color(p.text).child(e.level.to_string()))
-                    .child(div().w(px(170.)).flex_none().truncate().text_color(p.ty).child(e.tag.clone()))
-                    .child(div().text_color(p.text).child(e.msg.clone()))
+                row.child(div().text_color(p.muted).child(clock(e.epoch_ms)))
+                    .child(div().w(px(18.)).flex_none().flex().justify_center().rounded(px(4.)).bg(badge).text_color(p.text).child((e.level as char).to_string()))
+                    .child(div().w(px(170.)).flex_none().truncate().text_color(p.ty).child(e.tag().to_string()))
+                    .child(div().text_color(p.text).child(e.msg().to_string()))
                     .into_any_element()
             })
             .collect()
@@ -1115,9 +1124,9 @@ pub fn human(bytes: u64) -> String {
 }
 
 /// Local wall-clock time `HH:MM:SS.mmm` for a logcat epoch.
-fn clock(epoch: f64) -> String {
-    let secs = epoch.floor() as libc::time_t;
-    let ms = ((epoch - epoch.floor()) * 1000.) as u32;
+fn clock(epoch_ms: u64) -> String {
+    let secs = (epoch_ms / 1000) as libc::time_t;
+    let ms = epoch_ms % 1000;
     // SAFETY: localtime_r only writes into the tm we pass.
     let tm = unsafe {
         let mut tm: libc::tm = std::mem::zeroed();
@@ -1130,6 +1139,7 @@ fn clock(epoch: f64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use kiln_android::logcat::Entry;
 
     #[gpui::test]
     fn editor_typing_and_save(cx: &mut gpui::TestAppContext) {
@@ -1151,13 +1161,11 @@ mod tests {
     }
 
     #[test]
-    fn ring_drops_oldest() {
-        let mut r = Ring::new(3);
-        for i in 0..5 {
-            r.push(i);
-        }
-        assert_eq!((r.len(), r.dropped), (3, 2));
-        assert_eq!(r.get(0), Some(&2));
+    fn expect_log_matching() {
+        let e = LogRow::new(Entry { epoch: 0., uid: "u0_a1".into(), pid: 1, tid: 1, level: 'I', tag: "KilnHello".into(), msg: "onCreate".into() });
+        assert!(log_matches(&e, "KilnHello: onCreate"));
+        assert!(log_matches(&e, "onCreate"));
+        assert!(!log_matches(&e, "KilnHello onCreate"));
     }
 
     #[test]
@@ -1166,6 +1174,6 @@ mod tests {
         assert_eq!(human(1700 << 20), "1.7 GB");
         assert_eq!(truncate("abcdef", 4), "abc…");
         assert_eq!(plural(1, "error"), "1 error");
-        assert_eq!(clock(0.5).len(), "00:00:00.500".len());
+        assert_eq!(clock(500).len(), "00:00:00.500".len());
     }
 }

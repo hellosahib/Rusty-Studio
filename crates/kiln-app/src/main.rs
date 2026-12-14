@@ -1,9 +1,10 @@
-//! Kiln desktop app (gpui). `kiln-app [--project <path>] [--run] [--mock ok|fail|nodevice]`.
+//! Kiln desktop app (gpui). `kiln-app [--project <path>] [--run] [--mock ok|fail|nodevice] [--expect-log <text>]`.
 
 mod buffer;
 mod editor;
 mod highlight;
 mod icons;
+mod logring;
 mod services;
 mod theme;
 mod tree;
@@ -21,11 +22,13 @@ fn main() {
     let mut project = None;
     let mut run = false;
     let mut mock = None;
+    let mut expect = None;
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
         match a.as_str() {
             "--project" => project = args.next().map(PathBuf::from),
             "--run" => run = true,
+            "--expect-log" => expect = Some(args.next().unwrap_or_else(|| usage())),
             "--mock" => {
                 mock = args.next().as_deref().and_then(Mock::parse);
                 if mock.is_none() {
@@ -36,7 +39,7 @@ fn main() {
         }
     }
     fn usage() -> ! {
-        eprintln!("usage: kiln-app [--project <path>] [--run] [--mock ok|fail|nodevice]");
+        eprintln!("usage: kiln-app [--project <path>] [--run] [--mock ok|fail|nodevice] [--expect-log <text>]");
         std::process::exit(2);
     }
 
@@ -72,7 +75,7 @@ fn main() {
             },
             move |window, cx| {
                 cx.set_global(Theme(palette_for(window)));
-                cx.new(|cx| Workspace::new(project, run, mock, window, cx))
+                cx.new(|cx| Workspace::new(project, run, mock, expect, window, cx))
             },
         )
         .detach();
