@@ -166,6 +166,8 @@ pub struct Session {
     breakpoints: Vec<Breakpoint>,
     /// ClassPrepare request id → index in `breakpoints`.
     deferred: HashMap<i32, usize>,
+    /// Breakpoint request ids set for each entry of `breakpoints` (same index).
+    bp_requests: Vec<Vec<i32>>,
     steps: HashMap<u64, i32>,
     classes: HashMap<u64, Class>,
     dead: bool,
@@ -187,6 +189,7 @@ impl Session {
             queue: VecDeque::new(),
             breakpoints: Vec::new(),
             deferred: HashMap::new(),
+            bp_requests: Vec::new(),
             steps: HashMap::new(),
             classes: HashMap::new(),
             dead: false,
@@ -207,6 +210,7 @@ impl Session {
     pub fn set_breakpoint(&mut self, at: &Where, line: i32) -> Result<Breakpoint> {
         let idx = self.breakpoints.len();
         self.breakpoints.push(Breakpoint { at: at.clone(), line, state: BpState::Pending });
+        self.bp_requests.push(Vec::new());
         let w = self.conn.w().u8(EV_CLASS_PREPARE).u8(SUSPEND_THREAD);
         let req = match at {
             // SourceNameMatch also catches classes whose names don't follow the file's
@@ -239,6 +243,26 @@ impl Session {
 
     pub fn breakpoints(&self) -> &[Breakpoint] {
         &self.breakpoints
+    }
+
+    /// Removes the breakpoint set at `at`:`line`: its breakpoint requests in the VM and the
+    /// class-load requests that would set it later. False when there was none.
+    pub fn clear_breakpoint(&mut self, at: &Where, line: i32) -> Result<bool> {
+        let Some(idx) = self.breakpoints.iter().position(|b| b.at == *at && b.line == line) else {
+            return Ok(false);
+        };
+        for req in self.bp_requests.remove(idx) {
+            self.conn.cmd(15, 2, self.conn.w().u8(EV_BREAKPOINT).i32(req))?;
+        }
+        let prepares: Vec<i32> = self.deferred.iter().filter(|(_, i)| **i == idx).map(|(r, _)| *r).collect();
+        for req in prepares {
+            self.deferred.remove(&req);
+            self.conn.cmd(15, 2, self.conn.w().u8(EV_CLASS_PREPARE).i32(req))?;
+        }
+        self.breakpoints.remove(idx);
+        // Entries after `idx` moved down one.
+        self.deferred.values_mut().filter(|i| **i > idx).for_each(|i| *i -= 1);
+        Ok(true)
     }
 
     pub fn resume(&mut self) -> Result<()> {
@@ -426,22 +450,23 @@ impl Session {
 
     fn add_class(&mut self, idx: usize, class: u64) -> Result<()> {
         let Breakpoint { at, line, state } = self.breakpoints[idx].clone();
-        if let Some((n, near)) = self.set_lines_in(class, &at, line)? {
-            self.breakpoints[idx].state = state.add(n, near, line);
+        if let Some((reqs, near)) = self.set_lines_in(class, &at, line)? {
+            self.breakpoints[idx].state = state.add(reqs.len(), near, line);
+            self.bp_requests[idx].extend(reqs);
         }
         Ok(())
     }
 
     /// Sets the breakpoint at the first code index of `line` in each method of `class` that has
     /// it (a line can sit in several: a method and a lambda body inlined from it).
-    fn set_lines_in(&mut self, class: u64, at: &Where, line: i32) -> Result<Option<(usize, Option<i32>)>> {
+    fn set_lines_in(&mut self, class: u64, at: &Where, line: i32) -> Result<Option<(Vec<i32>, Option<i32>)>> {
         if let Where::File { name, .. } = at
             && self.source_file(class)?.as_deref() != Some(name.as_str())
         {
             return Ok(None);
         }
         let ids: Vec<u64> = self.methods(class)?.iter().map(|m| m.id).collect();
-        let (mut n, mut near) = (0, None);
+        let (mut reqs, mut near) = (Vec::new(), None);
         for m in ids {
             let lines = self.lines(class, m)?;
             near = nearest_line(near.into_iter().chain(lines.iter().map(|(_, l)| *l)), line);
@@ -449,11 +474,10 @@ impl Session {
             if let Some(index) = first {
                 let loc = Location { tag: 1, class, method: m, index };
                 let w = self.conn.w().u8(EV_BREAKPOINT).u8(SUSPEND_ALL).i32(1).u8(MOD_LOCATION_ONLY).location(&loc);
-                self.set_request(w)?;
-                n += 1;
+                reqs.push(self.set_request(w)?);
             }
         }
-        Ok(Some((n, near)))
+        Ok(Some((reqs, near)))
     }
 
     fn signature(&mut self, class: u64) -> Result<String> {

@@ -77,12 +77,11 @@ fn run(port: u16, breakpoints: Vec<(Where, i32)>, cmds: &Receiver<Cmd>, send: &d
     let mut s = Session::attach(port)?;
     let (_, vm) = s.version()?;
     send(DbgEv::Attached(vm));
-    // `set` is every breakpoint the session has (it can't clear one); `active` the ones the user
-    // still wants. A hit on a line that is no longer active is resumed without stopping.
-    let (mut set, mut active) = (Vec::new(), Vec::new());
+    // The breakpoints the user wants; the session's match them. A hit on a line that is not
+    // active (a race with a clear) is resumed without stopping.
+    let mut active = Vec::new();
     for (at, line) in breakpoints {
         s.set_breakpoint(&at, line)?;
-        set.push((at.clone(), line));
         active.push((at, line));
     }
     let mut shown = s.breakpoints().to_vec();
@@ -98,13 +97,15 @@ fn run(port: u16, breakpoints: Vec<(Where, i32)>, cmds: &Receiver<Cmd>, send: &d
             };
             match c {
                 Cmd::Break(at, line) => {
-                    if !set.contains(&(at.clone(), line)) {
+                    if !active.contains(&(at.clone(), line)) {
                         s.set_breakpoint(&at, line)?;
-                        set.push((at.clone(), line));
+                        active.push((at, line));
                     }
-                    active.push((at, line));
                 }
-                Cmd::Unbreak(at, line) => active.retain(|b| *b != (at.clone(), line)),
+                Cmd::Unbreak(at, line) => {
+                    active.retain(|b| *b != (at.clone(), line));
+                    s.clear_breakpoint(&at, line)?;
+                }
                 Cmd::Resume => {
                     if stopped.take().is_some() {
                         s.resume()?;
