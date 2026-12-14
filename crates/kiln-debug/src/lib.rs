@@ -3,11 +3,13 @@
 //!
 //! ```no_run
 //! # fn main() -> anyhow::Result<()> {
-//! use kiln_debug::{Event, Session, Where};
+//! use kiln_debug::{BpState, Event, Session, Where};
 //! let mut s = Session::attach(8700)?; // the VM is now suspended
 //! let at = Where::File { name: "MainActivity.kt".into(), package: Some("dev.kiln.multi".into()) };
-//! if s.set_breakpoint(&at, 10)?.pending() {
-//!     println!("pending: no loaded class compiled from MainActivity.kt yet");
+//! match s.set_breakpoint(&at, 10)?.state {
+//!     BpState::Pending => println!("pending: no loaded class compiled from MainActivity.kt yet"),
+//!     BpState::NoCode { nearest } => println!("no code on line 10 (nearest: {nearest:?})"),
+//!     BpState::Set { locations } => println!("{locations} location(s)"),
 //! }
 //! s.resume()?;
 //! if let Some(Event::BreakpointHit { thread, .. }) = s.next_event(None)? {
@@ -56,19 +58,46 @@ pub enum Where {
     Class(String),
 }
 
-/// A line breakpoint and how many code locations it is set at so far. Zero means pending: no
-/// loaded class holds the line yet, and it is set when one loads.
+/// A line breakpoint. Its state moves on as classes load: a class from the file that has the
+/// line sets it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Breakpoint {
     pub at: Where,
     pub line: i32,
-    pub locations: usize,
+    pub state: BpState,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum BpState {
+    /// No class compiled from the file (or the named class) has loaded yet.
+    Pending,
+    /// Classes from the file have loaded, but none has code on the line. `nearest` is the
+    /// closest line that has code in them (the later one on a tie).
+    NoCode { nearest: Option<i32> },
+    Set { locations: usize },
 }
 
 impl Breakpoint {
     pub fn pending(&self) -> bool {
-        self.locations == 0
+        self.state == BpState::Pending
     }
+}
+
+impl BpState {
+    /// The state after one more matching class: `n` locations set in it, `near` its nearest line.
+    fn add(self, n: usize, near: Option<i32>, line: i32) -> BpState {
+        match self {
+            BpState::Set { locations } => BpState::Set { locations: locations + n },
+            _ if n > 0 => BpState::Set { locations: n },
+            BpState::NoCode { nearest } => BpState::NoCode { nearest: nearest_line(nearest.into_iter().chain(near), line) },
+            BpState::Pending => BpState::NoCode { nearest: near },
+        }
+    }
+}
+
+/// The line closest to `target`; on a tie the later one, where execution goes next.
+fn nearest_line(lines: impl IntoIterator<Item = i32>, target: i32) -> Option<i32> {
+    lines.into_iter().filter(|l| *l > 0).min_by_key(|l| ((l - target).abs(), *l < target))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -177,7 +206,7 @@ impl Session {
     /// loaded yet. Returns its state now; [`Session::breakpoints`] has it as later loads set it.
     pub fn set_breakpoint(&mut self, at: &Where, line: i32) -> Result<Breakpoint> {
         let idx = self.breakpoints.len();
-        self.breakpoints.push(Breakpoint { at: at.clone(), line, locations: 0 });
+        self.breakpoints.push(Breakpoint { at: at.clone(), line, state: BpState::Pending });
         let w = self.conn.w().u8(EV_CLASS_PREPARE).u8(SUSPEND_THREAD);
         let req = match at {
             // SourceNameMatch also catches classes whose names don't follow the file's
@@ -203,7 +232,7 @@ impl Session {
             }
         }
         for class in candidates {
-            self.breakpoints[idx].locations += self.set_lines_in(class, at, line)?;
+            self.add_class(idx, class)?;
         }
         Ok(self.breakpoints[idx].clone())
     }
@@ -351,8 +380,7 @@ impl Session {
                     RawEvent::ClassPrepare { req, thread, class, signature } => {
                         if let Some(&idx) = self.deferred.get(&req) {
                             self.classes.entry(class).or_default().signature = Some(signature);
-                            let Breakpoint { at, line, .. } = self.breakpoints[idx].clone();
-                            self.breakpoints[idx].locations += self.set_lines_in(class, &at, line)?;
+                            self.add_class(idx, class)?;
                         }
                         resume_thread = Some(thread);
                     }
@@ -396,18 +424,28 @@ impl Session {
         Ok(())
     }
 
+    fn add_class(&mut self, idx: usize, class: u64) -> Result<()> {
+        let Breakpoint { at, line, state } = self.breakpoints[idx].clone();
+        if let Some((n, near)) = self.set_lines_in(class, &at, line)? {
+            self.breakpoints[idx].state = state.add(n, near, line);
+        }
+        Ok(())
+    }
+
     /// Sets the breakpoint at the first code index of `line` in each method of `class` that has
     /// it (a line can sit in several: a method and a lambda body inlined from it).
-    fn set_lines_in(&mut self, class: u64, at: &Where, line: i32) -> Result<usize> {
+    fn set_lines_in(&mut self, class: u64, at: &Where, line: i32) -> Result<Option<(usize, Option<i32>)>> {
         if let Where::File { name, .. } = at
             && self.source_file(class)?.as_deref() != Some(name.as_str())
         {
-            return Ok(0);
+            return Ok(None);
         }
         let ids: Vec<u64> = self.methods(class)?.iter().map(|m| m.id).collect();
-        let mut n = 0;
+        let (mut n, mut near) = (0, None);
         for m in ids {
-            let first = self.lines(class, m)?.iter().filter(|(_, l)| *l == line).map(|(i, _)| *i).min();
+            let lines = self.lines(class, m)?;
+            near = nearest_line(near.into_iter().chain(lines.iter().map(|(_, l)| *l)), line);
+            let first = lines.iter().filter(|(_, l)| *l == line).map(|(i, _)| *i).min();
             if let Some(index) = first {
                 let loc = Location { tag: 1, class, method: m, index };
                 let w = self.conn.w().u8(EV_BREAKPOINT).u8(SUSPEND_ALL).i32(1).u8(MOD_LOCATION_ONLY).location(&loc);
@@ -415,7 +453,7 @@ impl Session {
                 n += 1;
             }
         }
-        Ok(n)
+        Ok(Some((n, near)))
     }
 
     fn signature(&mut self, class: u64) -> Result<String> {
@@ -613,6 +651,23 @@ mod tests {
         assert!(name_may_match(&class, "Ldev/kiln/Foo;"));
         assert!(name_may_match(&class, "Ldev/kiln/Foo$Bar;"));
         assert!(!name_may_match(&class, "Ldev/kiln/FooBar;"));
+    }
+
+    #[test]
+    fn nearest_line_and_state() {
+        assert_eq!(nearest_line([9, 10, 11, 13, 14, 15, 20], 12), Some(13));
+        assert_eq!(nearest_line([10, 20], 17), Some(20));
+        assert_eq!(nearest_line([10, 20], 13), Some(10));
+        assert_eq!(nearest_line([0, -1, 30], 2), Some(30));
+        assert_eq!(nearest_line([], 5), None);
+        let s = BpState::Pending.add(0, Some(15), 17);
+        assert_eq!(s, BpState::NoCode { nearest: Some(15) });
+        let s = s.add(0, Some(18), 17);
+        assert_eq!(s, BpState::NoCode { nearest: Some(18) });
+        let s = s.add(2, Some(17), 17);
+        assert_eq!(s, BpState::Set { locations: 2 });
+        assert_eq!(s.add(0, Some(3), 17), BpState::Set { locations: 2 });
+        assert_eq!(s.add(1, Some(17), 17), BpState::Set { locations: 3 });
     }
 
     #[test]
