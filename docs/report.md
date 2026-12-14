@@ -27,7 +27,8 @@ of M1 (toolbelt) and a thin part of M2 (editor shell).
 ## What does not work, or was not verified
 
 - **Visual comparison with the design: not done.** You deferred UI checks to tomorrow, and this
-  session has no Screen Recording permission, so I couldn't take screenshots.
+  session's computer-use tools lack macOS Accessibility and Screen Recording permission for the
+  Claude app, so I couldn't take screenshots.
   - Your screenshot showed a real bug: no text was drawn at all. The cause was gpui's macOS
     platform running without its `font-kit` feature, which installs a no-op text system. That's
     fixed (`66a50bc`), but I haven't seen the result on screen.
@@ -67,7 +68,7 @@ of M1 (toolbelt) and a thin part of M2 (editor shell).
 | App, during build, run and logcat streaming | 104–110 MB RSS | 105–107 MB RSS | ≤ 300 MB (20 files, logcat) |
 | Logcat console ring, full | 46.1 MB (200,000 `Entry`) | 17.5 MB footprint, 16 MB live (103k rows) | ≤ 16 MB per device |
 | CLI (`kiln build` or `kiln run`) | 2.8–3.0 MB peak footprint | same | n/a |
-| Gradle daemon Kiln started, idle | stays until Gradle's 3 h default | stops after 15 idle minutes | stopped after 15 min |
+| Gradle daemon Kiln started, idle | stays until Gradle's 3 h default | set to stop after 15 idle minutes (expiry seen only with a 30 s setting) | stopped after 15 min |
 
 - **Idle "before" vs "after".** "Before" is the first release build, which drew no text. "After"
   draws text, which costs about 5–9 MB.
@@ -86,7 +87,7 @@ of M1 (toolbelt) and a thin part of M2 (editor shell).
 |---|---|---|
 | Gradle daemon (`-Xmx4g` from `~/.gradle/gradle.properties`, untouched) | 878 MB | 848 MB |
 | Kotlin compile daemon | 414 MB | 391 MB |
-| Emulator, headless (qemu) | 1.8–4.1 GB | 2.1–2.7 GB |
+| Emulator, headless (qemu) | 1.8–4.1 GB | 2.1–4.5 GB (4.5 GB is the ledger's figure for the Kiln-started one) |
 | Kiln app | 105–109 MB | 80–86 MB (182–188 MB in some samples) |
 
 ### Times
@@ -154,12 +155,19 @@ Each of these is recorded in `docs/decisions.md`, with the safer default chosen.
 
 Processes this team started were stopped by pid:
 - the Gradle daemon, with `kiln daemons stop`; the Kotlin daemon was already gone right after;
+- before the cold-build measurement, the Gradle daemons then in the ledger, with `kiln daemons
+  stop`, and a Kotlin daemon that a team build had started (per the kiln-android engineer), by pid;
 - the hand-started emulator, with `adb -s <serial> emu kill`, and the Kiln-started one with
   `kiln emulator stop`;
 - the app and its logcat children, which exit with the app.
 
 At the end, `pgrep -fl 'GradleDaemon|KotlinCompileDaemon|qemu-system|kiln-app|logcat -v epoch'`
-printed nothing, the ledger was empty, and no `mcp.json` was left. No Gradle or Kotlin daemon was
+printed nothing, the ledger was empty, and no `mcp.json` was left. A broader sweep (emulator
+helpers, `netsimd`, `kiln`, gradle, kotlin and the scratch probes) found none of ours. The adb
+server still runs; it was started before this work began and was left alone.
+
+Machine changes: rustup from Homebrew and the stable arm64 toolchain, nothing else installed.
+Builds wrote to the shared `~/.gradle` caches and daemon registry. No Gradle or Kotlin daemon was
 running when the work started. Kiln's own state is in
 `~/Library/Application Support/Kiln/` (the ledger and its lock) and in
 `~/Library/Caches/Kiln/` (the init script and build logs).
