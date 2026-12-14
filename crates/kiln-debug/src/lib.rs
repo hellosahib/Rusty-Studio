@@ -33,9 +33,13 @@ const EV_BREAKPOINT: u8 = 2;
 const EV_CLASS_PREPARE: u8 = 8;
 const MOD_COUNT: u8 = 1;
 const MOD_CLASS_MATCH: u8 = 5;
+const MOD_CLASS_EXCLUDE: u8 = 6;
 const MOD_LOCATION_ONLY: u8 = 7;
 const MOD_STEP: u8 = 10;
 const MOD_SOURCE_NAME_MATCH: u8 = 12;
+
+/// Step into skips these, as IDEs do by default.
+const STEP_EXCLUDES: &[&str] = &["java.*", "javax.*", "sun.*", "jdk.*", "android.*", "androidx.*", "kotlin.*", "dalvik.*", "libcore.*", "com.android.*"];
 
 
 /// Where a line breakpoint goes: a source file name (`MainActivity.kt`) or a class
@@ -193,12 +197,14 @@ impl Session {
             StepKind::Over => 1,
             StepKind::Out => 2,
         };
-        // ponytail: no ClassExclude for framework code. On ART (API 35) a step into with
-        // `java.*`-style excludes never completed in 40 s, so step into enters framework methods;
-        // skipping them client-side (step out again) is the upgrade.
-        let w = self.conn.w().u8(EV_SINGLE_STEP).u8(SUSPEND_ALL).i32(2);
-        let w = w.u8(MOD_STEP).object(thread).i32(1).i32(depth).u8(MOD_COUNT).i32(1); // size LINE
-        let req = self.set_request(w)?;
+        let excludes: &[&str] = if kind == StepKind::Into { STEP_EXCLUDES } else { &[] };
+        let mut w = self.conn.w().u8(EV_SINGLE_STEP).u8(SUSPEND_ALL).i32(2 + excludes.len() as i32);
+        w = w.u8(MOD_STEP).object(thread).i32(1).i32(depth); // size LINE
+        for e in excludes {
+            w = w.u8(MOD_CLASS_EXCLUDE).str(e);
+        }
+        // Modifiers apply in order: Count goes last, or an excluded location would use it up.
+        let req = self.set_request(w.u8(MOD_COUNT).i32(1))?;
         self.steps.insert(thread, req);
         self.resume()
     }
