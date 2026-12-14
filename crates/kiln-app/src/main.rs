@@ -1,6 +1,7 @@
 //! Kiln desktop app (gpui). See `usage()` for the command line.
 
 mod buffer;
+mod debugger;
 mod editor;
 mod highlight;
 mod icons;
@@ -18,13 +19,18 @@ use gpui::{App, Bounds, KeyBinding, Menu, MenuItem, TitlebarOptions, WindowBound
 
 use crate::services::{Job, Mock};
 use crate::theme::Theme;
-use crate::workspace::{Auto, Build, Debug, Lint, Quit, Run, Stop, Sync, Test, Workspace, palette_for};
+use crate::workspace::{
+    Auto, Build, Debug, Lint, Quit, Resume, Run, SdkManager, StepInto, StepOut, StepOver, Stop, Sync, Test, ToggleBreakpoint, Workspace, palette_for,
+};
+use kiln_android::sdk::Op;
+use kiln_debug::StepKind;
 
 fn main() {
     let mut project = None;
     let mut auto = Auto::default();
     let mut mock = None;
     let mut expect = None;
+    let mut sdk_list = false;
     let mut args = std::env::args().skip(1);
     let job = |j: Job, quit: bool, auto: &mut Auto| {
         auto.job = Some(j);
@@ -55,6 +61,20 @@ fn main() {
                 auto.quit_when_done = true;
             }
             "--logcat-filter" => auto.logcat_filter = Some(value()),
+            "--sdk-list" => sdk_list = true,
+            "--sdk-root" => auto.sdk_root = Some(std::path::absolute(value()).unwrap_or_else(|_| usage())),
+            "--sdk-install" => auto.sdk_op = Some((Op::Install, value())),
+            "--sdk-uninstall" => auto.sdk_op = Some((Op::Uninstall, value())),
+            "--break" => auto.breaks.push(value()),
+            "--expect-hit" => auto.expect_hit = true,
+            "--step" => {
+                auto.step = Some(match value().as_str() {
+                    "over" => StepKind::Over,
+                    "into" => StepKind::Into,
+                    "out" => StepKind::Out,
+                    _ => usage(),
+                })
+            }
             "--complete" => auto.complete = Some(parse_pos(&value()).unwrap_or_else(|| usage())),
             "--expect-log" => expect = Some(value()),
             "--mock" => {
@@ -72,9 +92,32 @@ fn main() {
              \x20      [--run | --debug | --build | --build-aab | --test <:module> | --lint | --sync]\n\
              \x20      [--complete <file>:<line>:<col>] [--avds] [--frames <n>] [--logcat-filter <query>]\n\
              \x20      [--mock ok|fail|nodevice] [--expect-log <text>]\n\
-             --build, --build-aab, --test, --lint, --sync, --avds and --frames quit when done, with 0 on success."
+             \x20      [--debug --break <File.kt>:<line> [--step over|into|out] --expect-hit]\n\
+             \x20      [--sdk-list | --sdk-install <package> | --sdk-uninstall <package>] [--sdk-root <dir>]\n\
+             --build, --build-aab, --test, --lint, --sync, --avds and --frames quit when done, with 0 on success.\n\
+             --expect-hit quits after the first hit (and the step), printing frames and locals; 1 if none.\n\
+             --sdk-list prints the SDK Manager's rows. --sdk-install/--sdk-uninstall run the command the panel\n\
+             shows, against --sdk-root only, and decline every licence (accepting is the dialog's, by hand)."
         );
         std::process::exit(2);
+    }
+    if auto.sdk_op.is_some() && auto.sdk_root.is_none() {
+        eprintln!("kiln-app: --sdk-install and --sdk-uninstall need --sdk-root");
+        std::process::exit(2);
+    }
+    if sdk_list {
+        let root = match auto.sdk_root.clone() {
+            Some(r) => r,
+            None => {
+                let dir = project.clone().unwrap_or_else(|| PathBuf::from("."));
+                kiln_android::env::detect(&dir).map(|e| e.sdk).unwrap_or_else(|e| {
+                    eprintln!("kiln-app: {e:#}");
+                    std::process::exit(1)
+                })
+            }
+        };
+        workspace::print_sdk(&workspace::sdk_view(&root));
+        return;
     }
 
     extern "C" fn on_term(_: libc::c_int) {
@@ -95,6 +138,11 @@ fn main() {
             KeyBinding::new("cmd-q", Quit, None),
             KeyBinding::new("cmd-b", Build, None),
             KeyBinding::new("cmd-u", Test, None),
+            KeyBinding::new("f9", Resume, None),
+            KeyBinding::new("f8", StepOver, None),
+            KeyBinding::new("f7", StepInto, None),
+            KeyBinding::new("shift-f8", StepOut, None),
+            KeyBinding::new("cmd-f8", ToggleBreakpoint, None),
         ]);
         cx.set_menus([
             Menu::new("Kiln").items([MenuItem::action("Quit Kiln", Quit)]),
@@ -108,6 +156,15 @@ fn main() {
                 MenuItem::separator(),
                 MenuItem::action("Sync Project", Sync),
             ]),
+            Menu::new("Debug").items([
+                MenuItem::action("Resume", Resume),
+                MenuItem::action("Step Over", StepOver),
+                MenuItem::action("Step Into", StepInto),
+                MenuItem::action("Step Out", StepOut),
+                MenuItem::separator(),
+                MenuItem::action("Toggle Breakpoint", ToggleBreakpoint),
+            ]),
+            Menu::new("Tools").items([MenuItem::action("SDK Manager", SdkManager)]),
         ]);
         cx.on_window_closed(|cx, _| cx.quit()).detach();
         let bounds = Bounds::centered(None, size(px(1440.), px(880.)), cx);

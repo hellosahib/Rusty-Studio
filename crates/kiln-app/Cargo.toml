@@ -11,6 +11,7 @@ path = "src/main.rs"
 
 [dependencies]
 kiln-android.workspace = true
+kiln-debug = { path = "../kiln-debug" }
 kiln-mcp.workspace = true
 kiln-proc.workspace = true
 anyhow.workspace = true

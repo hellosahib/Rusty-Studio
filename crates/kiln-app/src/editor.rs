@@ -15,6 +15,7 @@ use gpui::{
 use tree_sitter::Tree;
 
 use crate::buffer::Buffer;
+use crate::debugger::Mark;
 use crate::highlight::{Highlighter, Kind, Lang};
 use crate::icons::icon;
 use crate::theme::{MONO_FONT, Palette, Theme};
@@ -91,12 +92,20 @@ pub struct Editor {
     pub xml: Option<Arc<Intel>>,
     /// The open completion popup and its selected row.
     completion: Option<(Completion, usize)>,
+    /// Breakpoint dots: file, 0-based line, mark.
+    pub breakpoints: Vec<(PathBuf, usize, Mark)>,
+    /// Where the debugger is paused: file, 0-based line.
+    pub exec: Option<(PathBuf, usize)>,
 }
 
 /// Emitted after a file is written.
 pub struct Saved(pub PathBuf);
 
+/// A click in the gutter (line numbers and the marker column): file, 0-based line.
+pub struct GutterClick(pub PathBuf, pub usize);
+
 impl EventEmitter<Saved> for Editor {}
+impl EventEmitter<GutterClick> for Editor {}
 
 impl Editor {
     pub fn new(root: PathBuf, cx: &mut Context<Self>) -> Self {
@@ -115,6 +124,8 @@ impl Editor {
             note: None,
             xml: None,
             completion: None,
+            breakpoints: Vec::new(),
+            exec: None,
         }
     }
 
@@ -308,6 +319,7 @@ impl Editor {
             _ => Vec::new(),
         };
         let err = self.error.as_ref().filter(|(f, _, _)| *f == b.path);
+        let exec = self.exec.as_ref().filter(|(f, _)| *f == b.path).map(|(_, l)| *l);
         let mut si = 0;
         let entity = cx.entity();
         range
@@ -336,9 +348,13 @@ impl Editor {
                     let e = r.end.min(line_start + line_chars + 1);
                     (s < e).then(|| (s - line_start, e - line_start))
                 });
-                let marker_color = if err_here.is_some() { p.err } else { p.ok };
+                let exec_here = exec == Some(ix);
+                let marker_color = if err_here.is_some() { p.err } else if exec_here { p.accent } else { p.ok };
+                let bp = self.breakpoints.iter().find(|(f, l, _)| *f == b.path && *l == ix).map(|(_, _, m)| *m);
                 let ent = entity.clone();
                 let ent2 = entity.clone();
+                let ent3 = entity.clone();
+                let path = b.path.clone();
                 div()
                     .id(ix)
                     .h(px(LINE_H))
@@ -346,21 +362,37 @@ impl Editor {
                     .flex()
                     .items_center()
                     .when(err_here.is_some(), |d| d.bg(p.err_tint))
-                    .when(current && err_here.is_none(), |d| d.bg(p.cur))
+                    .when(exec_here && err_here.is_none(), |d| d.bg(p.accent_tint))
+                    .when(current && err_here.is_none() && !exec_here, |d| d.bg(p.cur))
                     .on_mouse_down(MouseButton::Left, move |e, w, cx| ent.update(cx, |ed, cx| ed.mouse_down(ix, e, w, cx)))
                     .on_mouse_move(move |e, _, cx| ent2.update(cx, |ed, cx| ed.mouse_move(ix, e, cx)))
                     .child(
+                        // The gutter toggles a breakpoint instead of moving the cursor.
                         div()
-                            .w(px(40.))
+                            .flex()
                             .flex_none()
-                            .text_right()
-                            .text_color(if current { p.text } else { p.muted })
-                            .child(SharedString::from((ix + 1).to_string())),
-                    )
-                    .child(
-                        div().w(px(18.)).flex_none().flex().justify_center().when(current || err_here.is_some(), |d| {
-                            d.child(div().w(px(3.)).h(px(LINE_H - 4.)).rounded(px(2.)).bg(marker_color))
-                        }),
+                            .h_full()
+                            .items_center()
+                            .cursor_pointer()
+                            .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                                cx.stop_propagation();
+                                ent3.update(cx, |_, cx| cx.emit(GutterClick(path.clone(), ix)));
+                            })
+                            .child(
+                                div()
+                                    .w(px(40.))
+                                    .flex_none()
+                                    .text_right()
+                                    .text_color(if current { p.text } else { p.muted })
+                                    .child(SharedString::from((ix + 1).to_string())),
+                            )
+                            .child(div().w(px(18.)).flex_none().flex().justify_center().map(|d| match bp {
+                                Some(m) => d.child(crate::workspace::breakpoint_dot(m, &p)),
+                                None if current || err_here.is_some() || exec_here => {
+                                    d.child(div().w(px(3.)).h(px(LINE_H - 4.)).rounded(px(2.)).bg(marker_color))
+                                }
+                                None => d,
+                            })),
                     )
                     .child(
                         div()
