@@ -57,7 +57,8 @@ this slice needs (see `docs/decisions.md`).
 ```
 <root>/gradlew --console=plain -Pandroid.injected.invoked.from.ide=true \
   [-Pandroid.injected.build.api=<n> -Pandroid.injected.build.abi=<abi>] \
-  --configuration-cache --build-cache --init-script <cache>/kiln.init.gradle.kts :app:assembleDebug
+  --configuration-cache --build-cache -Dorg.gradle.daemon.idletimeout=900000 \
+  --init-script <cache>/kiln.init.gradle.kts :app:assembleDebug
 ```
 
 - Output is parsed line by line as it arrives. Problems come from AGPBI JSON (0-based, +1),
@@ -82,7 +83,7 @@ this slice needs (see `docs/decisions.md`).
 - Logcat: `adb -s <serial> logcat -v epoch,uid` through the supervisor (Kind::Logcat), with
   history, so `KilnHello onCreate` shows even when it was logged before the stream attached.
   Filtering happens in Kiln: by package pid, re-resolved when a line from an unknown pid arrives
-  after a restart, and by tag and level. The UI keeps a ring buffer of 200,000 entries.
+  after a restart, and by tag and level. The UI keeps a ring of at most 200,000 entries and 16 MB (decisions D8).
 
 ## Tracing (`kiln-trace`)
 

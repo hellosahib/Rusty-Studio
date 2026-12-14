@@ -53,3 +53,35 @@ to JDK 17 with a warning.
 The spec names rmcp, but whether rmcp speaks the negotiated revision is unverified. Kiln needs
 only `initialize`, `tools/list` and `tools/call`, so it uses `serde_json` and a small HTTP
 listener. This keeps Origin and Host validation in plain view.
+
+## D7. Gradle daemons Kiln starts expire after 15 idle minutes
+
+Kiln passes `-Dorg.gradle.daemon.idletimeout=900000` on every build.
+
+- Observed: with the value set to 30000, the daemon that build started exited 31 s after the
+  build.
+- The timeout is not part of daemon compatibility. A daemon started without the flag was reused by
+  a build with it, and kept its own timeout. So the terminal's daemon is never replaced or cut
+  short, and `org.gradle.jvmargs` stays untouched.
+- Configuration-cache reuse still works with the flag.
+- This uses Gradle's own idleness, which counts terminal builds too, rather than a Kiln timer that
+  could stop a daemon in the middle of someone else's build.
+- Not verified: whether the Kotlin compile daemon exits with its Gradle daemon. The Kotlin daemon
+  has its own idle shutdown, and Kiln still stops ledger daemons by pid with `kiln daemons stop`.
+
+## D8. The Logcat console ring is bounded by memory first
+
+The spec asks for 200,000 entries per device and ≤ 16 MB for the ring. Real emulator lines
+average about 110 bytes of tag and message, so 200,000 lines need about 22 MB of text alone, and
+both can't hold.
+
+- The ring keeps at most 200,000 rows and 16 MB, counting the queue's capacity at 40 bytes a row
+  plus each line's text rounded to malloc's 16-byte quantum.
+- Measured, synthetic 110-byte lines:
+
+  | Ring | Rows kept | Footprint |
+  |---|---|---|
+  | Before: `Entry` | 200,000 | 46.1 MB |
+  | After: `LogRow` | 103k | 17.5 MB (16 MB live) |
+
+- Owner question: is about 100k lines of history enough, or should the budget grow?

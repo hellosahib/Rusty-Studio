@@ -254,7 +254,8 @@ struct Attempt {
 }
 
 /// Run `gradlew --console=plain -Pandroid.injected.invoked.from.ide=true
-/// --configuration-cache --build-cache --init-script <kiln> <task>` with JAVA_HOME set.
+/// --configuration-cache --build-cache -Dorg.gradle.daemon.idletimeout=900000 --init-script <kiln>
+/// <task>` with JAVA_HOME set.
 /// Never edits org.gradle.jvmargs, never runs --stop. Streams parsed lines to `on_line` as
 /// they arrive. Adopts a daemon this build started into the supervisor's ledger. Saves the
 /// result to `<root>/.kiln/last-build.json`. `cancel` makes it walk GRADLEW_LADDER.
@@ -331,6 +332,9 @@ pub fn run(
     Ok(result)
 }
 
+/// 15 minutes, the spec's default idle stop for JVM children.
+const DAEMON_IDLE_MS: u64 = 15 * 60 * 1000;
+
 fn gradle_args(opts: &Opts, init: &Path, task: &str, cc: bool) -> Vec<String> {
     let mut a = vec![
         "--console=plain".to_string(),
@@ -349,6 +353,10 @@ fn gradle_args(opts: &Opts, init: &Path, task: &str, cc: bool) -> Vec<String> {
         .into(),
     );
     a.push("--build-cache".into());
+    // Spec: idle JVM children stop after 15 minutes. Gradle's own timeout only applies to a daemon
+    // this build starts (observed: a -D here set a new daemon's timeout, and it is not part of
+    // daemon compatibility, so the terminal's daemon is reused untouched).
+    a.push(format!("-Dorg.gradle.daemon.idletimeout={DAEMON_IDLE_MS}"));
     a.push("--init-script".into());
     a.push(init.to_string_lossy().into_owned());
     a.push(task.into());
@@ -753,7 +761,7 @@ mod tests {
             a.join(" "),
             "--console=plain -Pandroid.injected.invoked.from.ide=true -Pandroid.injected.build.api=35 \
              -Pandroid.injected.build.abi=arm64-v8a --configuration-cache --build-cache \
-             --init-script /c/kiln.init.gradle.kts :app:assembleDebug"
+             -Dorg.gradle.daemon.idletimeout=900000 --init-script /c/kiln.init.gradle.kts :app:assembleDebug"
         );
         assert!(
             gradle_args(&Opts::default(), Path::new("/i"), ":a", false)
