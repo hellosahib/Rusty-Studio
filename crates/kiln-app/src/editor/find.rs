@@ -102,6 +102,8 @@ pub fn print(file: &Path, q: &Query) -> bool {
 pub struct FindBar {
     pub open: bool,
     query: Entity<LineInput>,
+    /// The query text last acted on.
+    typed: String,
     with: Entity<LineInput>,
     case: bool,
     regex: bool,
@@ -121,12 +123,21 @@ impl Editor {
             let query = cx.new(|cx| LineInput::new("", "Find", cx));
             let with = cx.new(|cx| LineInput::new("", "Replace", cx));
             let subs = vec![
-                cx.observe(&query, |ed, _, cx| ed.find_changed(cx)),
+                // On a text change only: selecting the field's text (⌘A, ⌘F) leaves the code alone.
+                cx.observe(&query, |ed, q, cx| {
+                    let text = &q.read(cx).text;
+                    if let Some(bar) = &mut ed.find
+                        && bar.typed != *text
+                    {
+                        bar.typed = text.clone();
+                        ed.find_changed(cx);
+                    }
+                }),
                 cx.subscribe(&query, |ed, _, Submitted(_), cx| ed.find_step(false, cx)),
                 cx.subscribe_in(&query, window, |ed, _, Cancelled, w, cx| ed.close_find(w, cx)),
                 cx.subscribe_in(&with, window, |ed, _, Cancelled, w, cx| ed.close_find(w, cx)),
             ];
-            self.find = Some(FindBar { open: false, query, with, case: false, regex: false, matches: Vec::new(), error: None, key: None, _subs: subs });
+            self.find = Some(FindBar { open: false, query, typed: String::new(), with, case: false, regex: false, matches: Vec::new(), error: None, key: None, _subs: subs });
         }
         let seed = self.buf().and_then(|b| b.selection().map(|r| b.rope.slice(r).to_string())).filter(|s| !s.contains('\n'));
         let bar = self.find.as_mut().expect("just made");
@@ -411,6 +422,15 @@ mod tests {
         cx.simulate_keystrokes("escape cmd-f");
         cx.simulate_input("bar");
         assert_eq!(query(&ed, cx), "bar", "the seed was selected");
+        // Reopened with its old query (closed by ×, not Esc) and nothing to seed: selecting the
+        // field's text never moves the code's selection.
+        ed.update_in(cx, |ed, w, cx| {
+            ed.close_find(w, cx);
+            ed.cursors(cx, |b| b.set_sels(&[(5, 8)]));
+        });
+        cx.simulate_keystrokes("cmd-f cmd-a");
+        cx.dispatch_action(crate::editor::SelectAll);
+        assert_eq!((query(&ed, cx), state(&ed, cx).1), ("bar".into(), vec![(5, 8)]));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

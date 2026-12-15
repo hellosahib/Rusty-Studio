@@ -109,7 +109,11 @@ impl Render for LineInput {
             .whitespace_nowrap()
             .track_focus(&self.focus)
             .key_context("LineInput")
-            .on_click(cx.listener(|this, _, window, cx| window.focus(&this.focus, cx)))
+            // A click puts the caret back at the end, so a selected term can be extended.
+            .on_click(cx.listener(|this, _, window, cx| {
+                this.all = false;
+                window.focus(&this.focus, cx);
+            }))
             .on_action(cx.listener(|this, _: &Erase, _, cx| {
                 if !this.take_selection() {
                     this.text.pop();
