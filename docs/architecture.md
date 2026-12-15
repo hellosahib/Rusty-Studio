@@ -20,13 +20,16 @@ kiln-mcp      MCP over stdio and loopback HTTP                            -> and
 kiln-git      Git through the git CLI: status, hunks, stage, commit, switch (no Kiln deps)
 kiln-index    symbol index: tree-sitter Kotlin/Java, class-file reader, on-disk cache,
               completion, definition, outline; the `kiln index serve` child   -> android, proc
+kiln-emu      emulator gRPC: streamScreenshot frames, sendMouse/sendKey; the only tokio user
+                                                                          (no Kiln deps)
 kiln-cli      the `kiln` binary                                           -> android, debug, git, index, lsp, mcp, proc, trace
-kiln-app      the `kiln-app` binary (gpui)                                -> android, mcp, proc
+kiln-app      the `kiln-app` binary (gpui)                                -> android, emu, mcp, proc
 ```
 
 No async runtime. Children are driven with `std::process` and one reader thread per pipe;
 results reach the UI over channels. A tokio runtime would add threads and memory for nothing
-this slice needs (see `docs/decisions.md`).
+this slice needs (see `docs/decisions.md`). The one exception is `kiln-emu`: a current-thread
+runtime on one thread per Running Devices stream, behind std types (D2 exception).
 
 ## Process model (`kiln-proc`)
 
@@ -300,13 +303,19 @@ a line containing the text arrives, so scripts and tests terminate.
   forward the app owns and removes.
 - XML completion from `res::Schema` (platform `attrs.xml`) and `res::ResIndex` (`@string/…`).
 - Device Manager (AVDs, boot and stop), a logcat console with Studio-style queries, saved
-  filters and clickable stack frames, and Running Devices: `screencap` frames (about 3.9 fps)
-  with click-to-tap, plus a button that opens `android --no-metrics device hub`. Frames pause
-  when the panel is hidden.
+  filters and clickable stack frames, and Running Devices (below), plus a button that opens
+  `android --no-metrics device hub`.
 - SDK Manager pane (in the editor area): installed packages, the outdated cmdline-tools warning,
   Install, Update All and a secondary Uninstall that show the exact command and run only after a
   click; each licence is a dialog.
 - Running Devices lives in the 340 px right panel (⌥⌘0); frames flow only while it is open.
+  For an emulator in Kiln's ledger whose discovery file has `grpc.port` and `grpc.token`
+  (`emulator::grpc_endpoint`), `kiln-emu` streams `streamScreenshot` as RGBA, 480 px wide, with
+  `authorization: Bearer <token>`. Mouse down, drag and up on the screen go to `sendMouse`, and
+  Back, Home and Overview go to `sendKey`. Otherwise it falls back to `screencap -p` at 4 fps, with
+  `input tap`, `input swipe` on release, and `input keyevent`. `emulator_stream` in settings.json
+  picks `"auto"` (the default), `"grpc"` or `"screencap"`. Hiding the panel drops the stream,
+  which ends its thread and tokio runtime. Measured in report.md, "Q1, Running Devices".
   Devices are named by AVD display name. Menus: Kiln, File, Edit (Undo, Redo, Cut, Copy, Paste,
   Select All), View, Product, Debug, Tools, Window, Help.
 - Debugger: gutter breakpoints (state from `kiln_debug::Session::breakpoints`), a Debug pane with

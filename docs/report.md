@@ -189,7 +189,9 @@ the New Project sheet, the start screen and File menu, the save prompt and the a
 - **Not seen on screen:** the approval card's Allow Once clicked live; the card in dark mode; the
   window coming forward on a single-instance hand-off; hover popups (the tools can't move the
   pointer without taking the screen); drag selection and ⌘C/⌘V in the terminal; the crash
-  journal's offer after a real crash; VS Code theme import and draggable docks.
+  journal's offer after a real crash; VS Code theme import and draggable docks; Running
+  Devices over gRPC (frames were counted by `--frames`, but nobody looked at the panel, dragged
+  on the screen or clicked its new Back, Home and Overview buttons).
 - **Not run on the real machine:** Stop during a real build in the app (the CLI's cancel path is
   tested); JDK ladder rungs 1–3; `install-multiple` for split APKs.
 - **Known limits:**
@@ -353,6 +355,72 @@ Processes:
   - One Kotlin compile daemon.
 - `android describe` reused the running daemons. `pgrep` then showed only the pre-existing
   daemon. The scratch copies were deleted.
+
+### Q1, Running Devices: emulator gRPC against screencap
+
+Measured on 2026-12-15 with `cargo run -p kiln-emu --example bench -- <grpc|screencap> 60`, a
+headless harness. The GUI was not used for the numbers because the harness can drive input and
+time it. Each path ran twice, alternating, on the same emulator (Kiln-started, headless,
+`-read-only`, 1440 × 3120, API 35, the launcher in front), and both delivered frames 480 px wide.
+Each frame gets the app's work before it can be drawn: screencap decodes the PNG and scales it,
+then both swap RGBA to BGRA. Debug build, with `image` and `png` at opt-level 3 as in the app.
+"Kiln" is the harness process plus its reaped children (`adb exec-out`). "Animating" means
+`adb shell input swipe` opening and closing the app drawer once a second; the same driver ran for
+both paths. Latency is 20 volume-key presses, each timed to the first frame that differs: gRPC
+`sendKey` for gRPC, and `adb shell input keyevent` for screencap, which is the app's fallback.
+
+| 60 s each | gRPC (run 1 / run 2) | screencap, the app's 4 fps cap (run 1 / run 2) |
+|---|---|---|
+| Static launcher, frames delivered | 3 / 4 (the emulator sends only on change) | 91 / 88 (1.52 / 1.46 fps) |
+| Animating, delivered fps | **17.96 / 18.26** | 2.15 / 2.03 |
+| Key → changed frame, p50 / p95 | **146 / 164 ms; 152 / 257 ms** | 1,304 / 1,502 ms; 1,291 / 1,355 ms |
+| Kiln CPU, static | 0.1% / 0.2% | 20.7% / 20.5% |
+| Kiln CPU, animating | 31.4% / 32.3% (about 17 ms a frame) | 18.4% / 17.7% (about 87 ms a frame) |
+| Kiln footprint, avg (max) | 3 (3) / 4 (4) MB | 1 (2) / 2 (2) MB |
+| Emulator CPU, static | 6.5% / 8.2% | 129.8% / 128.2% |
+| Emulator CPU, animating | 443.9% / 466.3% | 567.0% / 543.6% |
+| Emulator footprint, avg | 4,877–5,072 MB | 4,915–5,086 MB |
+| adb server CPU | 0.0% | 0.6–0.8% |
+| Kiln threads: before / streaming / after drop | 1 / 2 / 1 | 1 / 4 / 1 |
+| Pane hidden (stream dropped), 10 s | Kiln 0.0–0.2% CPU | Kiln 0.1% CPU |
+
+- **Decision: gRPC.** It is faster on every rate and latency measured: about 9× the frame rate
+  while animating and about 8× faster from input to frame. It also costs the emulator about 120
+  points less CPU while the screen is still, because nothing is captured until something
+  changes. `emulator_stream` defaults to `"auto"`: gRPC when the emulator is Kiln's and its
+  discovery file has a token, else screencap.
+- **In the app:** `kiln-app --project <hello copy> --frames 60`, with the drawer driver running,
+  printed `Running Devices streams emulator-5554 over gRPC` and `60 frames, 14.26 fps`. The app
+  polls its event channel every 50 ms, so the panel shows at most 20 fps. The stream waits until
+  the UI has taken a frame and then sends the newest one, so a busy UI thread never queues 2 MB
+  frames.
+- **Hidden pane:** dropping the stream ends its thread (and the tokio runtime) and closes the
+  connection. The emulator's CPU in the 10 s after the latency phase was 31–36% for both paths,
+  against 4–10% before streaming. It was the same with or without gRPC, so it is the guest's own
+  work after the volume-key presses, not the stream (not investigated further).
+- **Screencap ran at about 1.5 fps here,** not the 3.9 fps recorded earlier. The capture itself
+  is the limit: kiln-android's `frames_fps` test, with no cap, measured 1.52 fps at 651–664 ms a
+  `screencap -p`. Each capture cost the emulator about 130% CPU. This emulator renders with
+  SwiftShader (its log); whether that is the whole cause was not checked. gRPC also wins against
+  the earlier 3.9 fps.
+- **Input over gRPC, checked on the device** (`cargo test -p kiln-emu -- --ignored`): a wrong
+  token gets `UNAUTHENTICATED`. A `sendMouse` drag from y 2600 to 800 opened the app drawer
+  (the frame changed). A down and up at the Gallery icon's centre, in device pixels (444, 2397),
+  opened `com.android.gallery3d`. `GoBack` and `GoHome` brought the launcher back.
+- **Not verified:** the app's stop path when the panel is hidden (only the harness was seen
+  going from 2 threads back to 1); `emulator_stream` set to `"grpc"` or `"screencap"` in the
+  app, and the `"auto"` fallback for an emulator without a token (only the parsing is tested);
+  a landscape screen.
+- **Before this change a Kiln-started headless emulator had no gRPC at all.** It was booted with
+  `-grpc-use-token` but no `-grpc <port>`, so it started no gRPC server and wrote no discovery
+  file. Fixed on main in 1605d48 (`-grpc <console port + 3000>`; the discovery reader accepts
+  `pid_<pid>.ini` and `pid_<pid>_info.ini`).
+- **New crates** (all from crates.io, for `kiln-emu` only): `h2` 0.4.21 (MIT), `tokio-util`
+  0.7.20 (MIT), `prost` and `prost-derive` 0.14.6 (Apache-2.0). `tokio` 1.54.2 (MIT) was already
+  in the lockfile for gpui's web target and is now built on macOS too. `http` and `bytes` were
+  already built for gpui. No protoc and no build script: the seven messages Kiln uses are declared
+  with `prost` derives, using the field numbers of the SDK's `emulator_controller.proto`, which
+  is not copied into the repo.
 
 ### Kiln's own memory
 
@@ -640,7 +708,6 @@ Updated 2026-12-15 against main.
   - Many projects open at once (spec summary and "Many projects open at once"): Kiln holds one
     project per process, single instance hands a second project to the running window, which
     replaces the first. G2's 2- and 5-project rows cannot be measured for Kiln until this exists.
-  - Emulator gRPC streaming (Q1: Running Devices uses `screencap` frames).
   - NDK and C++ (Q2).
   - Notarisation and Sparkle (needs a Developer ID certificate).
   - Kotlin metadata in the index; members of Kotlin built-ins; call-chain inference.
@@ -656,14 +723,18 @@ Each of these is recorded in `docs/decisions.md`, with the safer default chosen.
    both hold with real lines of about 110 bytes. Memory wins, which keeps about 100k lines.
 3. **D3, crates.** The spec says one crate until compile times force a split. The team brief said
    to split by crate, and I followed the brief.
-4. **D2, async runtime.** No tokio: std threads and channels are enough for this slice.
+4. **D2, async runtime.** No tokio: std threads and channels are enough for this slice. One
+   exception, for Q1: `kiln-emu` runs a current-thread tokio runtime per Running Devices stream.
 5. **D7, daemon idle stop.** Kiln uses Gradle's own idle timeout rather than a Kiln timer, so it
    never stops a daemon that a terminal build is using.
 6. **D1, shaders.** gpui uses `runtime_shaders`, because Xcode's Metal Toolchain isn't installed.
    It wasn't installed because that's outside the approved installs.
-7. **Q1, embedded emulator.** Running Devices uses `screencap` frames over adb (about 3.9 fps)
-   plus a button for `android device hub`; gRPC streaming waits for your call (it needs an async
-   runtime).
+7. **Q1, embedded emulator. Decided by the owner: build gRPC if it is faster. It is.** Running
+   Devices streams the emulator's gRPC `streamScreenshot` and sends taps, drags and keys with
+   `sendMouse` and `sendKey`, and falls back to `screencap` over adb. The setting is
+   `emulator_stream`, default `"auto"`. Measured on one emulator (see "Q1, Running Devices"
+   below): about 18 fps while animating against about 2, and key to changed frame at a p50 of
+   about 150 ms against about 1.3 s. tokio runs only inside `kiln-emu` (D2 exception).
 8. **Q2, NDK and C++.** Not built; the spec gives it no release.
 9. **Q3, SDK installs.** `sdkmanager` installs and updates, with Kiln showing each licence; the
    Android CLI 1.1 writes licence files itself, so it is used only for uninstall.

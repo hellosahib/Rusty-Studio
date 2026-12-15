@@ -31,6 +31,9 @@ pub struct Settings {
     pub terminal_option_as_meta: bool,
     /// Run the symbol index (`kiln index serve`) for the open project.
     pub index_enabled: bool,
+    /// Running Devices: "auto" (emulator gRPC when Kiln started the emulator, else screencap),
+    /// "grpc" or "screencap".
+    pub emulator_stream: String,
 }
 
 impl Default for Settings {
@@ -45,6 +48,7 @@ impl Default for Settings {
             terminal_scrollback: 5000,
             terminal_option_as_meta: false,
             index_enabled: true,
+            emulator_stream: "auto".into(),
         }
     }
 }
@@ -58,6 +62,9 @@ impl Settings {
         self.lsp_idle_minutes = self.lsp_idle_minutes.max(1);
         self.kotlin_lsp_heap_mb = self.kotlin_lsp_heap_mb.clamp(256, 16384);
         self.terminal_scrollback = self.terminal_scrollback.clamp(100, 100_000);
+        if !["auto", "grpc", "screencap"].contains(&self.emulator_stream.as_str()) {
+            self.emulator_stream = "auto".into();
+        }
         self
     }
 
@@ -185,6 +192,8 @@ mod tests {
         assert!(s.reload());
         assert_eq!((s.values.font_size, s.values.tab_width, s.values.theme.as_str()), (24., 2, "auto"));
         assert_eq!((s.values.terminal_scrollback, s.values.terminal_option_as_meta), (100, false));
+        assert_eq!(Settings::parse("{\"emulator_stream\": \"grpc\"}").unwrap().emulator_stream, "grpc");
+        assert_eq!(Settings::parse("{\"emulator_stream\": \"vnc\"}").unwrap().emulator_stream, "auto");
         // Invalid JSON keeps the last good values and reports the line.
         fs::write(&path, "{\n  \"tab_width\": 3,\n  \"font_size\": oops\n}").unwrap();
         assert!(s.reload());

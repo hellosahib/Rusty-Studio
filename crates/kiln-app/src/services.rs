@@ -3,7 +3,7 @@
 //! UI can be checked without a device or Gradle.
 
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc::{Sender, channel};
 use std::thread;
@@ -147,11 +147,30 @@ pub struct Services {
     pub tx: Sender<Ev>,
     /// The Gradle daemon this project's latest build or sync ran on (0: none yet).
     daemon: Arc<AtomicU32>,
+    /// settings.json `emulator_stream`: "auto", "grpc" or "screencap".
+    pub emulator_stream: String,
+    /// The gRPC stream feeding Running Devices, for its input: (serial, stream).
+    grpc: Arc<Mutex<Option<GrpcScreen>>>,
+    /// A gRPC frame is on its way to the UI. The stream waits for it to be drawn and then takes
+    /// the newest, so a busy UI thread never queues 2 MB frames.
+    pub frame_pending: Arc<AtomicBool>,
+    /// Where the pointer went down on the screen (device pixels), until it comes up.
+    press: Mutex<Option<(i32, i32)>>,
 }
 
 impl Services {
     pub fn new(mock: Option<Mock>, tx: Sender<Ev>) -> Self {
-        Self { mock, ctx: None, root: PathBuf::new(), tx, daemon: Arc::default() }
+        Self {
+            mock,
+            ctx: None,
+            root: PathBuf::new(),
+            tx,
+            daemon: Arc::default(),
+            emulator_stream: "auto".into(),
+            grpc: Arc::default(),
+            frame_pending: Arc::default(),
+            press: Mutex::default(),
+        }
     }
 
     pub fn open(&mut self, root: &Path) {
@@ -397,12 +416,24 @@ impl Services {
         });
     }
 
-    /// Screen frames for the Running Devices panel until `stop` is set (the panel is hidden).
-    /// Decoding and scaling happen here, off the UI thread.
+    /// Screen frames for the Running Devices panel until `stop` is set (the panel is hidden):
+    /// the emulator's gRPC stream when `emulator_stream` allows it and the emulator is Kiln's
+    /// with a token, else `screencap` at `fps`. Decoding and scaling happen here, off the UI thread.
     pub fn frames(&self, serial: String, fps: f64, stop: Arc<AtomicBool>) {
         let Some(ctx) = self.ctx.clone().filter(|_| self.mock.is_none()) else { return };
-        let tx = self.tx.clone();
+        let (tx, mode, grpc, pending) = (self.tx.clone(), self.emulator_stream.clone(), self.grpc.clone(), self.frame_pending.clone());
+        pending.store(false, Ordering::Relaxed);
         thread::spawn(move || {
+            if mode != "screencap" {
+                let stream = emulator::grpc_endpoint(&ctx.env, &ctx.sup, &serial)
+                    .context("no gRPC: not a Kiln-started emulator with a token")
+                    .and_then(|(port, token)| kiln_emu::open(port, &token, FRAME_WIDTH));
+                match stream {
+                    Ok(s) => return grpc_frames(serial, Arc::new(s), &grpc, &pending, &stop, &tx),
+                    Err(e) if mode == "grpc" => return drop(tx.send(Ev::Note(format!("Running Devices: {e:#}")))),
+                    Err(e) => eprintln!("kiln-app: Running Devices uses screencap for {serial}: {e:#}"),
+                }
+            }
             let rx = device::frames(ctx.env.clone(), serial, fps);
             while !stop.load(Ordering::Relaxed) {
                 let Ok(frame) = rx.recv_timeout(Duration::from_millis(200)) else { continue };
@@ -417,14 +448,51 @@ impl Services {
         });
     }
 
-    pub fn tap(&self, serial: String, x: i32, y: i32) {
+    /// A pointer on the Running Devices screen, in device pixels. Over gRPC the finger follows
+    /// the mouse; over adb the press becomes one `input tap` or `input swipe` on release.
+    pub fn pointer(&self, serial: String, phase: Pointer, x: i32, y: i32) {
         let Some(ctx) = self.ctx.clone().filter(|_| self.mock.is_none()) else { return };
+        let mut press = self.press.lock().unwrap();
+        let from = match phase {
+            Pointer::Down => press.replace((x, y)),
+            Pointer::Move => *press,
+            Pointer::Up => press.take(),
+        };
+        if phase != Pointer::Down && from.is_none() {
+            return; // a move or release with no press on the screen
+        }
+        if let Some(s) = self.grpc_for(&serial) {
+            return s.send(kiln_emu::Input::Mouse { x, y, down: phase != Pointer::Up });
+        }
+        let (Pointer::Up, Some(from)) = (phase, from) else { return };
         let tx = self.tx.clone();
         thread::spawn(move || {
-            if let Err(e) = device::tap(&ctx.env, &serial, x, y) {
-                let _ = tx.send(Ev::Note(format!("tap: {e:#}")));
+            let r = match is_tap(from, (x, y)) {
+                true => device::tap(&ctx.env, &serial, x, y),
+                false => device::swipe(&ctx.env, &serial, from, (x, y), 300),
+            };
+            if let Err(e) = r {
+                let _ = tx.send(Ev::Note(format!("input: {e:#}")));
             }
         });
+    }
+
+    /// Back, Home or Overview: `key` is the W3C value gRPC takes, `code` the adb keycode.
+    pub fn key(&self, serial: String, key: &str, code: &'static str) {
+        let Some(ctx) = self.ctx.clone().filter(|_| self.mock.is_none()) else { return };
+        if let Some(s) = self.grpc_for(&serial) {
+            return s.send(kiln_emu::Input::Key(key.into()));
+        }
+        let tx = self.tx.clone();
+        thread::spawn(move || {
+            if let Err(e) = device::key(&ctx.env, &serial, code) {
+                let _ = tx.send(Ev::Note(format!("key: {e:#}")));
+            }
+        });
+    }
+
+    fn grpc_for(&self, serial: &str) -> Option<Arc<kiln_emu::Stream>> {
+        self.grpc.lock().unwrap().as_ref().filter(|(s, _)| s == serial).map(|(_, s)| s.clone())
     }
 
     /// `android --no-metrics device hub --device <serial>`: Studio's full-speed mirroring
@@ -521,6 +589,66 @@ fn avd_rows(ctx: &Ctx) -> Vec<AvdRow> {
             AvdRow { serial, ours, avd }
         })
         .collect()
+}
+
+/// The serial a gRPC screen stream belongs to, and the stream.
+type GrpcScreen = (String, Arc<kiln_emu::Stream>);
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Pointer {
+    Down,
+    Move,
+    Up,
+}
+
+/// A release this close to the press (device pixels) is a tap, not a swipe.
+fn is_tap(a: (i32, i32), b: (i32, i32)) -> bool {
+    (a.0 - b.0).abs() <= 24 && (a.1 - b.1).abs() <= 24
+}
+
+/// gRPC frames to the UI until `stop`. The stream is published for input meanwhile.
+fn grpc_frames(
+    serial: String,
+    s: Arc<kiln_emu::Stream>,
+    grpc: &Mutex<Option<GrpcScreen>>,
+    pending: &AtomicBool,
+    stop: &AtomicBool,
+    tx: &Sender<Ev>,
+) {
+    eprintln!("kiln-app: Running Devices streams {serial} over gRPC");
+    *grpc.lock().unwrap() = Some((serial, s.clone()));
+    while !stop.load(Ordering::Relaxed) {
+        if pending.load(Ordering::Relaxed) {
+            thread::sleep(Duration::from_millis(5));
+            continue;
+        }
+        let ev = match s.next(Duration::from_millis(200)) {
+            None => continue,
+            Some(Ok(f)) => {
+                let (w, h) = s.device_size(&f);
+                Ev::Frame(Arc::new(bgra(f)), w, h)
+            }
+            Some(Err(e)) => Ev::Note(format!("Running Devices: {e:#}")),
+        };
+        let failed = matches!(ev, Ev::Note(_));
+        pending.store(true, Ordering::Relaxed);
+        if tx.send(ev).is_err() || failed {
+            break;
+        }
+    }
+    let mut g = grpc.lock().unwrap();
+    if g.as_ref().is_some_and(|(_, cur)| Arc::ptr_eq(cur, &s)) {
+        *g = None; // dropping the last Arc ends the stream's thread and its connection
+    }
+}
+
+/// A gRPC RGBA frame as the BGRA image gpui draws.
+fn bgra(mut f: kiln_emu::Frame) -> gpui::RenderImage {
+    for px in f.rgba.as_chunks_mut::<4>().0 {
+        px.swap(0, 2);
+    }
+    let img = image::RgbaImage::from_raw(f.width, f.height, f.rgba).expect("kiln-emu checks the length");
+    gpui::RenderImage::new(vec![image::Frame::new(img)])
 }
 
 /// PNG → BGRA scaled to `width`, as gpui draws it.

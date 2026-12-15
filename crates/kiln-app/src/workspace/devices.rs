@@ -4,15 +4,15 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
-use gpui::{Bounds, Context, FontWeight, ImageSource, Pixels, Point, Window, canvas, div, img, prelude::*, px};
+use gpui::{Bounds, Context, FontWeight, ImageSource, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, Window, canvas, div, img, point, prelude::*, px};
 
 use super::{Nav, Workspace, device_label, pill};
 use crate::icons::icon;
-use crate::services::{AvdRow, FRAME_WIDTH};
+use crate::services::{AvdRow, FRAME_WIDTH, Pointer};
 use kiln_android::emulator::Avd;
 use crate::theme::Palette;
 
-/// Running Devices pulls `screencap` frames at this rate (~3.8 fps measured on the emulator).
+/// Without gRPC, Running Devices pulls `screencap` frames at this rate (~3.8 fps measured).
 const FPS: f64 = 4.0;
 /// The screen view's width in the right panel (340 px less its padding and border).
 const VIEW_W: f32 = 314.;
@@ -26,6 +26,15 @@ pub fn to_device(click: Point<Pixels>, view: Bounds<Pixels>, dev: (u32, u32)) ->
     }
     Some(((x / w * dev.0 as f32) as i32, (y / h * dev.1 as f32) as i32))
 }
+
+/// `pos` pulled inside `view`: a drag released off the screen ends at its edge.
+pub fn clamp_into(pos: Point<Pixels>, view: Bounds<Pixels>) -> Point<Pixels> {
+    let c = |v: Pixels, lo: Pixels, len: Pixels| px(f32::from(v).clamp(f32::from(lo), f32::from(lo + len) - 1.).max(f32::from(lo)));
+    point(c(pos.x, view.origin.x, view.size.width), c(pos.y, view.origin.y, view.size.height))
+}
+
+/// The panel's Back, Home and Overview: label, W3C key value (gRPC), adb keycode.
+const KEYS: [(&str, &str, &str); 3] = [("Back", "GoBack", "KEYCODE_BACK"), ("Home", "GoHome", "KEYCODE_HOME"), ("Overview", "AppSwitch", "KEYCODE_APP_SWITCH")];
 
 /// An AVD's specs as two lines (API, ABI, screen size; then density, RAM, Play Store), each kept
 /// on one line in the narrow navigator so "560 dpi" never splits.
@@ -127,6 +136,7 @@ impl Workspace {
     }
 
     pub(super) fn on_frame(&mut self, image: Arc<gpui::RenderImage>, w: u32, h: u32, window: &mut Window, cx: &mut Context<Self>) {
+        self.services.frame_pending.store(false, Ordering::Relaxed);
         if self.frame_stop.is_none() {
             return; // a frame that was in flight when the panel closed
         }
@@ -237,10 +247,36 @@ impl Workspace {
                 .cursor_pointer()
                 .child(img(ImageSource::Render(image.clone())).size_full())
                 .child(canvas(move |b, _, _| bounds.set(b), |_, _, _, _| {}).absolute().size_full())
-                .on_click(cx.listener(move |w, e: &gpui::ClickEvent, _, _| {
-                    if let Some((x, y)) = to_device(e.position(), w.screen_bounds.get(), dev) {
-                        eprintln!("kiln-app: tap {x},{y} on {serial}");
-                        w.services.tap(serial.clone(), x, y);
+                .on_mouse_down(MouseButton::Left, {
+                    let serial = serial.clone();
+                    cx.listener(move |w, e: &MouseDownEvent, _, _| {
+                        if let Some((x, y)) = to_device(e.position, w.screen_bounds.get(), dev) {
+                            w.services.pointer(serial.clone(), Pointer::Down, x, y);
+                        }
+                    })
+                })
+                .on_mouse_move({
+                    let serial = serial.clone();
+                    cx.listener(move |w, e: &MouseMoveEvent, _, _| {
+                        if e.pressed_button == Some(MouseButton::Left)
+                            && let Some((x, y)) = to_device(e.position, w.screen_bounds.get(), dev)
+                        {
+                            w.services.pointer(serial.clone(), Pointer::Move, x, y);
+                        }
+                    })
+                })
+                .on_mouse_up(MouseButton::Left, {
+                    let serial = serial.clone();
+                    cx.listener(move |w, e: &MouseUpEvent, _, _| {
+                        if let Some((x, y)) = to_device(e.position, w.screen_bounds.get(), dev) {
+                            w.services.pointer(serial.clone(), Pointer::Up, x, y);
+                        }
+                    })
+                })
+                .on_mouse_up_out(MouseButton::Left, cx.listener(move |w, e: &MouseUpEvent, _, _| {
+                    let view = w.screen_bounds.get();
+                    if let Some((x, y)) = to_device(clamp_into(e.position, view), view, dev) {
+                        w.services.pointer(serial.clone(), Pointer::Up, x, y);
                     }
                 }))
         });
@@ -265,6 +301,10 @@ impl Workspace {
                 Some(s) => s.into_any_element(),
                 None => div().h(px(200.)).flex().items_center().text_color(p.muted).child("Waiting for the first frame…").into_any_element(),
             })
+            .child(div().flex().gap(px(6.)).children(KEYS.iter().map(|&(label, key, code)| {
+                let serial = serial.clone();
+                pill(label, p).text_size(px(12.)).on_click(cx.listener(move |w, _, _, _| w.services.key(serial.clone(), key, code))).child(label)
+            })))
             .child(
                 pill("hub", p)
                     .text_size(px(12.))
@@ -287,6 +327,9 @@ mod tests {
         assert_eq!(to_device(point(px(220.), px(310.)), view, (1440, 3120)), Some((720, 1560)));
         assert_eq!(to_device(point(px(99.), px(60.)), view, (1440, 3120)), None);
         assert_eq!(to_device(point(px(340.), px(60.)), view, (1440, 3120)), None);
+        // Released off the screen: the edge, never outside the device.
+        assert_eq!(to_device(clamp_into(point(px(400.), px(10.)), view), view, (1440, 3120)), Some((1434, 0)));
+        assert_eq!(to_device(clamp_into(point(px(150.), px(600.)), view), view, (1440, 3120)), Some((300, 3114)));
     }
 
     #[test]
