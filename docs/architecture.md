@@ -8,14 +8,16 @@ signatures live in each crate's `lib.rs`; change them only through the tech lead
 ## Crates and dependencies
 
 ```
-kiln-proc     supervisor, ledger, stop ladders, memory (no Kiln deps)
+kiln-proc     supervisor, ledger, stop ladders, memory, single instance (no Kiln deps)
 kiln-trace    init script, KILN-TASK parsing, Chrome-trace writer (no Kiln deps)
 kiln-android  env (SDK, JDK), project, sync (model), build, testrun, lint, adb + adbsock,
               logcat, emulator, avd, device, delta, pairing, sdk, signing, res, xml, ops
                                                                           -> proc, trace
 kiln-debug    JDWP client: breakpoints, step, frames, locals              (no Kiln deps)
+kiln-lsp      LSP client over stdio, fake server, jdtls/kotlin-lsp hosting,
+              verified downloads into ~/Library/Caches/kiln/servers   -> proc
 kiln-mcp      MCP over stdio and loopback HTTP                            -> android, proc, trace
-kiln-cli      the `kiln` binary                                           -> android, debug, mcp, proc, trace
+kiln-cli      the `kiln` binary                                           -> android, debug, lsp, mcp, proc, trace
 kiln-app      the `kiln-app` binary (gpui)                                -> android, mcp, proc
 ```
 
@@ -38,6 +40,14 @@ this slice needs (see `docs/decisions.md`).
   ownership.
 - Stop ladders: gradlew SIGINT, 10 s, SIGKILL; others SIGTERM, 3 s, SIGKILL; signals go to the
   process group when the pid leads one.
+- Single instance (`kiln_proc::instance`): the primary holds a non-blocking `flock` on
+  `~/Library/Application Support/Kiln/lock` for its lifetime and serves `kiln.sock` (0600, peers
+  of another uid dropped). Requests are one JSON line each: `{ping}`, `{open: path}`,
+  `{mcp: msg, project, allow}`. Only the lock holder replaces a stale socket, and only after a
+  connect to it fails. `kiln mcp` forwards tool calls to the running app when it has the same
+  project open; the app applies the client's `--allow-*` flags ANDed with its own, so forwarding
+  never relaxes a gate. With no app, or another project open, the call runs in-process. The
+  app hookup is pending (call documented in `instance.rs`).
 - Gradle daemons leave gradlew's process group. The init script prints `KILN-DAEMON <pid>`; when
   the same build printed "Starting a Gradle Daemon", Kiln adopts that pid. A Kotlin compile daemon
   is adopted when a `KotlinCompileDaemon` pid appears during a build that was not there before it.
