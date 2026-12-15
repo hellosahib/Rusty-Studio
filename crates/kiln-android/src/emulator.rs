@@ -229,16 +229,45 @@ fn ours<'a>(running: &'a [Running], avd: &str, child: u32, before: &[u32]) -> Op
     })
 }
 
-/// Discovery files of live emulators. The emulator writes them under `$XDG_RUNTIME_DIR` when
-/// that is set, else `~/Library/Caches/TemporaryItems`; both are read. A file whose pid is gone
-/// is stale and skipped.
 /// `pid_<pid>_info` (emulator 36) or `pid_<pid>` → the pid.
 fn discovery_pid(stem: &str) -> Option<u32> {
     let s = stem.strip_prefix("pid_")?;
     s.strip_suffix("_info").unwrap_or(s).parse().ok()
 }
 
+/// Discovery files of live emulators. The emulator writes them under `$XDG_RUNTIME_DIR` when
+/// that is set, else `~/Library/Caches/TemporaryItems`; both are read. A file whose pid is gone
+/// is stale and skipped.
 pub fn running(env: &crate::env::Env) -> Vec<Running> {
+    discovery_files(env)
+        .iter()
+        .filter_map(|(pid, text)| parse_discovery(*pid, text))
+        .collect()
+}
+
+/// The gRPC port and token of `serial`, only for an emulator in Kiln's ledger whose discovery
+/// file carries a token (it was started with `-grpc-use-token`). Kiln never calls an emulator's
+/// gRPC without the token.
+pub fn grpc_endpoint(
+    env: &crate::env::Env,
+    sup: &kiln_proc::Supervisor,
+    serial: &str,
+) -> Option<(u16, String)> {
+    let ours: Vec<u32> = sup
+        .entries()
+        .into_iter()
+        .filter(|e| e.kind == Kind::Emulator)
+        .map(|e| e.pid)
+        .collect();
+    discovery_files(env).into_iter().find_map(|(pid, text)| {
+        let r = parse_discovery(pid, &text).filter(|r| r.serial() == serial && ours.contains(&pid))?;
+        let token = property(&text, "grpc.token").filter(|t| !t.is_empty())?;
+        Some((r.grpc_port?, token))
+    })
+}
+
+/// (pid, text) of each live emulator's discovery file, one per pid.
+fn discovery_files(env: &crate::env::Env) -> Vec<(u32, String)> {
     let xdg = env
         .vars
         .iter()
@@ -248,17 +277,18 @@ pub fn running(env: &crate::env::Env) -> Vec<Running> {
         .into_iter()
         .chain([home().join("Library/Caches/TemporaryItems")])
         .map(|d| d.join("avd/running"));
-    let mut out: Vec<Running> = Vec::new();
+    let mut out: Vec<(u32, String)> = Vec::new();
     for dir in dirs {
         let Ok(rd) = fs::read_dir(dir) else { continue };
         for p in rd.filter_map(|e| Some(e.ok()?.path())) {
-            let pid = p.file_stem().and_then(|s| discovery_pid(s.to_str()?));
-            let Some(r) = pid.and_then(|pid| parse_discovery(pid, &fs::read_to_string(&p).ok()?))
-            else {
+            let Some(pid) = p.file_stem().and_then(|s| discovery_pid(s.to_str()?)) else {
                 continue;
             };
-            if kiln_proc::start_time(r.pid).is_some() && !out.iter().any(|o| o.pid == r.pid) {
-                out.push(r);
+            if kiln_proc::start_time(pid).is_none() || out.iter().any(|o| o.0 == pid) {
+                continue;
+            }
+            if let Ok(text) = fs::read_to_string(&p) {
+                out.push((pid, text));
             }
         }
     }

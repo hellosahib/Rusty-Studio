@@ -1,0 +1,25 @@
+[package]
+name = "kiln-emu"
+description = "Emulator gRPC: Running Devices frames and input (the one crate that runs tokio, D2 exception)"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+# gRPC is HTTP/2 plus a 5-byte frame; h2 directly is far fewer crates than tonic (no hyper, tower).
+h2 = "0.4"
+http = "1"
+bytes = "1"
+prost = "0.14"
+# One current-thread runtime per stream, on that stream's own thread (docs/decisions.md D2).
+tokio = { version = "1", default-features = false, features = ["rt", "net", "time", "sync"] }
+
+[dev-dependencies]
+kiln-android.workspace = true
+kiln-proc.workspace = true
+image = { version = "0.25", default-features = false, features = ["png"] }
+libc.workspace = true
+
+[lints]
+workspace = true
