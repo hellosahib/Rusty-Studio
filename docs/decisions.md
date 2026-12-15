@@ -168,3 +168,9 @@ then update in background while showing updating preview banner. Keep a cache of
 for compose previews", then "Build D13". So: render only the preview on screen; on switching to a
 Kotlin file show its cached image at once, then re-render in the background under an "Updating
 preview" banner; an in-memory image cache capped at 10 MB. Brief: docs/briefs/compose-preview.md.
+
+## D14. kotlin-lsp heap: 1,536 MB
+
+Decided by the owner on 2026-12-15: "1,536 MB - use this as default". kotlin-lsp runs with
+`-Xmx1536m` (`kotlin_lsp_heap_mb`, the code default), as G2 measured it. A user may still change
+the setting.
