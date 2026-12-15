@@ -40,6 +40,7 @@ impl Workspace {
         self.nav = match s.nav.as_str() {
             "search" => Nav::Search,
             "devices" => Nav::Devices,
+            "git" => Nav::Git,
             _ => Nav::Files,
         };
         self.pane = match s.pane.as_str() {
@@ -69,6 +70,7 @@ impl Workspace {
                 Nav::Files => "files",
                 Nav::Search => "search",
                 Nav::Devices => "devices",
+                Nav::Git => "git",
             }
             .into(),
             nav_open: self.nav_open,

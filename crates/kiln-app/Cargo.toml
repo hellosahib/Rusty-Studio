@@ -14,6 +14,7 @@ kiln-android.workspace = true
 kiln-debug = { path = "../kiln-debug" }
 kiln-mcp.workspace = true
 kiln-lsp = { path = "../kiln-lsp" }
+kiln-git = { path = "../kiln-git" }
 kiln-proc.workspace = true
 anyhow.workspace = true
 serde.workspace = true

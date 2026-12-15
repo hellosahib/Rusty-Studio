@@ -99,6 +99,8 @@ pub struct DiffView {
     pub rows: Vec<(Tag, SharedString)>,
     pub added: usize,
     pub removed: usize,
+    /// What the breadcrumb calls it; None: an MCP proposal.
+    pub title: Option<String>,
 }
 
 impl DiffView {
@@ -106,7 +108,7 @@ impl DiffView {
         let rows: Vec<(Tag, SharedString)> = diff(old, new).into_iter().map(|(t, l)| (t, SharedString::from(l.to_string()))).collect();
         let count = |tag| rows.iter().filter(|(t, _)| *t == tag).count();
         let (added, removed) = (count(Tag::Added), count(Tag::Removed));
-        Self { path, rows, added, removed }
+        Self { path, rows, added, removed, title: None }
     }
 }
 
@@ -182,7 +184,10 @@ impl Editor {
     pub(super) fn diff_title(&self) -> Option<String> {
         let v = self.diff.as_ref()?;
         let name = v.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        Some(format!("Proposed change to {name} · +{} −{} · not applied · Esc closes", v.added, v.removed))
+        Some(match &v.title {
+            Some(t) => format!("{t} · +{} −{} · Esc closes", v.added, v.removed),
+            None => format!("Proposed change to {name} · +{} −{} · not applied · Esc closes", v.added, v.removed),
+        })
     }
 }
 
