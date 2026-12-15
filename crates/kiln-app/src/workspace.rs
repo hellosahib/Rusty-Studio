@@ -478,6 +478,7 @@ impl Workspace {
     }
 
     fn open_project(&mut self, root: &Path, window: &mut Window, cx: &mut Context<Self>) {
+        let t0 = Instant::now();
         let root = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
         if !root.is_dir() {
             self.note = Some(format!("Not a folder: {}", root.display()));
@@ -553,7 +554,7 @@ impl Workspace {
             node.reveal(path);
         }
         self.rows = self.tree.as_ref().map(tree::Node::rows).unwrap_or_default();
-        eprintln!("kiln-app: opened {} ({} tree rows)", root.display(), self.rows.len());
+        eprintln!("kiln-app: opened {} ({} tree rows, {} ms)", root.display(), self.rows.len(), t0.elapsed().as_millis());
         self.status = Status::Opening;
         self.services.open(&root);
         if self.services.mock.is_some() {
