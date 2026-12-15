@@ -183,6 +183,8 @@ mod tests {
     fn find_in_project(cx: &mut gpui::TestAppContext) {
         let dir = std::env::temp_dir().join(format!("kiln-app-psearch-{}", std::process::id()));
         std::fs::create_dir_all(dir.join("sub")).unwrap();
+        // A Gradle project: the start screen refuses other folders.
+        std::fs::write(dir.join("settings.gradle.kts"), "rootProject.name = \"s\"\n").unwrap();
         std::fs::write(dir.join("A.kt"), "fun foo() {}\n").unwrap();
         std::fs::write(dir.join("sub/B.kt"), "val x = 1\nval y = foo\n").unwrap();
         cx.update(|cx| {
