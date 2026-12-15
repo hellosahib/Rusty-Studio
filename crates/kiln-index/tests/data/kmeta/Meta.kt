@@ -12,3 +12,7 @@ fun paint(text: String, size: Px = Px(1), tint: Px? = null, vararg tags: String)
 fun <T : Comparable<T>> List<T>.top(n: Int = 3): Map<String, List<T>> = emptyMap()
 
 suspend fun load(block: suspend (Int) -> String?): Pair<Int, *>? = null
+
+fun pick(a: Int): Int = a
+
+fun pick(a: Long): Long = a

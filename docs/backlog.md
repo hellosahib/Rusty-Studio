@@ -85,8 +85,11 @@ holds the open items in detail.
 - Unseen on screen: completion hides `jdk.*`, `sun.*`, `com.sun.*` and the `internal` packages
   of androidx, android, kotlin and kotlinx, in the index and in kotlin-lsp's list (c119f07); index
   suggestions show Kotlin source signatures from `@kotlin.Metadata`, e.g. `Text(text: String,
-  modifier: Modifier = ..., color: Color = ...)`, not the descriptor's `long`. Property getters,
-  enum `values()` and annotation members keep the descriptor form (no function metadata).
+  modifier: Modifier = ..., color: Color = ...)`, not the descriptor's `long`. Property getters
+  and setters (a value-class setter still reads `long`), enum `values()` and annotation members
+  keep the descriptor form (no function metadata), and so do overloads the metadata names without
+  a descriptor (`println(Int)`, `maxOf(Int, Int)`): mapping Kotlin types to the default descriptor
+  (kotlinc's ClassMapperLite) would label those too.
 - The "kotlin-lsp never settles" loop seen with a trace was the trace itself: a `KILN_LSP_TRACE`
   file inside the project, or beside it in its parent folder, is a write per message, which
   kotlin-lsp re-indexes (inside: 10,067 Indexing runs in 4 minutes; beside: 2,252 in 2 minutes;

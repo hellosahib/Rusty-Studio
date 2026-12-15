@@ -53,13 +53,12 @@ pub fn sigs(k: i32, d1: &[Vec<u16>], d2: &[String]) -> Option<Sigs> {
         }
     }
     let outer = Ctx { names: &names, table: &table, first_nullable, tparams: &class_tparams };
-    let mut out = Sigs::new();
-    for f in funs {
-        if let Some((key, sig)) = function(f, &outer) {
-            out.insert(key, sig);
-        }
-    }
-    Some(out)
+    let all: Vec<_> = funs.into_iter().filter_map(|f| function(f, &outer)).collect();
+    // kotlinc leaves out the descriptor when the Kotlin types give it, so overloads such as
+    // `pick(Int)` and `pick(Long)` share a name-only key: those keep the descriptor's signature.
+    // ponytail: map Kotlin types to the default descriptor (ClassMapperLite) to label them too.
+    let shared = |n: &str| all.iter().filter(|((j, d), _)| j == n && d.is_none()).count() > 1;
+    Some(all.iter().filter(|((j, d), _)| d.is_some() || !shared(j)).cloned().collect())
 }
 
 /// BitEncoding.decodeBytes.
@@ -106,7 +105,7 @@ impl Names {
                 let mut rec = Record { range: 1, ..Default::default() };
                 for (f, v) in fields(r)? {
                     match (f, v) {
-                        (1, Val::Int(n)) => rec.range = n as usize,
+                        (1, Val::Int(n)) => rec.range = usize::try_from(n).ok()?,
                         (2, Val::Int(n)) => rec.predefined = Some(n as usize),
                         (3, Val::Int(n)) => rec.op = n,
                         (4, v) => rec.substring.extend(ints(v)?),
@@ -115,7 +114,7 @@ impl Names {
                         _ => {}
                     }
                 }
-                if records.len() + rec.range > 65535 {
+                if records.len().checked_add(rec.range).is_none_or(|n| n > 65535) {
                     return None;
                 }
                 for _ in 0..rec.range {

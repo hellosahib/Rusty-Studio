@@ -405,7 +405,8 @@ const MAGIC: &[u8; 8] = b"KILNIDX\0";
 // 2: classes keep their supertypes; facade parts, facade private statics and Kotlin built-ins.
 // 3: Kotlin-mangled method names (`Text-Nvy7gAk`) stored as source names; `-impl` left out.
 // 4: Kotlin functions carry their source signature from `@kotlin.Metadata`.
-const VERSION: u32 = 4;
+// 5: overloads that metadata names without a descriptor keep the descriptor's signature.
+const VERSION: u32 = 5;
 
 impl Table {
     /// The table as bytes. Call after [`Table::rebuild`] so there is no tail or tombstone.

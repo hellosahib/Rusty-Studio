@@ -926,6 +926,9 @@ mod kotlin_metadata_tests {
                 "fun paint(text: String, size: Px = ..., tint: Px? = ..., vararg tags: String): Unit",
                 "fun <T> List<T>.top(n: Int = ...): Map<String, List<T>>",
                 "suspend fun load(block: suspend (Int) -> String?): Pair<Int, *>?",
+                // Overloads the metadata names without a descriptor can't be told apart.
+                "static final int pick(int)",
+                "static final long pick(long)",
             ]
         );
         // A property's getter has no function metadata: its descriptor's signature stays.
