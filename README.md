@@ -119,6 +119,20 @@ target/Kiln.app/Contents/MacOS/kiln-app --project fixtures/hello
 
 The app also starts the MCP server on a random loopback port.
 
+### Many projects
+
+- Each project has its own window, in one Rusty Studio process. File › Open…, Open Recent, New
+  Project, the start screen and `rusty <path>` bring the project's window forward, or open a new
+  one; the start screen's window is reused. The Window menu lists the open projects.
+- Closing a window stops only its project: its language servers, symbol index, logcat stream,
+  terminal and MCP server, and its Gradle daemon unless another open project builds on it. The
+  last project window goes back to the start screen; closing that quits.
+- Devices, emulators, Gradle daemons, settings and the theme are shared by all windows. The
+  footer's emulator and logcat chips say "shared".
+- Language servers run for the focused window and the one before it. A window in the background
+  starts none, and stops its own after 2 unused minutes; focusing it starts them again. (See D12.)
+- Quitting remembers the open windows; the next plain launch opens them all.
+
 ### Settings, themes and recovery
 
 Kiln › Settings… opens `~/Library/Application Support/Kiln/settings.json` in the editor. Kiln

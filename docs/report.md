@@ -533,6 +533,44 @@ means restarting the server with the new folder list.
   project with a live cap (the focused window and one more; a background window's servers stop
   after 2 unused minutes).
 
+### Many projects: windows, budgets and a live run
+
+One window per project in one process (architecture.md, App). Live on 2026-12-15, a debug build
+with its own support folder (`KILN_SUPPORT_DIR`), on synced scratch copies of the fixtures
+(`ha`, `hb`, `he` hello, `mc` multi, `nd` from `kiln new`). Each project after the first was
+handed over by a second launch of the app (single instance), 15 s apart:
+
+| Windows | Kiln RSS | Kiln footprint |
+|---|---|---|
+| 1 | 109 MB | 47 MB |
+| 2 | 108 MB | 73 MB |
+| 3 | 113 MB | 104 MB |
+| 4 | 116 MB | 129 MB |
+| 5 | 119 MB | 155 MB |
+
+- **Idle project budget (≤ 20 MB of Kiln's own memory): met on RSS, missed on footprint.** RSS
+  grows 2–3 MB per window. Footprint grows about 26 MB per window, and most of it is the
+  window's drawing surfaces: with five windows, `footprint` lists 99 MB of IOSurface and 29 MB of
+  graphics memory. A debug build; a release build was not measured. The surfaces scale with
+  the window's size and the display's scale, not the project.
+- **Reopening a synced project: 49–55 ms** from the open request to a built file tree, for each of
+  the five windows restored at launch (budget 300 ms). The first frame after that was not timed.
+- **No JVM at open.** Opening the five projects started five index children (Rust) and no JVM. On
+  the restore run before the fix below, every restored window's visible tab started its own
+  kotlin-lsp (five at once, for about 20 s, all stopped at quit). Since that fix only the focused
+  window starts servers; the rerun started none, because no window had focus (the app was
+  launched from a shell in the background).
+- **Hand-off and focus:** a second launch with an open project's path brought its window forward;
+  five projects made five windows, never a replacement.
+- **MCP routing:** a forwarded read (`diagnostics`) over the app's kiln.sock reached the right
+  window for each of the five projects; a sixth project, not open, got "… is not open in Kiln".
+- **Quit:** each window stopped its own index child and servers by pid. Afterwards the ledger
+  held only persistent entries (the emulator, Gradle daemons), and `windows.json` listed the
+  five projects. The next plain launch reopened all five.
+- Not seen on screen: switching windows, per-window servers, index and console, closing one
+  window while another stays, servers and daemons stopping per window. A gpui test covers the
+  last three (three windows, a fake language server each, one ledger).
+
 ### G0, the editor at scale, and G5, the index (P6a)
 
 Release build, Apple-silicon Mac. The window was on a 75 Hz external display. Another agent's
@@ -768,9 +806,6 @@ Updated 2026-12-15 against main.
     pixels not measured); G1 measured; G5 measured and met on fixtures; G6 passed on AGP 8 and 9;
     a clean G2 runs last.
 - **Not built:**
-  - Many projects open at once (spec summary and "Many projects open at once"): Kiln holds one
-    project per process, single instance hands a second project to the running window, which
-    replaces the first. G2's 2- and 5-project rows cannot be measured for Kiln until this exists.
   - NDK and C++ (Q2).
   - Notarisation and Sparkle (needs a Developer ID certificate).
   - Kotlin metadata in the index; members of Kotlin built-ins; call-chain inference.
