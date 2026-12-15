@@ -78,6 +78,10 @@ kiln signing init --keystore release.p12 --alias release
   `gradlew --console=plain --configuration-cache --build-cache` with an init script that times
   each task. Kiln never edits `org.gradle.jvmargs`, so it reuses the daemon your terminal uses.
   Daemons that Kiln starts stop themselves after 15 idle minutes.
+- **The app module** comes from the synced model (the first application module by Gradle path;
+  `--module` picks another), so projects that apply AGP through convention plugins, such as
+  nowinandroid's `build-logic`, open and build. Commands that need it on a never-synced project
+  sync first. `fixtures/convention` is such a project.
 - **Each run** writes a Chrome-trace JSON to `.kiln/traces/`; open it in
   [Perfetto](https://ui.perfetto.dev). Kiln adds `.kiln/.gitignore`, so the directory never shows
   up in Git.

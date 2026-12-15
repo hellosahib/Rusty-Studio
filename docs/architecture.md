@@ -56,6 +56,16 @@ this slice needs (see `docs/decisions.md`).
 - Children get the login-shell environment (`$SHELL -l -i -c '/usr/bin/env -0'`, 5 s timeout),
   plus `JAVA_HOME` and `ANDROID_HOME`. It is never stored or logged.
 
+## Project and app module (`kiln-android::project`, `::sync`)
+
+- Opening reads settings and build files as text and never runs Gradle. It fails only for a
+  folder with neither settings.gradle(.kts) nor build.gradle(.kts) ("isn't a Gradle project").
+- `Project::app_module` is a pre-sync hint (a build file naming the AGP application plugin) and
+  may be None, for example with convention plugins. Once a sync has produced a model,
+  `sync::app_module` takes the model's application module (the first by Gradle path) and the
+  hint is ignored. Build, run, test, lint and deps sync first when the model is missing or stale;
+  a model with no application module fails with "no application module in the synced model".
+
 ## Build (`kiln-android::build`)
 
 ```

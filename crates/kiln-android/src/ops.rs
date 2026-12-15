@@ -110,7 +110,8 @@ fn traced_sync(
     );
     if !r.success && r.model.is_none() && !cancel.load(Ordering::Relaxed) {
         let why: Vec<_> = r.problems.iter().map(|p| p.message.as_str()).collect();
-        bail!("sync failed (log {}): {}", r.log.display(), why.join("\n"));
+        // The reason first: the app shows the first line in its status pill.
+        bail!("sync failed: {}\nlog: {}", why.join("\n"), r.log.display());
     }
     Ok(())
 }
@@ -225,6 +226,19 @@ fn steps(
     );
     report.launch = Some(launch?);
     Ok(report)
+}
+
+/// The app id `package:mine` means: the last app build's (flavours add suffixes), else the
+/// synced model's application module's default variant's, else the build files' literal.
+pub fn mine(ctx: &Ctx) -> Option<String> {
+    let root = &ctx.project.root;
+    if let Some(b) = build::last(root).filter(|b| !b.apks.is_empty()) {
+        return b.application_id;
+    }
+    sync::load(root)
+        .and_then(|s| s.model)
+        .and_then(|m| m.app_module()?.default_variant()?.application_id.clone())
+        .or_else(|| ctx.project.application_id.clone())
 }
 
 /// Stop the Gradle and Kotlin daemons in the ledger (by pid, never `--stop`).

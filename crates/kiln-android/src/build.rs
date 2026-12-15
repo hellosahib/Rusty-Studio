@@ -289,15 +289,18 @@ pub fn module_path(m: &str) -> String {
     }
 }
 
-/// The module (default: the app module) and variant (default: its first debuggable variant
-/// in the model, else "debug").
+/// The module (default: the app module, [`sync::app_module`]) and variant (default: its first
+/// debuggable variant in the model, else "debug").
 pub fn module_variant(
     project: &project::Project,
     model: Option<&Model>,
     module: Option<&str>,
     variant: Option<&str>,
 ) -> anyhow::Result<(String, String)> {
-    let module = module_path(module.unwrap_or(&project.app_module));
+    let module = match module {
+        Some(m) => module_path(m),
+        None => sync::require_app_module(project, model)?,
+    };
     let m = model.and_then(|m| m.module(&module));
     let variant = match (variant, m) {
         (Some(v), Some(m)) if m.variant(v).is_none() => anyhow::bail!(
@@ -379,7 +382,15 @@ pub fn run(
     let gradlew = gradlew(ctx)?;
     let (task, target) = match opts.task.as_deref() {
         Some(t) if t.starts_with(':') => (t.to_string(), None),
-        Some(t) => (format!("{}:{t}", ctx.project.app_module), None),
+        Some(t) => {
+            // A bare task runs in the app module, which may be known only after a sync.
+            let model = || sync::load(root).and_then(|s| s.model);
+            if sync::app_module(&ctx.project, model().as_ref()).is_none() {
+                sync::ensure(ctx, cancel, on_line)?;
+            }
+            let app = sync::require_app_module(&ctx.project, model().as_ref())?;
+            (format!("{}:{t}", app.trim_end_matches(':')), None)
+        }
         None => {
             let model = sync::load(root).and_then(|s| s.model);
             let t = target(&ctx.project, model.as_ref(), opts)?;
@@ -1018,7 +1029,7 @@ mod tests {
         let p = project::Project {
             root: "/p".into(),
             name: "multi".into(),
-            app_module: ":app".into(),
+            app_module: Some(":app".into()),
             application_id: None,
         };
         let t = target(&p, Some(&model), &Opts::default()).unwrap();
@@ -1066,6 +1077,26 @@ mod tests {
                 .to_string()
                 .contains("freeDebug, paidDebug")
         );
+
+        // The model wins over the build-file hint, and over no hint at all.
+        let unknown = project::Project { app_module: None, ..p.clone() };
+        let t = target(&unknown, Some(&model), &Opts::default()).unwrap();
+        assert_eq!(t.module, ":app");
+        let hinted = project::Project { app_module: Some(":core".into()), ..p.clone() };
+        assert_eq!(target(&hinted, Some(&model), &Opts::default()).unwrap().module, ":app");
+        // Several application modules: the first by path.
+        let mut two = model.clone();
+        let mut catalog = two.modules[0].clone();
+        catalog.path = ":app-catalog".into();
+        two.modules.insert(0, catalog);
+        assert_eq!(module_variant(&unknown, Some(&two), None, None).unwrap().0, ":app");
+        // A model with no application module says so; no model and no hint asks for a sync.
+        let libs = Model { modules: vec![model.modules[1].clone()], ..model.clone() };
+        let e = module_variant(&p, Some(&libs), None, None).unwrap_err().to_string();
+        assert_eq!(e, "no application module in the synced model");
+        let e = module_variant(&unknown, None, None, None).unwrap_err().to_string();
+        assert!(e.contains("sync"), "{e}");
+        assert_eq!(module_variant(&unknown, None, Some("core"), None).unwrap().0, ":core");
     }
 
     #[test]
@@ -1105,7 +1136,7 @@ mod tests {
         let p = project::Project {
             root: root.clone(),
             name: "x".into(),
-            app_module: ":app".into(),
+            app_module: Some(":app".into()),
             application_id: None,
         };
         // No model: AGP's naming convention.

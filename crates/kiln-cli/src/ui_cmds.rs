@@ -217,10 +217,7 @@ fn avds(root: &Path) -> anyhow::Result<bool> {
 }
 
 fn logcat(ctx: &Ctx, u: &Ui) -> anyhow::Result<bool> {
-    // `package:mine` is the last build's id (flavours add suffixes), else the static one.
-    let mine = kiln_android::build::last(&ctx.project.root)
-        .and_then(|b| b.application_id)
-        .or_else(|| ctx.project.application_id.clone());
+    let mine = kiln_android::ops::mine(ctx);
     let query = logcat::Query::parse(u.filter.as_deref().unwrap_or(""), mine.as_deref())
         .map_err(anyhow::Error::msg)?;
     let serial = device::pick_serial(&ctx.env, u.serial.as_deref())?;
