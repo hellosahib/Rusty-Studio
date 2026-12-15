@@ -183,7 +183,9 @@ a line containing the text arrives, so scripts and tests terminate.
     status capsule ("Build Succeeded · 0.70 s"), and the branch.
   - Navigator: a floating rounded panel with the file tree.
   - Editor: tabs, breadcrumb, line numbers, tree-sitter Kotlin highlighting, edit and save
-    (Cmd-S, atomic: temp file + rename).
+    (Cmd-S, atomic: temp file + rename). Every change logs a tree-sitter `InputEdit` in
+    `Buffer::record`, so the editor reparses incrementally on the main thread. Files over 1 MB, or
+    with a line over 64 KB, open without highlighting.
   - Console: a segmented Logcat / Build / Problems.
   - Footer: branch, problem count, launch time, and memory chips: this project's Gradle daemon
     (the KILN-DAEMON pid of its latest sync or build; other Kiln daemons, Kotlin included, in
@@ -258,7 +260,9 @@ a line containing the text arrives, so scripts and tests terminate.
   panel, sdk the pane) and `--appearance light|dark` drive the same code
   paths for scripted checks. `--settings-path`, `--settings <file>`, `--import-theme <file>`,
   `--journal-check <project>` and `--session <project>` check settings, themes, the journal and
-  the session without a window. The app also starts the MCP
+  the session without a window. `--bench-editor <file>` (no window) and `--bench-type <file>`
+  (window; with `GPUI_MEASUREMENTS=1` and, for a logcat flood, `KILN_MOCK_LOGCAT_RATE` under
+  `--mock ok --run`) time the editor for gate G0. The app also starts the MCP
   HTTP server, and its language servers share the project's ledger (the shared one).
 - Settings: `~/Library/Application Support/Kiln/settings.json` (`settings.rs`; font size, tab
   width, theme, LSP idle minutes, kotlin-lsp heap, autosave), written with defaults on first run,

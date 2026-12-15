@@ -115,6 +115,8 @@ fn main() {
             "--regex" => query.regex = true,
             "--search" => search = Some(value()),
             "--edit-script" => edit_script = Some((PathBuf::from(value()), value())),
+            "--bench-type" => auto.bench_type = Some(PathBuf::from(value())),
+            "--bench-editor" => std::process::exit(editor::bench::run(std::path::Path::new(&value()))),
             "--complete" => auto.complete = Some(parse_pos(&value()).unwrap_or_else(|| usage())),
             "--expect-log" => expect = Some(value()),
             "--lsp-check" => lsp_check = Some(parse_pos(&value()).unwrap_or_else(|| usage())),
@@ -160,6 +162,7 @@ fn main() {
              \x20      [--debug --break <File.kt>:<line> [--step over|into|out] --expect-hit]\n\
              \x20      [--sdk-list | --sdk-install <package> | --sdk-uninstall <package>] [--sdk-root <dir>]\n\
              \x20      [--find <file> <text> [--case] [--regex] | --search <text> | --edit-script <file> <script>]\n\
+             \x20      [--bench-editor <file> | --bench-type <file>]\n\
              \x20      [--lsp-check <file>:<line>:<col> [--lsp-fake <script.json>]]\n\
              \x20      [--new-project-sheet | --create-project <dir>] [--template compose|views|none] [--recent]\n\
              \x20      [--settings-path | --settings <file> | --import-theme <theme.json>]\n\
@@ -172,6 +175,11 @@ fn main() {
              --find prints each match's line:col; --search searches --project (or .) and prints the results\n\
              by file and the time; --edit-script runs editor commands on a copy in memory and prints the\n\
              text (ops in src/script.rs). None of the three opens a window.\n\
+             --bench-editor times opening, typing, scrolling, find, Replace All, undo and save on <file>\n\
+             (gate G0), without a window; the file itself is not changed. --bench-type opens <file> (under\n\
+             --project) in the window, types 300 keys mid-file then jumps 300 pages, 50 ms apart, prints each\n\
+             step's handler time and quits; with GPUI_MEASUREMENTS=1 gpui prints each frame's draw time,\n\
+             and KILN_MOCK_LOGCAT_RATE=<lines/s> under --mock ok --run floods the logcat console.\n\
              --new-project-sheet opens the New Project sheet and prints its state; --create-project fills it\n\
              for <dir>, presses Create, then opens and syncs the project and quits (0 on success).\n\
              --recent prints the start screen's recent projects and exits.\n\

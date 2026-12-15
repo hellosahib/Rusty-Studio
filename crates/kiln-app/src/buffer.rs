@@ -13,6 +13,7 @@ use std::time::Instant;
 
 use kiln_lsp::{Change, Pos};
 use ropey::Rope;
+use tree_sitter::{InputEdit, Point};
 
 use undo::{Edit, History, Source, Txn};
 
@@ -38,6 +39,8 @@ pub struct Buffer {
     /// Edits not yet sent to a language server, as LSP ranges taken just before each edit
     /// applied, so they replay in order. None while no server follows this buffer.
     lsp: Option<Vec<Change>>,
+    /// Edits not yet applied to the syntax tree, so the editor reparses incrementally.
+    syntax: Vec<InputEdit>,
 }
 
 impl Buffer {
@@ -66,6 +69,7 @@ impl Buffer {
             history: History::default(),
             log: Vec::new(),
             lsp: None,
+            syntax: Vec::new(),
         }
     }
 
@@ -197,7 +201,33 @@ impl Buffer {
         Pos { line: line as u32, character: col as u32 }
     }
 
+    /// The edits since the last call, for `Tree::edit` before an incremental reparse.
+    pub fn take_syntax_edits(&mut self) -> Vec<InputEdit> {
+        std::mem::take(&mut self.syntax)
+    }
+
+    /// Called by every change just before the rope changes (splice, undo and redo).
     fn record(&mut self, r: Range<usize>, new: &str) {
+        // Rows are ropey's lines, which also break at a lone \r or U+2028; tree-sitter counts only
+        // \n, so such files get off rows (Kiln reads byte ranges only), never wrong bytes.
+        let point = |c: usize| {
+            let row = self.rope.char_to_line(c);
+            Point::new(row, self.rope.char_to_byte(c) - self.rope.line_to_byte(row))
+        };
+        let (start, old_end) = (point(r.start), point(r.end));
+        let start_byte = self.rope.char_to_byte(r.start);
+        let new_end = match new.rfind('\n') {
+            Some(i) => Point::new(start.row + new.matches('\n').count(), new.len() - i - 1),
+            None => Point::new(start.row, start.column + new.len()),
+        };
+        self.syntax.push(InputEdit {
+            start_byte,
+            old_end_byte: self.rope.char_to_byte(r.end),
+            new_end_byte: start_byte + new.len(),
+            start_position: start,
+            old_end_position: old_end,
+            new_end_position: new_end,
+        });
         if self.lsp.is_some() {
             let c = Change::new(self.lsp_pos(r.start), self.lsp_pos(r.end), new);
             self.lsp.get_or_insert_default().push(c);
