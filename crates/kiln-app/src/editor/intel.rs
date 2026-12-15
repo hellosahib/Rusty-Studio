@@ -47,7 +47,9 @@ pub fn prefix_len(line: &str, col: usize) -> usize {
 /// kotlin-lsp's `TEXT_SERVICES_MANAGER_SERVICE`), else the server's order.
 pub fn filter(items: &[Item], prefix: &str, imported: &[String]) -> Vec<Item> {
     let p = prefix.to_lowercase();
-    let mut out: Vec<Item> = items.iter().filter(|i| i.label.to_lowercase().starts_with(&p)).cloned().collect();
+    // kotlin-lsp names a class's package in its detail ("(jdk.javadoc.internal…)", "in androidx…").
+    let hidden = |i: &Item| i.detail.split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '.')).any(|t| t.contains('.') && kiln_index::hidden_package(t));
+    let mut out: Vec<Item> = items.iter().filter(|i| i.label.to_lowercase().starts_with(&p) && !hidden(i)).cloned().collect();
     let simple = |i: &String| i.rsplit('.').next().unwrap_or(i).to_string();
     let imported: Vec<String> = imported.iter().map(simple).collect();
     out.sort_by_key(|i| (!imported.contains(&i.label), !i.label.starts_with(prefix)));
@@ -841,7 +843,8 @@ mod tests {
         let got: Vec<String> = filter(&[it("greet"), it("Green"), it("toString")], "gre", &[]).into_iter().map(|i| i.label).collect();
         assert_eq!(got, ["greet", "Green"]);
         // kotlin-lsp's order for `Tex` in an Activity: Context constants first.
-        let server = [it("TEXT_SERVICES_MANAGER_SERVICE"), it("TextButton"), it("Text"), it("TextRange")];
+        let jdk = Item { label: "Text".into(), detail: " (jdk.javadoc.internal.doclets.formats.html.markup)".into(), ..Default::default() };
+        let server = [it("TEXT_SERVICES_MANAGER_SERVICE"), it("TextButton"), jdk, it("Text"), it("TextRange")];
         let got: Vec<String> = filter(&server, "Tex", &["androidx.compose.material3.Text".into()]).into_iter().map(|i| i.label).collect();
         assert_eq!(got, ["Text", "TextButton", "TextRange", "TEXT_SERVICES_MANAGER_SERVICE"]);
         let d = |a: (u32, u32), b: (u32, u32)| Diagnostic {

@@ -61,6 +61,7 @@ fn project(t: &Tmp) -> Options {
         &[
             ("kotlin/collections/CollectionsKt.class", class_bytes("kotlin/collections/CollectionsKt", "java/lang/Object", 0)),
             ("android/app/MainLib.class", class_bytes("android/app/MainLib", "java/lang/Object", 0)),
+            ("jdk/internal/MainHidden.class", class_bytes("jdk/internal/MainHidden", "java/lang/Object", 0)),
             // SubLib's own method is `gReet`, so `greet` on it is MainLib's, inherited.
             ("android/app/Prop.class", swap(class_bytes("android/app/Prop", "java/lang/Object", 0), b"greet", b"getAa")),
             ("android/app/SubLib.class", swap(class_bytes("android/app/SubLib", "android/app/MainLib", 0), b"greet", b"gReet")),
@@ -122,6 +123,13 @@ fn completion_ranks_exact_prefix_hump_and_project_first() {
     assert!(l[0].library && l[0].line.is_none());
     assert!(ix.complete("MainLib", 5, true).is_empty(), "project only");
     assert!(ix.complete("", 5, false).is_empty());
+    assert!(ix.complete("MainHidden", 5, false).is_empty(), "a JDK-internal library class");
+    for p in ["jdk.javadoc.internal.doclets", "sun.misc", "com.sun.tools", "androidx.compose.material3.internal", "kotlin.internal"] {
+        assert!(crate::hidden_package(p), "{p}");
+    }
+    for p in ["org.w3c.dom", "android.widget", "androidx.compose.material3", "com.example.internal", "jdkx.a", "sunny"] {
+        assert!(!crate::hidden_package(p), "{p}");
+    }
     // What the file imports leads its tier: a library class past project ones, one of two
     // same-named classes, a star import's package.
     let imp = |q: &str, i: &[&str]| names(&ix.complete_in(q, 10, false, &i.iter().map(|s| s.to_string()).collect::<Vec<_>>()));

@@ -44,6 +44,14 @@ pub struct Options {
 }
 
 /// `~/Library/Caches/kiln/index`.
+/// A package completion leaves out: the JDK's own (`jdk.*`, `sun.*`, `com.sun.*`, which a
+/// server running on a full JDK offers beside Android's) and an `internal` package of Android,
+/// AndroidX or Kotlin libraries. A project's own `…internal` package is not one of these.
+pub fn hidden_package(pkg: &str) -> bool {
+    let under = |p: &str| pkg == p || pkg.strip_prefix(p).is_some_and(|r| r.starts_with('.'));
+    under("jdk") || under("sun") || under("com.sun") || (pkg.split('.').any(|s| s == "internal") && ["androidx", "android", "com.android", "kotlin", "kotlinx"].iter().any(|p| under(p)))
+}
+
 pub fn default_cache_dir() -> PathBuf {
     PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join("Library/Caches/kiln/index")
 }
@@ -424,7 +432,7 @@ impl Index {
                 }
                 let s = &t.syms[i as usize];
                 // A constructor is its class's name again.
-                if s.kind == Kind::Constructor {
+                if s.kind == Kind::Constructor || (unit.lib && hidden_package(t.strs.get(s.pkg))) {
                     return;
                 }
                 let name = t.strs.bytes(s.name);
