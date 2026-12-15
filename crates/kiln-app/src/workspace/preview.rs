@@ -257,6 +257,13 @@ pub struct PreviewUi {
     pub renderer: Option<bool>,
     /// The running render's pid (0: none), so the window's close stops it.
     pub pid: Arc<AtomicU32>,
+    /// Bumped by every save that can change a preview (Kotlin, Gradle Kotlin script, `res/`).
+    pub generation: u64,
+    /// The generation each preview was last rendered at (success or compile error); one rendered
+    /// at the current generation is up to date and does not render again.
+    pub rendered: HashMap<Key, u64>,
+    /// The generation the running render started at.
+    running_at: u64,
 }
 
 impl PreviewUi {
@@ -302,10 +309,15 @@ impl Workspace {
         }
     }
 
-    /// A Kotlin file of the project was saved: re-read the shown file's previews and re-render.
+    /// A file of the project was saved. One that can change a preview (Kotlin, a Gradle Kotlin
+    /// script, a resource) makes every image out of date; the shown one re-renders.
     pub(super) fn preview_saved(&mut self, path: &Path, cx: &mut Context<Self>) {
-        if self.preview_visible() && is_kotlin(path) {
-            self.preview_refresh(cx);
+        let affects = is_kotlin(path) || path.extension().is_some_and(|e| e == "kts") || path.components().any(|c| c.as_os_str() == "res");
+        if affects {
+            self.preview.generation += 1;
+            if self.preview_visible() {
+                self.preview_refresh(cx);
+            }
         }
     }
 
@@ -322,6 +334,11 @@ impl Workspace {
             && let Some(root) = &self.root
         {
             self.services.preview_from_disk(key.clone(), kiln_android::preview::latest_png(&kiln_android::preview::out_dir(root), &key.1));
+        }
+        if self.preview.rendered.get(&key) == Some(&self.preview.generation) {
+            // Nothing that can change it was saved since its last render.
+            self.preview.queued = None;
+            return cx.notify();
         }
         self.preview_request(key, cx);
     }
@@ -363,6 +380,7 @@ impl Workspace {
                 eprintln!("kiln-app: preview {}: {line}", key.1);
                 self.preview.blocked = None;
                 self.preview.running = Some(key);
+                self.preview.running_at = self.preview.generation;
             }
             Err(why) => self.preview.blocked = Some(why),
         }
@@ -388,6 +406,9 @@ impl Workspace {
     pub(super) fn on_preview(&mut self, key: Key, res: Result<Arc<RenderImage>, String>, done: bool, window: &mut Window, cx: &mut Context<Self>) {
         if done && self.preview.running.as_ref() == Some(&key) {
             self.preview.running = None;
+            if !matches!(&res, Err(e) if e == "stopped") {
+                self.preview.rendered.insert(key.clone(), self.preview.running_at);
+            }
         }
         match res {
             // A render's image wins over the disk's, which may arrive after it.
@@ -504,11 +525,8 @@ impl Workspace {
         let banner = ui.updating().then(|| {
             div()
                 .debug_selector(|| "preview-updating".into())
-                .absolute()
-                .top_0()
-                .left_0()
-                .right_0()
                 .py(px(4.))
+                .rounded(px(6.))
                 .flex()
                 .justify_center()
                 .bg(p.glass)
@@ -522,15 +540,15 @@ impl Workspace {
             .gap(px(8.))
             .text_size(px(12.))
             .children(picker)
+            // Above the image, never over it: a short preview would vanish under it.
+            .children(banner)
             .child(
                 div()
-                    .relative()
                     .min_h(px(40.))
                     .flex()
                     .justify_center()
                     .children(image)
-                    .when(ui.cache.peek(&key).is_none() && !ui.updating(), |d| d.child(div().text_color(p.muted).child("No image yet")))
-                    .children(banner),
+                    .when(ui.cache.peek(&key).is_none() && !ui.updating(), |d| d.child(div().text_color(p.muted).child("No image yet"))),
             )
             .children(error.map(|e| div().debug_selector(|| "preview-error".into()).text_color(p.err).child(e.clone())))
             .into_any_element()
@@ -646,7 +664,9 @@ mod tests {
         assert_eq!(requested(vcx), std::slice::from_ref(&ka), "one render, of the preview shown");
         assert!(shown(vcx, &ka).is_some_and(|i| Arc::ptr_eq(&i, &old)));
         assert!(vcx.debug_bounds("preview-image").is_some(), "the cached image shows at once");
-        assert!(vcx.debug_bounds("preview-updating").is_some(), "under the banner");
+        assert!(vcx.debug_bounds("preview-updating").is_some(), "with the banner");
+        let (img_b, ban_b) = (vcx.debug_bounds("preview-image").unwrap(), vcx.debug_bounds("preview-updating").unwrap());
+        assert!(ban_b.bottom() <= img_b.top(), "the banner sits above the image, not over it: {ban_b:?} {img_b:?}");
 
         // The render ends: its image replaces the old one, and the banner goes.
         w.update_in(vcx, |w, window, cx| w.on_preview(ka.clone(), Ok(new.clone()), true, window, cx));
@@ -675,6 +695,15 @@ mod tests {
         assert_eq!(requested(vcx), [ka.clone(), ka.clone(), ka.clone(), kc.clone()], "B never renders");
         assert!(!requested(vcx).contains(&kb));
         assert!(w.read_with(vcx, |w, _| w.preview.running == Some(kc.clone()) && w.preview.queued.is_none()));
+
+        // Back to A with nothing saved since its last render: its image, no render.
+        w.update_in(vcx, |w, window, cx| w.on_preview(kc.clone(), Ok(image(40, 20)), true, window, cx));
+        open(&a, vcx);
+        assert_eq!(requested(vcx).len(), 4, "an unchanged file does not re-render");
+        assert!(vcx.debug_bounds("preview-image").is_some() && vcx.debug_bounds("preview-updating").is_none());
+        // A save anywhere in the project (B) can change A's preview: it renders again.
+        w.update(vcx, |w, cx| w.preview_saved(&b, cx));
+        assert_eq!(requested(vcx).last(), Some(&ka));
         let _ = std::fs::remove_dir_all(&root);
     }
 
