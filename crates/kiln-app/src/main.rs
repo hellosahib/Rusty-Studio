@@ -15,12 +15,13 @@ mod xmlcomplete;
 
 use std::path::PathBuf;
 
-use gpui::{App, Bounds, KeyBinding, Menu, MenuItem, TitlebarOptions, WindowAppearance, WindowBounds, WindowOptions, point, prelude::*, px, size};
+use gpui::{App, Bounds, KeyBinding, Menu, MenuItem, OsAction, TitlebarOptions, WindowAppearance, WindowBounds, WindowOptions, point, prelude::*, px, size};
 
 use crate::services::{Job, Mock};
 use crate::theme::Theme;
 use crate::workspace::{
-    Auto, Build, BuildAab, BuildApk, Debug, Lint, Quit, Resume, Run, SdkManager, StepInto, StepOut, StepOver, Stop, Sync, Test, ToggleBreakpoint, Workspace, palette_for,
+    About, Auto, Build, BuildAab, BuildApk, CloseWindow, Debug, Help, Hide, Lint, Minimize, Open, Quit, Resume, Run, SdkManager, Settings, StepInto, StepOut, StepOver, Stop,
+    Sync, Test, ToggleBreakpoint, ToggleRightPanel, ToggleSidebar, Workspace, Zoom, palette_for,
 };
 use kiln_android::sdk::Op;
 use kiln_debug::StepKind;
@@ -154,9 +155,40 @@ fn main() {
             KeyBinding::new("f7", StepInto, None),
             KeyBinding::new("shift-f8", StepOut, None),
             KeyBinding::new("cmd-f8", ToggleBreakpoint, None),
+            KeyBinding::new("cmd-h", Hide, None),
+            KeyBinding::new("cmd-o", Open, None),
+            KeyBinding::new("cmd-w", CloseWindow, None),
+            KeyBinding::new("cmd-m", Minimize, None),
+            KeyBinding::new("cmd-0", ToggleSidebar, None),
+            KeyBinding::new("cmd-alt-0", ToggleRightPanel, None),
         ]);
+        cx.on_action(|_: &Hide, cx| cx.hide());
         cx.set_menus([
-            Menu::new("Kiln").items([MenuItem::action("Quit Kiln", Quit)]),
+            Menu::new("Kiln").items([
+                MenuItem::action("About Kiln", About),
+                MenuItem::separator(),
+                MenuItem::action("Settings…", Settings).disabled(true),
+                MenuItem::separator(),
+                MenuItem::action("Hide Kiln", Hide),
+                MenuItem::separator(),
+                MenuItem::action("Quit Kiln", Quit),
+            ]),
+            Menu::new("File").items([
+                MenuItem::action("Open…", Open),
+                MenuItem::separator(),
+                MenuItem::action("Close Window", CloseWindow),
+                MenuItem::action("Save", editor::Save),
+            ]),
+            Menu::new("Edit").items([
+                MenuItem::action("Undo", editor::Undo),
+                MenuItem::action("Redo", editor::Redo),
+                MenuItem::separator(),
+                MenuItem::os_action("Cut", editor::Cut, OsAction::Cut),
+                MenuItem::os_action("Copy", editor::Copy, OsAction::Copy),
+                MenuItem::os_action("Paste", editor::Paste, OsAction::Paste),
+                MenuItem::os_action("Select All", editor::SelectAll, OsAction::SelectAll),
+            ]),
+            Menu::new("View").items([MenuItem::action("Toggle Navigator", ToggleSidebar), MenuItem::action("Toggle Running Devices", ToggleRightPanel)]),
             Menu::new("Product").items([
                 MenuItem::action("Run", Run),
                 MenuItem::action("Run with Debugger Port", Debug),
@@ -178,6 +210,9 @@ fn main() {
                 MenuItem::action("Toggle Breakpoint", ToggleBreakpoint),
             ]),
             Menu::new("Tools").items([MenuItem::action("SDK Manager", SdkManager)]),
+            // gpui hands the menu named "Window" to NSApp.windowsMenu, so macOS lists windows there.
+            Menu::new("Window").items([MenuItem::action("Minimize", Minimize), MenuItem::action("Zoom", Zoom)]),
+            Menu::new("Help").items([MenuItem::action("Kiln Help", Help).disabled(true)]),
         ]);
         cx.on_window_closed(|cx, _| cx.quit()).detach();
         if appearance.is_some() {

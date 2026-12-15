@@ -9,6 +9,7 @@ use gpui::{
     Window, actions, canvas, div, prelude::*, px,
 };
 
+use crate::editor::Paste;
 use crate::theme::Theme;
 
 actions!(input, [Erase, Submit, Clear]);
@@ -19,6 +20,7 @@ pub fn bindings() -> Vec<gpui::KeyBinding> {
         gpui::KeyBinding::new("backspace", Erase, c),
         gpui::KeyBinding::new("enter", Submit, c),
         gpui::KeyBinding::new("escape", Clear, c),
+        gpui::KeyBinding::new("cmd-v", Paste, c),
     ]
 }
 
@@ -90,6 +92,13 @@ impl Render for LineInput {
                 cx.notify();
             }))
             .on_action(cx.listener(|this, _: &Submit, _, cx| cx.emit(Submitted(this.text.clone()))))
+            // Edit › Paste and ⌘V: appended at the caret (the end), on one line.
+            .on_action(cx.listener(|this, _: &Paste, _, cx| {
+                if let Some(t) = cx.read_from_clipboard().and_then(|i| i.text()) {
+                    this.text.push_str(&t.replace(['\r', '\n'], " "));
+                    cx.notify();
+                }
+            }))
             .child(if empty { div().text_color(p.muted).child(self.placeholder.clone()) } else { div().text_color(p.text).child(self.text.clone()) })
             .when(focused, |d| d.child(div().w(px(1.5)).h(px(14.)).bg(p.accent)))
             .child(

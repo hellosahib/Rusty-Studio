@@ -40,6 +40,8 @@ use crate::debugger;
 use crate::tree;
 
 actions!(kiln, [Run, Stop, Quit, Build, BuildApk, BuildAab, Debug, Test, Lint, Sync, Resume, StepOver, StepInto, StepOut, ToggleBreakpoint, SdkManager]);
+// The standard menus (main.rs builds them).
+actions!(kiln, [About, Settings, Hide, Open, CloseWindow, Minimize, Zoom, ToggleSidebar, ToggleRightPanel, Help]);
 
 /// What `main` asks for on the command line: a job to start once the project opens (Build,
 /// Test, Lint and Sync then quit with 0 or 1), the run configuration, and `--complete`.
@@ -1906,6 +1908,21 @@ impl Render for Workspace {
             .on_action(cx.listener(|w, _: &StepOut, _, cx| w.debug_cmd(debugger::Cmd::Step(kiln_debug::StepKind::Out), cx)))
             .on_action(cx.listener(|w, _: &ToggleBreakpoint, _, cx| w.toggle_at_cursor(cx)))
             .on_action(cx.listener(|w, _: &SdkManager, _, cx| w.open_sdk(cx)))
+            .on_action(cx.listener(|_, _: &About, window, cx| {
+                let detail = format!("Version {}\nA low-memory Android IDE for macOS.", env!("CARGO_PKG_VERSION"));
+                drop(window.prompt(gpui::PromptLevel::Info, "Kiln", Some(&detail), &["OK"], cx));
+            }))
+            .on_action(cx.listener(|w, _: &Open, window, cx| w.prompt_open(window, cx)))
+            .on_action(cx.listener(|w, _: &CloseWindow, window, cx| {
+                // The window is the app: closing it quits, so it asks about unsaved files first.
+                if w.may_quit(cx) {
+                    window.remove_window();
+                }
+            }))
+            .on_action(cx.listener(|_, _: &Minimize, window, _| window.minimize_window()))
+            .on_action(cx.listener(|_, _: &Zoom, window, _| window.zoom_window()))
+            .on_action(cx.listener(|w, _: &ToggleSidebar, _, cx| w.toggle_sidebar(cx)))
+            .on_action(cx.listener(|w, _: &ToggleRightPanel, window, cx| w.toggle_right(window, cx)))
             .on_action(cx.listener(|w, _: &Quit, _, cx| {
                 if w.may_quit(cx) {
                     cx.quit();

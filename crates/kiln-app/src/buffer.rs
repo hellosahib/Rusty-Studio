@@ -9,6 +9,8 @@ use ropey::Rope;
 
 /// Spec "Limits": refuse files we would not edit sensibly.
 const MAX_BYTES: u64 = 16 << 20;
+/// Undo steps kept per buffer.
+const UNDO_MAX: usize = 1000;
 
 pub struct Buffer {
     pub path: PathBuf,
@@ -21,6 +23,9 @@ pub struct Buffer {
     pub version: u64,
     /// Column kept while moving up and down through shorter lines.
     goal_col: Option<usize>,
+    /// Text and cursor before each edit, and the steps undone since the last edit.
+    undo: Vec<(Rope, usize)>,
+    redo: Vec<(Rope, usize)>,
 }
 
 impl Buffer {
@@ -37,7 +42,7 @@ impl Buffer {
     }
 
     pub fn from_str(path: &Path, text: &str) -> Self {
-        Self { path: path.to_path_buf(), rope: Rope::from_str(text), cursor: 0, anchor: None, dirty: false, version: 0, goal_col: None }
+        Self { path: path.to_path_buf(), rope: Rope::from_str(text), cursor: 0, anchor: None, dirty: false, version: 0, goal_col: None, undo: Vec::new(), redo: Vec::new() }
     }
 
     pub fn name(&self) -> String {
@@ -81,6 +86,29 @@ impl Buffer {
         self.anchor = None;
         self.goal_col = None;
         self.changed();
+    }
+
+    /// Remember the state from before an edit that changed the text.
+    // ponytail: one step per edit (each keystroke), no grouping; ropes share nodes, so a step
+    // costs little. Group typing runs if single-char undo annoys.
+    pub fn record(&mut self, before: (Rope, usize)) {
+        self.redo.clear();
+        if self.undo.len() == UNDO_MAX {
+            self.undo.remove(0);
+        }
+        self.undo.push(before);
+    }
+
+    /// Undo one step, or redo one; false when there is none.
+    pub fn undo(&mut self, redo: bool) -> bool {
+        let (from, to) = if redo { (&mut self.redo, &mut self.undo) } else { (&mut self.undo, &mut self.redo) };
+        let Some((rope, cursor)) = from.pop() else { return false };
+        to.push((std::mem::replace(&mut self.rope, rope), self.cursor));
+        self.cursor = cursor.min(self.rope.len_chars());
+        self.anchor = None;
+        self.goal_col = None;
+        self.changed();
+        true
     }
 
     fn changed(&mut self) {
@@ -227,6 +255,29 @@ mod tests {
 
     fn buf(s: &str) -> Buffer {
         Buffer::from_str(Path::new("/tmp/x.kt"), s)
+    }
+
+    #[test]
+    fn undo_and_redo() {
+        let mut b = buf("ab");
+        let edit = |b: &mut Buffer, s: &str| {
+            let before = (b.rope.clone(), b.cursor);
+            b.insert(s);
+            b.record(before);
+        };
+        edit(&mut b, "x");
+        edit(&mut b, "y");
+        assert_eq!(b.rope.to_string(), "xyab");
+        assert!(b.undo(false));
+        assert_eq!((b.rope.to_string(), b.cursor), ("xab".into(), 1));
+        assert!(b.undo(true));
+        assert_eq!(b.rope.to_string(), "xyab");
+        assert!(b.undo(false) && b.undo(false));
+        assert_eq!(b.rope.to_string(), "ab");
+        assert!(!b.undo(false));
+        edit(&mut b, "z"); // a new edit drops the redo steps
+        assert!(!b.undo(true));
+        assert_eq!(b.rope.to_string(), "zab");
     }
 
     #[test]

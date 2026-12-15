@@ -111,6 +111,7 @@ impl Workspace {
         let Some(serial) = self.device().map(|d| d.serial.clone()) else { return };
         let stop = Arc::new(AtomicBool::new(false));
         self.frame_stop = Some(stop.clone());
+        eprintln!("kiln-app: Running Devices streams {serial}");
         self.frame_serial = Some(serial.clone());
         self.services.frames(serial, FPS, stop);
     }
