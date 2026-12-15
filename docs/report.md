@@ -67,6 +67,22 @@ G1 on the multi fixture, taken while another session ran a Studio comparison (un
   own model; that is part of the app-integration slice. Its import also started a Gradle daemon,
   stopped by pid.
 
+**New Project (start screen, `kiln new`, MCP `create_project`).** One generator; templates and
+the Gradle wrapper built into Kiln. Live, offline, on the emulator:
+
+| Template | Sync | Build | Run |
+|---|---|---|---|
+| Views | 10.5 s | 24.9 s | 7.2 s, launched (TotalTime 1,544 ms) |
+| Compose | 7.9 s | 4.9 s offline after one online build | 4.6 s, launched (TotalTime 1,410 ms) |
+| No Activity | 6.3 s | 23.9 s | installs; `run` stops with "has no launcher activity" (expected) |
+
+- The installed Android CLI's `create` has only two Compose templates for AGP 9 and no Views or
+  No Activity, so Kiln embeds its own. Listing them (`android --no-metrics create --list`)
+  downloaded a 295 KB templates zip from Google into the CLI's cache; it was not run again.
+- Compose needed one download for a sample build: `kotlin-compose-compiler-plugin-embeddable`
+  2.2.20 (935 KB) was not in the Gradle cache. After that, new Compose projects build offline.
+- None of the sheet has been seen on screen yet.
+
 **Visual review.** A second session captured the bundled app (rebuilt from `060139b`) and compared
 it with the Apple boards. The toolbar capsules, glass navigator, editor card, segmented console,
 inline error, Problems badge, footer memory chips and single accent matched closely. Fixed from
@@ -192,7 +208,9 @@ nowinandroid at 7d45eae4 (AGP 9.0.0, Gradle 9.4.0), Kiln.app from 66f4dd3, under
 | IDE process RSS | 105 MB | 4.1–4.4 GB |
 | Gradle daemon RSS | 2.5 GB | 1.2–1.6 GB |
 
-The project's gradle.properties sets the daemon heap (`-Xmx4g -Xms4g`) for both IDEs, and the
+Daemon heaps vary between machines: `~/.gradle/gradle.properties` overrides a project's
+`org.gradle.jvmargs` (on this Mac it sets `-Xmx4g`, so a project asking for `-Xmx2048m` gets a
+3.4 GB daemon). Kiln honours it and never edits it. The project's gradle.properties sets the daemon heap (`-Xmx4g -Xms4g`) for both IDEs, and the
 two daemon samples were taken at different points, so they are not comparable. Kiln found
 `:app` and `:app-nia-catalog` as application modules and picked `:app` with `demoDebug`.
 Found here and fixed in 2109ef5: with an included build, every KILN-TASK line was
@@ -295,6 +313,11 @@ Each of these is recorded in `docs/decisions.md`, with the safer default chosen.
     notary profile to pass Gatekeeper; this Mac has only Apple Development and Distribution.
 
 ## Process hygiene
+
+- During the G2 runs the review session ran `./gradlew --stop` once in its scratch project. That
+  stops every daemon of that Gradle version, and it took down Gradle 9.0.0 daemon 17033, which a
+  Kiln agent had started. The review session has since stopped only pids it started; affected
+  agent runs were re-run.
 
 Processes this team started were stopped by pid:
 - the Gradle daemon, with `kiln daemons stop`; the Kotlin daemon was already gone right after;
