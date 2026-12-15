@@ -28,9 +28,25 @@ and a new `fixtures/multi` (two modules, free and paid flavours, a JUnit test).
 | App SDK Manager and debugger (A16, B1) | `--debug --break MainActivity.kt:20 --step over --expect-hit`, then a tap: paused in `Counter.next` with `n = 1`, step to line 21 with `m = 2`, detached, forward removed. SDK install on a temp root opened the licence dialog for `android-sdk-license`, declined, nothing installed. Uninstall through the Android CLI unpacked a 265 MB embedded install into the (temp) Android home on first use; a user's first Uninstall will do the same in `~/.android`. |
 | Install on other Macs | `scripts/dmg.sh` builds `target/Kiln-0.1.0-arm64.dmg`; it mounted, `kiln env` and the app ran from it, no `/Users/` paths in the binaries. Not tried on a second Mac; Gatekeeper rejects the ad-hoc signature, as expected. |
 
+**Visual review.** A second session captured the bundled app (rebuilt from `060139b`) and compared
+it with the Apple boards. The toolbar capsules, glass navigator, editor card, segmented console,
+inline error, Problems badge, footer memory chips and single accent matched closely. Fixed from
+its findings:
+- Run with no device stopped before Gradle, hiding compile errors. It now builds first and fails at
+  install ("built, but cannot install: …"); a broken project shows its compile error.
+- The Product menu gained Build APK and Build App Bundle (AAB).
+- The SDK Manager moves out of the 250 px navigator into the editor area, per-row Update is gone
+  (Kiln has no remote listing), and Uninstall becomes a secondary action; the Device Manager
+  specs line no longer splits; `--appearance dark|light` checks dark mode without touching the
+  system setting.
+
+**Not done**
+- **Accessibility.** The window exposes only its close, minimise and full-screen buttons, so
+  VoiceOver and Accessibility Inspector see nothing inside it. gpui's accessibility support is
+  limited; this needs work in or around gpui.
+
 **Not verified in the Android pass**
-- **Visuals.** No screenshots of the app were possible, so the menus, banner, completion popup,
-  Device Manager and Running Devices panel are unseen.
+- **Visuals.** The states not in the review above are unseen.
 - **Paths that would change the user's machine** ran only against temp folders or fakes: real
   SDK installs (accepting a licence), AVD creation in `~/.android/avd`, booting a Rust-written
   AVD. Emulator start and stop through MCP were run for their refusals only.
