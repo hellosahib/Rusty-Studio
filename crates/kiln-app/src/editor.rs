@@ -171,6 +171,9 @@ pub struct Editor {
     pub git_hunks: Option<(PathBuf, Vec<kiln_git::Hunk>)>,
     /// Drops the hover when the editor loses the keyboard (the find bar included).
     blur: Option<gpui::Subscription>,
+    /// The `java.*` and `javax.*` classes in the project's android.jar, read once on a thread:
+    /// kotlin-lsp's own JDK has more (javax.print, javax.security.auth.callback…).
+    android_java: Arc<std::sync::OnceLock<std::collections::HashSet<String>>>,
     /// From settings.json.
     font_size: f32,
     tab_width: usize,
@@ -187,7 +190,11 @@ impl EventEmitter<GutterClick> for Editor {}
 
 impl Editor {
     pub fn new(root: PathBuf, cx: &mut Context<Self>) -> Self {
+        let android_java = Arc::new(std::sync::OnceLock::new());
+        let (set, at) = (android_java.clone(), root.clone());
+        std::thread::spawn(move || set.set(kiln_index::project::android_java_classes(&at)));
         Self {
+            android_java,
             tabs: Vec::new(),
             active: 0,
             hl: Highlighter::new(),

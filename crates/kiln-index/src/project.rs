@@ -148,6 +148,18 @@ fn compile_sdk(root: &Path) -> Option<u32> {
     best
 }
 
+/// The `java.*` and `javax.*` classes Android has (`java.util.Map.Entry`), from the project's
+/// android.jar; empty when there is none.
+pub fn android_java_classes(root: &Path) -> std::collections::HashSet<String> {
+    let names = android_jar(root).and_then(|j| crate::classfile::names(&j).ok()).unwrap_or_default();
+    names
+        .iter()
+        .filter(|n| n.starts_with("java/") || n.starts_with("javax/"))
+        .filter_map(|n| n.strip_suffix(".class"))
+        .map(|n| n.replace(['/', '$'], "."))
+        .collect()
+}
+
 fn android_jar(root: &Path) -> Option<PathBuf> {
     let platforms = sdk_dir(root)?.join("platforms");
     if let Some(n) = compile_sdk(root) {

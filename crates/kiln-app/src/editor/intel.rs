@@ -4,6 +4,7 @@
 //! finds nothing). Replies arrive on the workspace's tick ([`Editor::lsp_tick`]); nothing here
 //! waits on a server or the index.
 
+use std::collections::HashSet;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, TryRecvError};
@@ -50,15 +51,23 @@ pub fn prefix_len(line: &str, col: usize) -> usize {
 /// LSP items for the typed `prefix`: those whose label starts with it (case-insensitive). Names
 /// the file imports come first, then labels with the prefix's own case (`Tex`: `Text` before
 /// kotlin-lsp's `TEXT_SERVICES_MANAGER_SERVICE`), else the server's order. JDK and `internal`
-/// packages are left out, except under the file's own root (`own`'s first two segments), and on
-/// Android the desktop UI kotlin-lsp's own JDK has (`java.awt`, `javax.swing`).
-pub fn filter(items: &[Item], prefix: &str, imported: &[String], own: &str, android: bool) -> Vec<Item> {
+/// packages are left out, except under the file's own root (`own`'s first two segments). On
+/// Android, what kotlin-lsp's own desktop JDK adds goes too: `java.*`/`javax.*` classes not in
+/// android.jar (`have`, once read; till then `java.awt` and `javax.swing`) and `com.jetbrains.*`.
+pub fn filter(items: &[Item], prefix: &str, imported: &[String], own: &str, android: bool, have: Option<&HashSet<String>>) -> Vec<Item> {
     let p = prefix.to_lowercase();
     let root: String = own.split('.').take(2).collect::<Vec<_>>().join(".");
     let ours = |t: &str| !root.is_empty() && (t == root || t.starts_with(&format!("{root}.")));
     // kotlin-lsp names a class's package in its detail ("(jdk.javadoc.internal…)", "in androidx…").
-    let desktop = |t: &str| android && ["java.awt", "javax.swing"].iter().any(|p| t == *p || t.starts_with(&format!("{p}.")));
-    let hidden = |i: &Item| i.detail.split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '.')).any(|t| t.contains('.') && ((kiln_index::hidden_package(t) && !ours(t)) || desktop(t)));
+    let under = |t: &str, p: &str| t == p || t.starts_with(&format!("{p}."));
+    let have = have.filter(|h| !h.is_empty());
+    let desktop = |i: &Item, t: &str| {
+        let class = || format!("{t}.{}", i.label.split('<').next().unwrap_or(&i.label));
+        android
+            && (["java.awt", "javax.swing", "com.jetbrains"].iter().any(|p| under(t, p))
+                || (i.kind == "C" && (under(t, "java") || under(t, "javax")) && have.is_some_and(|h| !h.contains(&class()))))
+    };
+    let hidden = |i: &Item| i.detail.split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '.')).any(|t| t.contains('.') && ((kiln_index::hidden_package(t) && !ours(t)) || desktop(i, t)));
     let mut out: Vec<Item> = items.iter().filter(|i| i.label.to_lowercase().starts_with(&p) && !hidden(i)).cloned().collect();
     let simple = |i: &String| i.rsplit('.').next().unwrap_or(i).to_string();
     let imported: Vec<String> = imported.iter().map(simple).collect();
@@ -450,7 +459,7 @@ impl Editor {
             // Android unless a synced model says it has no Android module.
             false => {
                 let android = self.lsp.as_ref().and_then(|l| l.model.as_ref()).is_none_or(|m| !m.modules.is_empty());
-                filter(&self.lsp_items, &prefix, &imports(&b.rope), &package(&b.rope), android)
+                filter(&self.lsp_items, &prefix, &imports(&b.rope), &package(&b.rope), android, self.android_java.get())
             }
         };
         self.completion = (!items.is_empty()).then_some((Completion { replace: n, items }, 0));
@@ -856,17 +865,27 @@ mod tests {
         assert_eq!(imports(&ropey::Rope::from_str(src)), ["androidx.compose.material3.Text", "a.b.*", "x.Y", "j.M.f"]);
         let it = |l: &str| Item { label: l.into(), insert: l.into(), ..Default::default() };
         assert_eq!(package(&ropey::Rope::from_str(src)), "p");
-        let got: Vec<String> = filter(&[it("greet"), it("Green"), it("toString")], "gre", &[], "", true).into_iter().map(|i| i.label).collect();
+        let got: Vec<String> = filter(&[it("greet"), it("Green"), it("toString")], "gre", &[], "", true, None).into_iter().map(|i| i.label).collect();
         assert_eq!(got, ["greet", "Green"]);
         // kotlin-lsp's order for `Tex` in an Activity: Context constants first.
         let jdk = Item { label: "Text".into(), detail: " (jdk.javadoc.internal.doclets.formats.html.markup)".into(), ..Default::default() };
         let lib = Item { label: "TextLayout".into(), detail: " (okhttp3.internal.text)".into(), ..Default::default() };
         let mine = Item { label: "TextCache".into(), detail: " (com.example.app.internal)".into(), ..Default::default() };
-        let awt = Item { label: "TextArea".into(), detail: " (java.awt)".into(), ..Default::default() };
-        let server = [it("TEXT_SERVICES_MANAGER_SERVICE"), it("TextButton"), jdk, lib, mine, awt, it("Text"), it("TextRange")];
-        let got = |android| -> Vec<String> { filter(&server, "Tex", &["androidx.compose.material3.Text".into()], "com.example.app.ui", android).into_iter().map(|i| i.label).collect() };
-        assert_eq!(got(true), ["Text", "TextButton", "TextCache", "TextRange", "TEXT_SERVICES_MANAGER_SERVICE"]);
-        assert_eq!(got(false), ["Text", "TextButton", "TextCache", "TextArea", "TextRange", "TEXT_SERVICES_MANAGER_SERVICE"], "a project with no Android module keeps java.awt");
+        let class = |l: &str, pkg: &str| Item { label: l.into(), detail: format!(" ({pkg})"), kind: "C", ..Default::default() };
+        let awt = class("TextArea", "java.awt");
+        let (input, style, jbr) = (class("TextInputCallback", "javax.security.auth.callback"), class("TextStyle", "java.time.format"), class("TextureWrapperImage", "com.jetbrains.desktop.image"));
+        // A function whose signature names a JDK type isn't a class: it stays.
+        let fun = Item { label: "TextOf".into(), detail: "(f: java.io.FileX)".into(), kind: "f", ..Default::default() };
+        let server = [it("TEXT_SERVICES_MANAGER_SERVICE"), it("TextButton"), jdk, lib, mine, awt, input, style, jbr, fun, it("Text"), it("TextRange")];
+        let have: HashSet<String> = ["java.time.format.TextStyle".to_string(), "javax.security.auth.callback.PasswordCallback".into()].into();
+        let got = |android, have| -> Vec<String> { filter(&server, "Tex", &["androidx.compose.material3.Text".into()], "com.example.app.ui", android, have).into_iter().map(|i| i.label).collect() };
+        assert_eq!(got(true, Some(&have)), ["Text", "TextButton", "TextCache", "TextStyle", "TextOf", "TextRange", "TEXT_SERVICES_MANAGER_SERVICE"]);
+        assert_eq!(got(true, None), ["Text", "TextButton", "TextCache", "TextInputCallback", "TextStyle", "TextOf", "TextRange", "TEXT_SERVICES_MANAGER_SERVICE"], "android.jar not read yet");
+        assert_eq!(
+            got(false, Some(&have)),
+            ["Text", "TextButton", "TextCache", "TextArea", "TextInputCallback", "TextStyle", "TextureWrapperImage", "TextOf", "TextRange", "TEXT_SERVICES_MANAGER_SERVICE"],
+            "a project with no Android module keeps them"
+        );
         let d = |a: (u32, u32), b: (u32, u32)| Diagnostic {
             range: Range { start: Pos { line: a.0, character: a.1 }, end: Pos { line: b.0, character: b.1 } },
             severity: Some(1),

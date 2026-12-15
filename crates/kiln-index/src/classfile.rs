@@ -61,6 +61,31 @@ pub fn entries(z: &[u8]) -> Res<Vec<Entry>> {
     Ok(out)
 }
 
+/// A zip's entry names, read from its central directory alone (not the whole file).
+pub fn names(path: &std::path::Path) -> Res<Vec<String>> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut f = std::fs::File::open(path).map_err(|e| e.to_string())?;
+    let len = f.metadata().map_err(|e| e.to_string())?.len();
+    let tail_at = len.saturating_sub(22 + 65535);
+    let mut tail = Vec::new();
+    f.seek(SeekFrom::Start(tail_at)).and_then(|_| f.read_to_end(&mut tail)).map_err(|e| e.to_string())?;
+    let eocd = (0..tail.len().saturating_sub(21)).rev().find(|&i| tail[i..].starts_with(b"PK\x05\x06")).ok_or("not a zip: no end of central directory")?;
+    let (n, size, at) = (u16le(&tail, eocd + 10)? as usize, u32le(&tail, eocd + 12)? as usize, u32le(&tail, eocd + 16)? as u64);
+    let mut cd = vec![0; size];
+    f.seek(SeekFrom::Start(at)).and_then(|_| f.read_exact(&mut cd)).map_err(|e| e.to_string())?;
+    let mut out = Vec::with_capacity(n);
+    let mut i = 0;
+    for _ in 0..n {
+        if u32le(&cd, i)? != 0x0201_4b50 {
+            return Err("bad central directory entry".into());
+        }
+        let (nlen, xlen, clen) = (u16le(&cd, i + 28)? as usize, u16le(&cd, i + 30)? as usize, u16le(&cd, i + 32)? as usize);
+        out.push(String::from_utf8_lossy(cd.get(i + 46..i + 46 + nlen).ok_or("truncated zip")?).into_owned());
+        i += 46 + nlen + xlen + clen;
+    }
+    Ok(out)
+}
+
 /// One entry's bytes, refusing anything over `max` once inflated.
 pub fn read(z: &[u8], e: &Entry, max: usize) -> Res<Vec<u8>> {
     if u32le(z, e.local)? != 0x0403_4b50 {
@@ -756,6 +781,18 @@ pub(crate) mod tests {
         }
         be(&mut b, 0); // class attributes
         b
+    }
+
+    /// The central directory alone gives the names, as the whole file does.
+    #[test]
+    fn names_from_the_directory() {
+        let jar = zip(&[("java/util/Map$Entry.class", vec![1; 70_000]), ("java/awt/Frame.class", vec![2; 10])], false);
+        let f = std::env::temp_dir().join(format!("kiln-names-{}.jar", std::process::id()));
+        std::fs::write(&f, &jar).unwrap();
+        let all: Vec<String> = entries(&jar).unwrap().into_iter().map(|e| e.name).collect();
+        assert_eq!(names(&f).unwrap(), all);
+        assert_eq!(all, ["java/util/Map$Entry.class", "java/awt/Frame.class"]);
+        std::fs::remove_file(&f).unwrap();
     }
 
     /// A stored-only zip of (name, bytes); `deflate` compresses entries with miniz.
