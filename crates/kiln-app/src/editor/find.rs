@@ -14,7 +14,8 @@ use crate::icons::icon;
 use crate::input::{Cancelled, LineInput, Submitted};
 use crate::theme::Palette;
 
-/// Matches kept (and highlighted) per file.
+/// Matches kept (and highlighted) per file. Replacing is never capped: Replace All replaces every
+/// match.
 const MAX: usize = 100_000;
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -57,7 +58,7 @@ pub fn matches(rope: &Rope, q: &Query, re: &Regex, with: Option<&str>) -> Vec<(R
             None => {}
         }
         out.push((s..c, rep));
-        if out.len() == MAX {
+        if with.is_none() && out.len() == MAX {
             break;
         }
     }
@@ -474,6 +475,15 @@ mod tests {
         cx.simulate_input("-");
         assert_eq!(state(&ed, cx).0, "-b ab\n-b\n");
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn replace_all_is_not_capped() {
+        let text = "a".repeat(MAX + 1);
+        let q = Query { text: "a".into(), ..Query::default() };
+        let re = q.compile().unwrap();
+        assert_eq!(matches(&Rope::from_str(&text), &q, &re, None).len(), MAX);
+        assert_eq!(matches(&Rope::from_str(&text), &q, &re, Some("b")).len(), MAX + 1);
     }
 
     #[test]
