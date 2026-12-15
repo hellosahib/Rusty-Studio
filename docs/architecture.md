@@ -146,7 +146,8 @@ this slice needs (see `docs/decisions.md`).
 - Logcat: `adb -s <serial> logcat -v epoch,uid` through the supervisor (Kind::Logcat), with
   history, so `KilnHello onCreate` shows even when it was logged before the stream attached.
   Filtering happens in Kiln: by package pid, re-resolved when a line from an unknown pid arrives
-  after a restart, and by tag and level. The UI keeps a ring of at most 200,000 entries and 16 MB (decisions D8).
+  after a restart, and by tag and level. The UI keeps a ring bounded by memory first (decisions D8): 16 MB, which
+  holds about 100k typical lines, and never more than 200,000 entries.
 
 ## Tracing (`kiln-trace`)
 
