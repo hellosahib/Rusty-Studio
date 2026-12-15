@@ -302,74 +302,113 @@ printed twice (the trace listener registered once per build of the composite).
 
 ### G0, the editor at scale, and G5, the index (P6a)
 
-Release build, Apple-silicon Mac. Another agent's Gradle builds (gate G6) ran at the same time, so
-every figure is the median of 3 runs (per-run p50 or p99, then the median of those). Files from
-a generator: 10,000 lines of Kotlin (331 KB; the spec's G0 size), 50,000 lines (1.67 MB; the
-brief's scale case, which the spec does not name) and a 100 KB single line (the spec's "line over
-64 KB" limit).
+Release build, Apple-silicon Mac. The window was on a 75 Hz external display. Another agent's
+Gradle builds (gate G6) ran at the same time.
+- Headless 10k figures: the median of 5 runs. Runs 4 and 5 were added because run 1 was an
+  outlier (reparse p99 10.6 ms, Replace All 123 ms).
+- Other figures: the median of 3 runs. Each run gives a p50 or p99, and the table shows the median
+  of those.
+- Figures marked "one run" were taken once.
+
+The files come from `scripts/bench.py`:
+- 10,000 lines of Kotlin (331 KB), the spec's G0 size;
+- 50,000 lines (1.67 MB), the brief's scale case, which the spec does not name;
+- one 100 KB line, past the spec's 64 KB line limit.
 
 | Measure | 10k lines | 50k lines | 100 KB line | Spec target |
 |---|---|---|---|---|
-| Highlighting | on | off (over the 1 MB limit) | off (large-file mode, new) | off over 16 MB or a 64 KB line |
-| Open: read + parse + first rows | 43.6 ms (parse 42.6) | 1.6 ms | 0.6 ms | first paint ≤ 50 ms (10k) |
+| Highlighting | on | off (over the 1 MB limit) | off (large-file mode, new) | off over 16 MB or with a line over 64 KB |
+| Open: read + parse + first rows (model only) | 41.8 ms (25–68 by run; parse 40.9) | 1.6 ms | 0.6 ms | first paint ≤ 50 ms (10k) |
 | Memory added by the open file | +14.3 MB RSS (mostly the tree) | +3.1 MB | +0.6 MB | n/a |
-| Reparse per keystroke | p95 0.23 ms (was a full parse, 41–65 ms) | none | none | p95 ≤ 5 ms (10k) |
-| Keystroke handler in the window | p50 1.15, p99 2.05 ms | p99 0.06 ms | p99 0.07 ms | ≤ 2 ms main thread per key (10k) |
-| Keystroke handler + its frame (draw and present) | p50 3.8, p99 7.6 ms | p50 2.9, p99 5.3 ms | p50 6.9, p99 11.3 ms | p99 ≤ 16 ms keystroke to pixels |
-| Scroll: a page jump + its frame | p99 8.3 ms | p99 6.3 ms | p99 5.4 ms | n/a |
-| Scroll, model only (spans and text of 40 rows) | p99 0.15 ms per page | p99 0.03 ms | n/a | n/a |
+| Reparse per keystroke | p95 0.21 ms | none | none | p95 ≤ 5 ms (10k) |
+| Keystroke handler, in the window | p50 1.15, p99 2.05 ms | p99 0.06 ms | p99 0.07 ms | ≤ 2 ms main-thread work per key (10k) |
+| Keystroke handler + its frame (CPU draw and present) | p50 3.8, p99 7.6 ms | p50 2.9, p99 5.3 ms | p50 6.9, p99 11.3 ms | p99 ≤ 16 ms keystroke to pixels |
+| Same, 10k, no flood (one run) | p50 5.0, p99 6.6 ms | | | |
+| Page jump + its frame | p99 8.3 ms | p99 6.3 ms | p99 5.4 ms | n/a |
+| Scroll, model only (spans and text of 40 rows) | p99 0.14 ms per page | p99 0.03 ms | n/a | n/a |
 | Find all `count` (plain) | 0.4 ms, 5,994 matches | 1.5 ms, 29,997 | n/a | n/a |
-| Replace All `count`, then reparse | 44 ms (5,994 edits) | 41 ms (29,997 edits) | n/a | n/a |
-| Undo of that Replace All | 36 ms | 39 ms | n/a | n/a |
+| Replace All `count`, then reparse | 38.6 ms (5,994 edits) | 41 ms (29,997 edits) | n/a | n/a |
+| Undo of that Replace All | 36.3 ms | 39 ms | n/a | n/a |
 | Save (temp file, fsync, rename) | 13.8 ms | 9.7 ms | 9.1 ms | n/a |
 
-- **Fixed: every keystroke reparsed the whole file.** It took 41–65 ms on the 10k file, against
-  p95 ≤ 5 ms and ≤ 2 ms of main-thread work. `Buffer::record` (the one hook that splice, undo and
-  redo share) now also logs a tree-sitter `InputEdit`, and the editor edits the old tree and
-  reparses incrementally (0.2 ms). Tested: after typing at several cursors, undo, redo, Replace
-  All, reload and a replaced selection, the tree equals a fresh parse.
-- **Fixed: no line-length limit.** On the 100 KB line every keystroke cost 11.6 ms before any
-  drawing (3 ms reparse, 8.4 ms of query spans over the line). The spec's large-file mode now
-  applies to a file with a line over 64 KB: it opens without highlighting (tested).
-- **The 10k numbers pass, except one:** the frame. Handler plus frame is p99 7.6 ms, under 16 ms
-  even after waiting up to one vsync (8.3 ms at 120 Hz). But the ≤ 2 ms main-thread budget holds
-  only for the handler. gpui's draw and present of the whole window takes 1.2–5 ms per frame,
-  with or without the flood, and with or without highlighting. That cost is gpui's and the
-  window's, not the editor model's.
-- **The 10k handler varied by run:** p50 0.36 ms in one run and 1.2–1.3 ms in the others,
-  against 0.29 ms headless. The likely cause, not shown, is the app running at a low clock
-  between keys 50 ms apart.
-- **Open is at the 50 ms line.** The figure is 42–68 ms by run. The first frame's paint comes on
-  top, and the parse runs on the main thread. The spec's background parse would take it off the
-  main thread; it is not built.
-- **50k lines are not highlighted.** The editor's limit is 1 MB, not the spec's 16 MB. With the
-  limit raised (one run), a 50k file opened in 210 ms (207 ms parse), took +68 MB (the tree is
-  about 40 bytes per source byte), and typing still cost only p99 2.0 ms. Raising the limit to
-  16 MB would mean seconds to open and a tree of about 650 MB, so the limit was kept. The owner
-  should choose a value between 1 and 16 MB, and the spec's figure needs revisiting.
-- **Replace All keeps at most 100,000 matches** (`find::MAX`). None of these runs reached that
-  limit: 73,329 matches of `e` in the 50k file were all kept. A file with more matches would be
-  replaced only in part, and nothing would say so.
-- Search with the find bar open: each keystroke runs the query over the whole buffer again,
-  about 0.4 ms on the 10k file. It needs no change at this size.
+**Fixed: every keystroke reparsed the whole file.**
+- The highlighter parsed from scratch after every edit.
+- On the 10k file that is the open's parse time, 25–65 ms per key. This is inferred: the pre-fix
+  build was not benchmarked per key.
+- The targets are a reparse p95 ≤ 5 ms and ≤ 2 ms of main-thread work per key.
+- `Buffer::record` is the one hook that splice, undo and redo share. It now also logs a
+  tree-sitter `InputEdit`. The editor applies those to the old tree and reparses incrementally,
+  in 0.2 ms.
+- Tested after typing at several cursors, undo, redo, Replace All, reload and a replaced
+  selection. The edited old tree lines up with the new text, and the reparsed tree equals a
+  fresh parse. A wrong byte or row in the edit fails the test.
 
-How it was measured:
-- `kiln-app --bench-editor <file>` (new) runs the editor's own code without a window: open,
-  parse, 500 keystrokes mid-file with a newline every 25, scrolling page by page, find,
-  Replace All, undo, redo, and save to a temp file beside it.
+**Fixed: no line-length limit.**
+- On the 100 KB line every keystroke cost 11.6 ms before any drawing: 3 ms reparse and 8.4 ms of
+  query spans over the line (one run).
+- The spec's large-file mode now applies to a file with a line over 64 KB. It opens without
+  highlighting (tested).
+- Two gaps remain:
+  - The check runs at open only, so pasting such a line into a highlighted file brings the cost
+    back.
+  - The language server still attaches, although the spec's large-file mode excludes it.
+
+**G0 verdict: the CPU-side figures pass, but the gate itself is not shown.**
+- Handler plus frame is p99 7.6 ms on 10k lines under the flood. That leaves 8.4 ms for the
+  vsync wait and the GPU, whose real share was not measured. At 75 Hz the wait alone can reach
+  13.3 ms, so p99 ≤ 16 ms is plausible but unproven.
+- The ≤ 2 ms main-thread budget is missed:
+  - The handler alone is p99 2.03, 2.50 and 2.05 ms in the three runs: at the line or over it.
+  - gpui's draw and present of the whole window adds 1.2–5 ms per frame. That cost is the same
+    with or without the flood and with or without highlighting, so it is gpui's and the window's,
+    not the editor model's.
+
+**The 10k handler is bimodal.**
+- Two of five windowed runs had p50 about 0.35 ms, and three had 1.2–1.35 ms (counting a first
+  trial run and the no-flood run).
+- The same work takes 0.18–0.29 ms headless.
+- The cause is not verified. A low CPU clock between keys 50 ms apart is a guess.
+
+**Open is near the 50 ms line.**
+- It took 25–68 ms by run, before the first frame's paint, and the parse runs on the main thread.
+- The spec's background parse would take it off the main thread. It is not built.
+
+**50k lines are not highlighted.**
+- The editor's limit is 1 MB, not the spec's 16 MB.
+- With the limit raised (one run), the 50k file opened in 210 ms (207 ms of parse) and took
+  +68 MB. The tree is about 40 bytes per source byte. Typing still cost p99 2.0 ms per key.
+- At 16 MB that would mean seconds to open and a tree of about 650 MB, so the 1 MB limit stays.
+  The owner should choose a value between 1 and 16 MB, and the spec's figure needs revisiting.
+
+**Replace All keeps at most 100,000 matches** (`find::MAX`).
+- No run reached that limit: all 73,329 matches of `e` in the 50k file were kept.
+- A file with more matches would be replaced only in part, and nothing would say so.
+
+**Search with the find bar open** runs the query over the whole buffer again on each keystroke,
+about 0.4 ms on the 10k file. No change is needed at this size.
+
+**How it was measured.**
+- `kiln-app --bench-editor <file>` (new) runs the editor's own code without a window: open, parse,
+  500 keystrokes mid-file with a newline every 25, scrolling page by page, find, Replace All,
+  undo, redo, and a save to a temp file beside the original.
 - `GPUI_MEASUREMENTS=1 KILN_MOCK_LOGCAT_RATE=10000 kiln-app --project <dir> --mock ok --run
-  --bench-type <file>` (new) uses the real window. A mock build reaches the logcat console, which
-  then takes 10,000 lines/s (the spec's "child-output flood"). It types 300 keys through the
-  editor's input handler, then makes 300 page jumps, 50 ms apart. It prints each handler's time,
-  and gpui prints each frame's draw and present time. Each step is paired with the frame after it.
-- The pairing script and the file generator are short Python scripts, kept outside the repo.
+  --bench-type <file>` (new) uses the real window, where `<dir>` holds a `settings.gradle.kts`
+  and the file:
+  - The mock build ends in the Logcat console, which stays visible and follows the tail.
+  - The flood comes from an in-process mock, not a child's pipe. It is nominally 10,000 lines/s;
+    100,000 lines reached the console in 10.6 s, about 9,400 per second.
+  - The bench types 300 keys through the editor's input handler, then makes 300 page jumps,
+    50 ms apart. It prints each handler's time, and gpui prints each frame's CPU draw and
+    present time.
+  - `scripts/bench.py pair <log>` pairs each step with the frame after it.
+- `scripts/bench.py` also generates the test files.
 
-Not measured:
-- **Input timestamp to the Metal present time.** gpui's `profiler` feature measures it, but it
-  needs `hdrhistogram`, which is not in the offline registry. The vsync wait is therefore not in
-  the figures above.
-- Real key events (no permission for synthetic events); the keys enter through the editor's
-  input handler.
+**Not measured.**
+- Input timestamp to the Metal present time. gpui's `profiler` feature measures it but needs
+  `hdrhistogram`, which is not in the offline registry, so the vsync wait and GPU time are not in
+  the figures.
+- Real key events. Synthetic events need a permission this session lacks, so the keys enter
+  through the editor's input handler.
 - gpui churn per month.
 
 **G5 cannot be measured: Kiln has no index yet.** The spec's G5 covers the Rust Kotlin and Java
@@ -384,8 +423,9 @@ No branch has that index; the report's M3 gap already lists it. What exists near
 - project search, which scans files with no index (`kiln-app --project <dir> --search
   needleUnique`):
   - 5–8 ms on `fixtures/multi` and `fixtures/convention`;
-  - 225–247 ms over a generated 50-module tree of 10,000 Kotlin files (39 MB), with the page cache
-    warm and about 11 MB max RSS;
+  - 225–247 ms over a generated 50-module tree of 10,000 Kotlin files (39 MB, from
+    `scripts/bench.py tree <dir> 10000`), 3 runs with the page cache warm (no cold run: dropping
+    the cache needs root), about 11 MB max RSS under `/usr/bin/time -l`;
 - the `res/values` index for XML;
 - the language servers' own indexing, which G1 measured above.
 

@@ -178,7 +178,8 @@ fn main() {
              --bench-editor times opening, typing, scrolling, find, Replace All, undo and save on <file>\n\
              (gate G0), without a window; the file itself is not changed. --bench-type opens <file> (under\n\
              --project) in the window, types 300 keys mid-file then jumps 300 pages, 50 ms apart, prints each\n\
-             step's handler time and quits; with GPUI_MEASUREMENTS=1 gpui prints each frame's draw time.\n\
+             step's handler time and quits; with GPUI_MEASUREMENTS=1 gpui prints each frame's draw time,\n\
+             and KILN_MOCK_LOGCAT_RATE=<lines/s> under --mock ok --run floods the logcat console.\n\
              --new-project-sheet opens the New Project sheet and prints its state; --create-project fills it\n\
              for <dir>, presses Create, then opens and syncs the project and quits (0 on success).\n\
              --recent prints the start screen's recent projects and exits.\n\

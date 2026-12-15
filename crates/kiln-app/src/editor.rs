@@ -102,6 +102,8 @@ struct Tab {
 }
 
 impl Tab {
+    // ponytail: checked at open only, and it turns off highlighting alone (the language server
+    // still attaches); recheck on paste and gate `Lsp::want` if long lines arrive by editing.
     fn new(buf: Buffer) -> Self {
         let long = buf.rope.lines().any(|l| l.len_bytes() > LONG_LINE);
         let lang = Lang::for_path(&buf.path).filter(|_| !long);
