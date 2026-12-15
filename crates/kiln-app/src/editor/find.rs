@@ -435,6 +435,42 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
+    /// Replace All is a command, not typing: it leaves completion closed. Typing still opens it.
+    #[gpui::test]
+    fn replace_all_does_not_open_completion(cx: &mut gpui::TestAppContext) {
+        let dir = std::env::temp_dir().join(format!("kiln-app-replxml-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("a.xml");
+        std::fs::write(&file, "<TextView Q />\n").unwrap();
+        cx.update(|cx| {
+            cx.set_global(crate::theme::Theme(Palette::light()));
+            cx.bind_keys(super::super::bindings());
+            cx.bind_keys(crate::input::bindings());
+        });
+        let mut intel = crate::xmlcomplete::Intel::default();
+        intel.schema.styleables.insert("View".into(), vec!["visibility".into()]);
+        let (ed, cx) = cx.add_window_view(|_, cx| Editor::new(dir.clone(), cx));
+        ed.update_in(cx, |ed, w, cx| {
+            ed.xml = Some(std::sync::Arc::new(intel));
+            ed.open(&file, None, w, cx);
+        });
+        cx.run_until_parked();
+        cx.simulate_keystrokes("cmd-f");
+        cx.simulate_input("Q");
+        cx.run_until_parked();
+        ed.update(cx, |ed, cx| {
+            ed.find.as_ref().unwrap().with.update(cx, |w, cx| w.set("vi", cx));
+            ed.replace_matches(true, cx);
+            assert_eq!(ed.buf().unwrap().rope.to_string(), "<TextView vi />\n");
+            assert!(ed.completion.is_none(), "Replace All opened completion");
+        });
+        cx.simulate_keystrokes("escape");
+        ed.update_in(cx, |ed, w, cx| ed.open(&file, Some((0, 12)), w, cx));
+        cx.simulate_input("s");
+        assert!(ed.read_with(cx, |ed, _| ed.completion.is_some()), "typing should open completion");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     /// Replace All with extra cursors still replaces each match once, as one undo step.
     #[gpui::test]
     fn replace_all_with_cursors(cx: &mut gpui::TestAppContext) {

@@ -292,6 +292,16 @@ impl Editor {
     /// Run `f` at every cursor of the active buffer as one undo step, then reparse if the text
     /// changed and keep the cursor visible.
     fn edit(&mut self, cx: &mut Context<Self>, f: impl FnMut(&mut Buffer)) {
+        self.edit_as(false, cx, f)
+    }
+
+    /// As `edit`, for text the user typed (the input handler, Backspace): only typing opens or
+    /// narrows completion. Commands (Replace All, paste, accept, restore) close it.
+    fn typed(&mut self, cx: &mut Context<Self>, f: impl FnMut(&mut Buffer)) {
+        self.edit_as(true, cx, f)
+    }
+
+    fn edit_as(&mut self, typed: bool, cx: &mut Context<Self>, f: impl FnMut(&mut Buffer)) {
         let Some(tab) = self.tabs.get_mut(self.active) else { return };
         let changed = tab.buf.command(Instant::now(), f);
         if changed {
@@ -300,9 +310,12 @@ impl Editor {
         self.scroll.scroll_to_item(tab.buf.line_col().0, ScrollStrategy::Nearest);
         self.note = None;
         // Typing in XML opens or narrows the popup; moving the cursor closes it.
-        self.completion = if changed && self.active_is_xml() { self.completions().map(|c| (c, 0)) } else { None };
-        if changed {
+        self.completion = if typed && changed && self.active_is_xml() { self.completions().map(|c| (c, 0)) } else { None };
+        if typed && changed {
             self.lsp_typed();
+        } else if changed {
+            self.complete_due = None;
+            self.lsp_items.clear();
         }
         cx.notify();
     }
@@ -779,7 +792,7 @@ impl Render for Editor {
             .rounded(px(14.))
             .track_focus(&self.focus)
             .key_context("Editor")
-            .on_action(cx.listener(|ed, _: &Backspace, _, cx| ed.edit(cx, Buffer::backspace)))
+            .on_action(cx.listener(|ed, _: &Backspace, _, cx| ed.typed(cx, Buffer::backspace)))
             .on_action(cx.listener(|ed, _: &Delete, _, cx| ed.edit(cx, Buffer::delete)))
             .on_action(cx.listener(|ed, _: &Newline, _, cx| {
                 if ed.completion.is_some() {
@@ -933,13 +946,13 @@ impl EntityInputHandler for Editor {
         let marked = self.marked.take();
         // Plain typing goes to every cursor.
         if r.is_none() && marked.is_none() {
-            return self.edit(cx, |b| b.insert(text));
+            return self.typed(cx, |b| b.insert(text));
         }
         // ponytail: IME composition and ranged replacements act on the primary cursor only.
         self.collapse();
         let Some(b) = self.buf() else { return };
         let range = r.map(|r| utf16_to_chars(b, r)).or(marked).or_else(|| b.selection()).unwrap_or(b.cursor..b.cursor);
-        self.edit(cx, |b| b.replace(range.clone(), text));
+        self.typed(cx, |b| b.replace(range.clone(), text));
     }
 
     fn replace_and_mark_text_in_range(
@@ -956,7 +969,7 @@ impl EntityInputHandler for Editor {
         let range = r.map(|r| utf16_to_chars(b, r)).or(marked).or_else(|| b.selection()).unwrap_or(b.cursor..b.cursor);
         let n = text.chars().count();
         self.marked = (n > 0).then(|| range.start..range.start + n);
-        self.edit(cx, |b| b.replace(range.clone(), text));
+        self.typed(cx, |b| b.replace(range.clone(), text));
     }
 
     // ponytail: no IME candidate-window placement; return the cursor's bounds if that matters.
