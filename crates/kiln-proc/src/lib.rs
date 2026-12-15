@@ -36,6 +36,8 @@ pub enum Kind {
     LanguageServer,
     /// The symbol index child (`rusty index serve`, kiln-index). Stopped with its owner.
     Indexer,
+    /// A Compose preview render (`android preview render`, D13). Stopped with its window.
+    Preview,
     /// Also what a kind written by a newer Kiln reads as, so the ledger stays readable.
     #[serde(other)]
     Other,

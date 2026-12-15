@@ -25,6 +25,7 @@ pub mod logcat;
 pub mod newproject;
 pub mod ops;
 pub mod pairing;
+pub mod preview;
 pub mod project;
 pub mod res;
 pub mod sdk;

@@ -1,0 +1,31 @@
+#!/bin/sh
+# Fake Android CLI for preview tests (D13). Runs no Gradle and downloads nothing.
+#
+# `preview render ... -o <out> --fqn=<pkg.Class.fun> ...`: appends "<cwd> android <args>" to
+# $FAKE_LOG, prints a progress line and a "Build log:" line, then either writes
+# <out>/<pkg/Class>/<fun>_fake_0.png and prints the success JSON, or, with $FAKE_ANDROID_ERROR
+# set, prints that compiler line to stderr and the failure JSON, and exits 1.
+[ -n "$FAKE_LOG" ] && printf '%s android %s\n' "$PWD" "$*" >> "$FAKE_LOG"
+out= fqn=
+while [ $# -gt 0 ]; do
+    case "$1" in
+        -o) out=$2; shift ;;
+        --fqn=*) fqn=${1#--fqn=} ;;
+        --) break ;;
+    esac
+    shift
+done
+echo "Downloading preview pack [==========] 100%"
+echo "Build log: $PWD/build.log"
+if [ -n "$FAKE_ANDROID_ERROR" ]; then
+    echo "$FAKE_ANDROID_ERROR" >&2
+    printf '{\n  "success": false,\n  "globalError": "Runfiles command failed with exit code 1",\n  "results": []\n}\n'
+    exit 1
+fi
+class=${fqn%.*}
+fun=${fqn##*.}
+dir="$out/$(printf %s "$class" | tr . /)"
+mkdir -p "$dir"
+png="$dir/${fun}_fake_0.png"
+printf 'not really a png\n' > "$png"
+printf '{\n  "success": true,\n  "results": [{"previewId": "%s_0", "methodFqn": "%s", "imagePath": "%s"}]\n}\n' "$fqn" "$fqn" "$png"
