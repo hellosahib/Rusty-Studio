@@ -251,8 +251,6 @@ pub struct PreviewUi {
     pub queued: Option<Key>,
     /// The last render of a preview failed: its first compiler error line. Its image is stale.
     pub errors: HashMap<Key, String>,
-    /// The command of the latest render, shown under the image.
-    pub command: Option<String>,
     /// Why nothing renders (no Android CLI, still opening), shown instead of the image.
     pub blocked: Option<String>,
     /// The CLI's renderer is downloaded (None: not looked yet). Without it the tab asks first.
@@ -361,8 +359,8 @@ impl Workspace {
         let (module, variant) = self.preview_target(&key.0);
         match self.services.preview(key.clone(), module, variant, self.preview.pid.clone()) {
             Ok(line) => {
+                // The command goes to the app log, not the panel (owner: the panel shows the image).
                 eprintln!("kiln-app: preview {}: {line}", key.1);
-                self.preview.command = Some(line);
                 self.preview.blocked = None;
                 self.preview.running = Some(key);
             }
@@ -535,7 +533,6 @@ impl Workspace {
                     .children(banner),
             )
             .children(error.map(|e| div().debug_selector(|| "preview-error".into()).text_color(p.err).child(e.clone())))
-            .children(ui.command.clone().map(|c| div().text_size(px(10.)).text_color(p.muted).font_family(crate::theme::MONO_FONT).child(c)))
             .into_any_element()
     }
 }

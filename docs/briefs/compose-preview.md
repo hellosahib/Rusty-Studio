@@ -38,8 +38,8 @@ cache of 10MB in memory for compose previews." Then: "Build D13".
   where `<module>` owns the file (sync model, `variants_for`), `<variant>` is the selected one,
   and `<JDK>` is Rusty Studio's detected JDK (`kiln_android::env`, `java_home`); passing it makes
   the build reuse Rusty Studio's Gradle daemon instead of a second 1.1 GB one (measured). Parse
-  the JSON (`success`, `results[].imagePath`, `globalError`) and the output's `e:` lines. Show
-  the exact command in the panel (spec: Rusty Studio shows the command it ran). No `--daemon`.
+  the JSON (`success`, `results[].imagePath`, `globalError`) and the output's `e:` lines. The
+  command goes to the app log, not the panel (owner, after the check). No `--daemon`.
 - **Processes:** spawn through kiln-proc's Supervisor with a new non-persistent `Kind::Preview`
   (an older Rusty Studio reads it as `Other`), stopped by pid when its window closes or the app
   quits. The CLI's own children (its Gradle client, the renderer JVM) are in its process group.
