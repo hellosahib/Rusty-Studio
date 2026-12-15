@@ -231,3 +231,33 @@ fn import_daemons_stop_with_the_last_server() {
     assert!(kiln_proc::start_time(d).is_none(), "stopped with the last server");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Lever 1: once imports are quiet, a running server's import daemon is stopped by pid while the
+/// server keeps running; not before (the server just started).
+#[test]
+fn idle_import_daemons_stop_while_the_server_runs() {
+    let (dir, sup, spec) = setup("idle-imports", &fake::demo_script());
+    let daemon = r#"perl -e 'setpgrp(0,0); exec {"/bin/sh"} "sh", "-c", "sleep 60; :", "org.gradle.launcher.daemon.bootstrap.GradleDaemon"' & exec "$0" "$@""#;
+    let mut args = vec!["-c".to_string(), daemon.to_string(), spec.program.to_string_lossy().into_owned()];
+    args.extend(spec.args.clone());
+    let mut a = Client::start(ServerSpec { program: "/bin/sh".into(), args, ..spec }, &dir, sup.clone()).unwrap();
+    let mut found = Vec::new();
+    for _ in 0..250 {
+        found = kiln_proc::descendants(a.pid()).into_iter().filter(|&p| kiln_proc::has_arg(p, "org.gradle.launcher.daemon.bootstrap.GradleDaemon")).collect();
+        if !found.is_empty() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let [d] = found[..] else { panic!("the fake import daemon: {found:?}") };
+
+    assert!(a.stop_idle_imports(Duration::from_secs(60)).is_empty(), "the server just started");
+    assert!(kiln_proc::start_time(d).is_some());
+    assert_eq!(a.stop_idle_imports(Duration::ZERO), [d]);
+    assert!(kiln_proc::start_time(d).is_none(), "stopped");
+    assert!(kiln_proc::start_time(a.pid()).is_some(), "the server runs on");
+    assert!(!sup.entries().iter().any(|e| e.pid == d), "out of the ledger");
+    assert!(a.stop_idle_imports(Duration::ZERO).is_empty(), "nothing left to stop");
+    assert!(a.shutdown());
+    let _ = std::fs::remove_dir_all(&dir);
+}

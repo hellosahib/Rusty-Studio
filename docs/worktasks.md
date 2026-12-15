@@ -46,10 +46,10 @@ G2 passed (34% less family footprint at 5 projects with the cap; report "G2, man
 
 ## In progress
 
-**Memory levers MVP** (owner: "Give all 5 to an agent, do an MVP and see how much we can save
-without affecting functionality or usability of the app"), by a second slice agent in its own
-worktree; brief: [briefs/memory-levers.md](briefs/memory-levers.md). It measures only when no
-other agent's processes run.
+Nothing. The memory levers MVP is merged (settings `lsp_stop_import_daemons`,
+`kotlin_lsp_shrink_heap`, `lsp_live_windows`, all off by default): L1 + L2 measured 65% less
+footprint than Studio at 5 projects (report "Memory levers MVP"). Next: the usability gates,
+then the owner decides whether L1 and L2 go on by default (backlog "Many projects").
 
 ### If a slice agent is gone
 
@@ -77,8 +77,8 @@ For whatever slice is in flight, with its worktree `<wt>` and agent id `<id>`:
 - Android Studio and its daemons.
 
 **Last good commit** means the newest main commit whose full checks passed (workspace tests,
-clippy, Rusty Studio.app build). Docs-only commits on top of it don't change that. Now: `2f4ffca` (D13 merged; 403 tests and clippy
-passed, one flaky live logcat test passed on rerun; Rusty Studio.app built).
+clippy, Rusty Studio.app build). Docs-only commits on top of it don't change that. Now: the memory levers merge (406 tests and clippy
+passed, Rusty Studio.app built).
 
 ## Pending, in order
 

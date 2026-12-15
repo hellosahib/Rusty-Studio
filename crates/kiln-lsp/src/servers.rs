@@ -198,13 +198,20 @@ pub fn java_project(modules: &[JavaModule]) -> JavaProject {
 }
 
 /// How to launch: `heap_mb` None is Kiln's cap, Some(0) the server's own default; `java` feeds
-/// jdtls; `trigger` is the file whose open started the server.
+/// jdtls; `trigger` is the file whose open started the server; `shrink_heap` makes kotlin-lsp
+/// hand idle heap back ([`SHRINK_HEAP`]).
 #[derive(Clone, Debug, Default)]
 pub struct Launch {
     pub heap_mb: Option<u32>,
     pub java: Option<JavaProject>,
     pub trigger: Option<PathBuf>,
+    pub shrink_heap: bool,
 }
+
+/// G1 runs a concurrent cycle after 30 s without a collection and then uncommits down to 20%
+/// free heap (the JVM's defaults are 40% and 70%), so an idle kotlin-lsp gives back what its
+/// import and indexing grew.
+pub const SHRINK_HEAP: &str = "-XX:MinHeapFreeRatio=10 -XX:MaxHeapFreeRatio=20 -XX:G1PeriodicGCInterval=30000";
 
 /// The launch command for `server` on the project at `root`, with Kiln's defaults.
 pub fn spec(server: Server, root: &Path, dir: &Path, project_jdk: (&Path, u32)) -> anyhow::Result<ServerSpec> {
@@ -282,8 +289,9 @@ pub fn spec_with(server: Server, root: &Path, dir: &Path, project_jdk: (&Path, u
             ];
             // `bin/intellij-server --help`: "IJ_JAVA_OPTIONS: extra JVM options for the
             // intellij-server process", read by the launcher after its vmoptions file.
-            if let Some(mb) = heap(KOTLIN_LSP_HEAP_MB) {
-                env.push(("IJ_JAVA_OPTIONS".into(), format!("-Xmx{mb}m")));
+            let opts: Vec<String> = heap(KOTLIN_LSP_HEAP_MB).map(|mb| format!("-Xmx{mb}m")).into_iter().chain(launch.shrink_heap.then(|| SHRINK_HEAP.into())).collect();
+            if !opts.is_empty() {
+                env.push(("IJ_JAVA_OPTIONS".into(), opts.join(" ")));
             }
             ServerSpec {
                 name: "kotlin-lsp".into(),
@@ -456,13 +464,15 @@ mod tests {
         assert_eq!(env(&k), [format!("JAVA_HOME={}", jbr.display()), "IJ_JAVA_OPTIONS=-Xmx1536m".into()]);
         let uncapped = spec_with(Server::KotlinLsp, Path::new("/p/app"), &d, (&jbr, 21), &Launch { heap_mb: Some(0), ..Default::default() }).unwrap();
         assert_eq!(env(&uncapped).len(), 1);
+        let shrink = spec_with(Server::KotlinLsp, Path::new("/p/app"), &d, (&jbr, 21), &Launch { shrink_heap: true, ..Default::default() }).unwrap();
+        assert_eq!(env(&shrink)[1], format!("IJ_JAVA_OPTIONS=-Xmx1536m {SHRINK_HEAP}"));
 
         // jdtls fed from the model: an Eclipse project of existing roots and jars.
         let (src, jar) = (d.join("core/src/main/java"), d.join("sdk/android&.jar"));
         fs::create_dir_all(&src).unwrap();
         touch(jar.clone());
         let java = JavaProject { source_paths: vec![src.clone(), d.join("gen/missing")], libraries: vec![jar, d.join("R.jar")] };
-        let launch = Launch { heap_mb: Some(512), java: Some(java), trigger: Some("/p/app/core/A.java".into()) };
+        let launch = Launch { heap_mb: Some(512), java: Some(java), trigger: Some("/p/app/core/A.java".into()), ..Default::default() };
         let j = spec_with(Server::Jdtls, Path::new("/p/app"), &d, (&jbr, 21), &launch).unwrap();
         let proj = j.root.clone().unwrap();
         assert!(proj.starts_with(d.join("jdtls-projects")));

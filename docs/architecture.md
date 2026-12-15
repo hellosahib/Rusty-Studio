@@ -288,8 +288,11 @@ a line containing the text arrives, so scripts and tests terminate.
   screen; ⌘Q quits. Quit, Close Window, opening another project and Create over unsaved files
   ask "Do you want to save the changes to N file(s)?" (Save / Don't Save / Cancel). The File menu
   has New Project… (⇧⌘N), Open… and Open Recent (from recent.json).
-- settings.json reaches the language servers: `lsp_idle_minutes` at once, `kotlin_lsp_heap_mb`
-  (default 1536) at kotlin-lsp's next start. A restored session's visible tab starts its server
+- settings.json reaches the language servers: `lsp_idle_minutes` and `lsp_live_windows` at once,
+  `kotlin_lsp_heap_mb` (default 1536) and `kotlin_lsp_shrink_heap` at kotlin-lsp's next start,
+  `lsp_stop_import_daemons` at a server's next start (its worker then checks every 10 s, and
+  stops the server's import daemons by pid once every server's `$/progress` has been quiet for
+  30 s, no gradlew runs in the ledger and the daemon has no TCP client). A restored session's visible tab starts its server
   once a synced model exists ("Code intelligence starts after Sync" before that).
 - Terminal (`terminal.rs`, `terminal/{grid,pty,view}.rs`): the console's Terminal tab runs the
   user's `$SHELL` as a login shell on a PTY (`openpty`, `setsid`, `TIOCSCTTY`) in the project

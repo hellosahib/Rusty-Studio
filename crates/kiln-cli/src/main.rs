@@ -78,7 +78,7 @@ const USAGE: &str = "usage: rusty [--project <path>] [-v] <command>
   lsp status                            language servers: installed, or what they need
   lsp install jdtls|kotlin-lsp|jdk [--yes]   download one (dry run unless --yes)
   lsp check --fake                      the LSP client's lifecycle against the scripted server
-  lsp bench jdtls|kotlin-lsp <file> [--at L:C] [--heap MB]   cold start, hover and completion latency, RSS (--heap 0: the server's own default)
+  lsp bench jdtls|kotlin-lsp <file> [--at L:C] [--heap MB] [--shrink-heap]   cold start, hover and completion latency, RSS (--heap 0: the server's own default)
   lsp fake-server <script.json>         the scripted LSP server on stdio
   index build [--no-cache]              index sources and jars (synced model, else convention + android.jar)
   index stats                           symbols, files and memory of the index

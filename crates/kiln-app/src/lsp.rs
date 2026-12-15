@@ -34,14 +34,17 @@ const COMPLETION_TIMEOUT: Duration = Duration::from_secs(2);
 const DEFINITION_TIMEOUT: Duration = Duration::from_secs(5);
 /// A background window's servers stop after this long unused (D12), not `lsp_idle_minutes`.
 pub const BACKGROUND_IDLE: Duration = Duration::from_secs(120);
-/// Windows whose servers may run at once: the focused one and one more (D12).
-pub const LIVE_CAP: usize = 2;
+/// Lever 1: import daemons stop once imports have been quiet this long.
+const IMPORT_QUIET: Duration = Duration::from_secs(30);
+/// How often a worker looks for idle import daemons.
+const IMPORT_CHECK: Duration = Duration::from_secs(10);
 
-/// D12's live cap: of the other windows with servers running, by when each was last focused,
-/// those past the most recent `LIVE_CAP - 1` (the focused window takes a place).
-pub fn evict<T>(mut others: Vec<(T, Instant)>) -> Vec<T> {
+/// D12's live cap (`cap` windows: settings.json `lsp_live_windows`, 2 by default): of the other
+/// windows with servers running, by when each was last focused, those past the most recent
+/// `cap - 1` (the focused window takes a place).
+pub fn evict<T>(mut others: Vec<(T, Instant)>, cap: usize) -> Vec<T> {
     others.sort_by_key(|(_, t)| std::cmp::Reverse(*t));
-    others.into_iter().skip(LIVE_CAP - 1).map(|(w, _)| w).collect()
+    others.into_iter().skip(cap.saturating_sub(1)).map(|(w, _)| w).collect()
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -105,8 +108,8 @@ pub struct Req {
 }
 
 /// Builds the launch spec for a server, triggered by opening `file`, with its heap cap in MB
-/// (None: Kiln's default); Err is the state to show.
-pub type SpecFn = Box<dyn Fn(Server, &Path, Option<&Model>, Option<u32>) -> Result<ServerSpec, State>>;
+/// (None: Kiln's default) and whether it shrinks its idle heap; Err is the state to show.
+pub type SpecFn = Box<dyn Fn(Server, &Path, Option<&Model>, Option<u32>, bool) -> Result<ServerSpec, State>>;
 
 #[derive(Default)]
 struct Slot {
@@ -120,6 +123,8 @@ struct Slot {
     /// The last `$/progress` (or the server coming up): Ready waits for [`SETTLE`] after it.
     progress_at: Option<Instant>,
     footprint: Option<u64>,
+    /// When it started, until its first diagnostics are logged.
+    started: Option<Instant>,
 }
 
 pub struct Lsp {
@@ -147,6 +152,10 @@ pub struct Lsp {
     pub idle: Duration,
     /// kotlin-lsp's -Xmx (settings.json `kotlin_lsp_heap_mb`), read when it starts.
     pub kotlin_heap_mb: u32,
+    /// settings.json `kotlin_lsp_shrink_heap`, read when kotlin-lsp starts.
+    pub shrink_heap: bool,
+    /// settings.json `lsp_stop_import_daemons`, read when a server starts.
+    pub stop_imports: bool,
     /// The window is in the background: no server starts, and running ones stop after
     /// [`BACKGROUND_IDLE`] unused.
     pub background: bool,
@@ -184,7 +193,7 @@ pub fn java_modules(model: &Model) -> Vec<servers::JavaModule> {
 
 /// The real servers: installed ones under Kiln's cache, jdtls fed from the model.
 pub fn real_spec(root: PathBuf, jdk: (PathBuf, u32)) -> SpecFn {
-    Box::new(move |server, file, model, heap_mb| {
+    Box::new(move |server, file, model, heap_mb, shrink_heap| {
         let dir = servers::servers_dir();
         match servers::status(server, &dir, Some((&jdk.0, jdk.1))) {
             Status::Installed { .. } => {}
@@ -192,7 +201,7 @@ pub fn real_spec(root: PathBuf, jdk: (PathBuf, u32)) -> SpecFn {
             Status::NoJdk { need } => return Err(State::Missing(format!("needs a JDK {need}"))),
         }
         let java = (server == Server::Jdtls).then(|| servers::java_project(&model.map(java_modules).unwrap_or_default()));
-        let launch = servers::Launch { heap_mb, java, trigger: Some(file.to_path_buf()) };
+        let launch = servers::Launch { heap_mb, java, trigger: Some(file.to_path_buf()), shrink_heap };
         servers::spec_with(server, &root, &dir, (&jdk.0, jdk.1), &launch).map_err(|e| State::Failed(format!("{e:#}")))
     })
 }
@@ -216,6 +225,8 @@ impl Lsp {
             mem_at: None,
             idle: Duration::ZERO,
             kotlin_heap_mb: 0,
+            shrink_heap: false,
+            stop_imports: false,
             background: false,
         };
         lsp.apply_settings(&crate::settings::Settings::default());
@@ -227,6 +238,8 @@ impl Lsp {
     pub fn apply_settings(&mut self, s: &crate::settings::Settings) {
         self.idle = Duration::from_secs(60 * u64::from(s.lsp_idle_minutes));
         self.kotlin_heap_mb = s.kotlin_lsp_heap_mb;
+        self.shrink_heap = s.kotlin_lsp_shrink_heap;
+        self.stop_imports = s.lsp_stop_import_daemons;
     }
 
     /// Record the servers in this ledger (the project's) instead of the hub's own.
@@ -331,7 +344,7 @@ impl Lsp {
         let Some(spec) = &self.spec else { return false };
         // jdtls keeps Kiln's cap; only kotlin-lsp's is a setting.
         let heap = (server == Server::KotlinLsp).then_some(self.kotlin_heap_mb);
-        let spec = match spec(server, file, self.model.as_ref(), heap) {
+        let spec = match spec(server, file, self.model.as_ref(), heap, server == Server::KotlinLsp && self.shrink_heap) {
             Ok(s) => s,
             Err(state) => {
                 eprintln!("kiln-app: {} {state:?}", server.name());
@@ -354,14 +367,15 @@ impl Lsp {
         // Process-wide: a hub dropped with its project shares the UI channel with the next one.
         static EPOCH: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         let epoch = EPOCH.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let (me, ui, root) = (tx.clone(), self.ui.clone(), self.root.clone());
-        let worker = thread::Builder::new().name(format!("lsp-{}", server.name())).spawn(move || work(server, epoch, spec, root, sup, rx, me, ui));
+        let (me, ui, root, imports) = (tx.clone(), self.ui.clone(), self.root.clone(), self.stop_imports);
+        let worker = thread::Builder::new().name(format!("lsp-{}", server.name())).spawn(move || work(server, epoch, spec, root, sup, rx, me, ui, imports));
         self.workers.retain(|w| !w.is_finished());
         let slot = &mut self.slots[ix(server)];
         match worker {
             Ok(w) => {
                 self.workers.push(w);
-                *slot = Slot { state: Some(State::Starting), tx: Some(tx), epoch, used: Some(Instant::now()), ..Default::default() };
+                let now = Some(Instant::now());
+                *slot = Slot { state: Some(State::Starting), tx: Some(tx), epoch, used: now, started: now, ..Default::default() };
                 true
             }
             Err(e) => {
@@ -432,6 +446,9 @@ impl Lsp {
             }
             LspEv::Event { server, ev, .. } => match ev {
                 Event::Diagnostics { uri, diagnostics, .. } => {
+                    if let Some(t) = self.slots[ix(server)].started.take() {
+                        eprintln!("kiln-app: {} first diagnostics {} ms after start", server.name(), t.elapsed().as_millis());
+                    }
                     if let Some(p) = kiln_lsp::uri_path(&uri) {
                         self.diags.insert(p, (server, diagnostics));
                     }
@@ -592,7 +609,7 @@ fn ledger() -> PathBuf {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn work(server: Server, epoch: u64, spec: ServerSpec, root: PathBuf, sup: Arc<Supervisor>, rx: Receiver<Cmd>, me: Sender<Cmd>, ui: Sender<Ev>) {
+fn work(server: Server, epoch: u64, spec: ServerSpec, root: PathBuf, sup: Arc<Supervisor>, rx: Receiver<Cmd>, me: Sender<Cmd>, ui: Sender<Ev>, stop_imports: bool) {
     let down = |error| drop(ui.send(Ev::Lsp(LspEv::Down { server, epoch, error })));
     let mut client = match Client::start(spec, &root, sup) {
         Ok(c) => c,
@@ -613,7 +630,19 @@ fn work(server: Server, epoch: u64, spec: ServerSpec, root: PathBuf, sup: Arc<Su
         });
     }
     let lang = server.language_id();
-    for cmd in rx.iter() {
+    let mut checked = Instant::now();
+    loop {
+        if stop_imports && checked.elapsed() >= IMPORT_CHECK {
+            checked = Instant::now();
+            for pid in client.stop_idle_imports(IMPORT_QUIET) {
+                eprintln!("kiln-app: {} import quiet for {} s: stopped its Gradle daemon pid {pid}", server.name(), IMPORT_QUIET.as_secs());
+            }
+        }
+        let cmd = match rx.recv_timeout(IMPORT_CHECK) {
+            Ok(c) => c,
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => continue,
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+        };
         match cmd {
             Cmd::Open { uri, version, text } => client.did_open(&uri, lang, version, &text),
             Cmd::Change { uri, version, changes } => client.did_change(&uri, version, &changes),
@@ -656,7 +685,8 @@ pub fn char_col(line: &str, utf16: u32) -> usize {
     .count()
 }
 
-/// `--lsp-check <file>:<line>:<col>`: open `file` through the hub, as the editor does, then
+/// `--lsp-check <file>:<line>:<col>`: open `file` through the hub with settings.json's server
+/// keys, as the editor does, then
 /// print the first diagnostics, a hover and a completion at the position (1-based) with their
 /// timings; insert a line at the top (in memory only) and wait for the diagnostics to follow it
 /// through an incremental didChange; stop the server and check its pid is gone. State changes
@@ -666,6 +696,8 @@ pub fn check(project: &Path, file: &Path, at: (usize, usize), fake: Option<PathB
     let ms = || t0.elapsed().as_secs_f64() * 1000.;
     let (tx, rx) = channel();
     let mut lsp = Lsp::new(tx);
+    // settings.json's server keys, as the app would start the server.
+    lsp.apply_settings(&crate::settings::Store::open(crate::settings::support_dir().join("settings.json")).values);
     lsp.model = kiln_android::sync::state(project).1;
     let spec = match fake {
         Some(script) => fake_spec(std::env::current_exe().unwrap_or_default(), script),
@@ -793,7 +825,7 @@ pub fn check(project: &Path, file: &Path, at: (usize, usize), fake: Option<PathB
 
 /// The scripted fake server as a spec: `kiln-app --fake-lsp <script>` (kiln-lsp's fake).
 pub fn fake_spec(app: PathBuf, script: PathBuf) -> SpecFn {
-    Box::new(move |_, _, _, _| {
+    Box::new(move |_, _, _, _, _| {
         Ok(ServerSpec { name: "fake".into(), program: app.clone(), args: vec!["--fake-lsp".into(), script.to_string_lossy().into_owned()], ..Default::default() })
     })
 }
@@ -849,9 +881,11 @@ mod tests {
     fn live_cap_evicts_the_least_recent() {
         let t = Instant::now();
         let at = |s| t + Duration::from_secs(s);
-        assert_eq!(evict(vec![("a", at(1)), ("b", at(3)), ("c", at(2))]), ["c", "a"]);
-        assert_eq!(evict(vec![("a", at(1))]), Vec::<&str>::new());
-        assert_eq!(evict(Vec::<(u8, Instant)>::new()), Vec::<u8>::new());
+        assert_eq!(evict(vec![("a", at(1)), ("b", at(3)), ("c", at(2))], 2), ["c", "a"]);
+        assert_eq!(evict(vec![("a", at(1))], 2), Vec::<&str>::new());
+        assert_eq!(evict(Vec::<(u8, Instant)>::new(), 2), Vec::<u8>::new());
+        // lsp_live_windows 1: only the focused window keeps its servers.
+        assert_eq!(evict(vec![("a", at(1)), ("b", at(3))], 1), ["b", "a"]);
     }
 
     #[test]
@@ -1037,13 +1071,13 @@ mod tests {
         assert_eq!((lsp.idle, lsp.kotlin_heap_mb), (Duration::from_secs(15 * 60), 1536));
         let asked = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
         let log = asked.clone();
-        lsp.configure(Path::new("/p"), Box::new(move |s, _, _, heap| {
-            log.borrow_mut().push((s, heap));
+        lsp.configure(Path::new("/p"), Box::new(move |s, _, _, heap, shrink| {
+            log.borrow_mut().push((s, heap, shrink));
             Err(State::Missing("x".into()))
         }));
-        let s = crate::settings::Settings { lsp_idle_minutes: 3, kotlin_lsp_heap_mb: 2048, ..Default::default() };
+        let s = crate::settings::Settings { lsp_idle_minutes: 3, kotlin_lsp_heap_mb: 2048, kotlin_lsp_shrink_heap: true, lsp_stop_import_daemons: true, ..Default::default() };
         lsp.apply_settings(&s);
-        assert_eq!(lsp.idle, Duration::from_secs(180));
+        assert_eq!((lsp.idle, lsp.stop_imports), (Duration::from_secs(180), true));
         let mut kt = Buffer::from_str(Path::new("/p/A.kt"), "x");
         lsp.want(Path::new("/p/A.kt"));
         lsp.sync(std::iter::once(&mut kt));
@@ -1051,7 +1085,7 @@ mod tests {
         let mut java = Buffer::from_str(Path::new("/p/core/src/main/java/B.java"), "x");
         lsp.want(&java.path.clone());
         lsp.sync(std::iter::once(&mut java));
-        assert_eq!(*asked.borrow(), [(Server::KotlinLsp, Some(2048)), (Server::Jdtls, None)]);
+        assert_eq!(*asked.borrow(), [(Server::KotlinLsp, Some(2048), true), (Server::Jdtls, None, false)]);
     }
 
     /// A restored session's visible tab starts its server once a model exists; before that
@@ -1060,7 +1094,7 @@ mod tests {
     fn restored_tab_waits_for_the_model() {
         let (tx, _rx) = channel();
         let mut lsp = Lsp::new(tx);
-        lsp.configure(Path::new("/p"), Box::new(|_, _, _, _| Err(State::Missing("spec asked".into()))));
+        lsp.configure(Path::new("/p"), Box::new(|_, _, _, _, _| Err(State::Missing("spec asked".into()))));
         let mut a = Buffer::from_str(Path::new("/p/A.kt"), "x");
         let mut b = Buffer::from_str(Path::new("/p/B.kt"), "x");
         lsp.restored(&a.path.clone());
@@ -1078,7 +1112,7 @@ mod tests {
     fn missing_server_chip() {
         let (tx, _rx) = channel();
         let mut lsp = Lsp::new(tx);
-        lsp.configure(Path::new("/p"), Box::new(|s, _, _, _| Err(State::Missing(format!("not installed · rusty lsp install {}", s.name())))));
+        lsp.configure(Path::new("/p"), Box::new(|s, _, _, _, _| Err(State::Missing(format!("not installed · rusty lsp install {}", s.name())))));
         let mut b = Buffer::from_str(Path::new("/p/A.kt"), "x");
         lsp.want(Path::new("/p/A.kt"));
         lsp.sync(std::iter::once(&mut b));

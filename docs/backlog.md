@@ -110,6 +110,16 @@ holds the open items in detail.
   server stops and stopped with the app's last server. Left open: a server that crashes loses
   them (they live to Gradle's 3-hour idle stop), and a compatible Android Studio build could be
   using one when it is stopped.
+- Memory levers (report "Memory levers MVP"), all off by default. Before turning L1 and L2 on:
+  run the usability gates (`lsp bench`, index agreement, warm `--lsp-check`, window switching,
+  build, run), measure L1's cold first build after its daemon stops, confirm L2's flags with
+  `jcmd VM.flags`, and take the 1- and 2-project rows. L3 (one live window) stays a setting.
+- When the cap stops a server in the middle of another server's Gradle import, that import fails
+  with "Gradle build daemon disappeared unexpectedly": it was using the stopped server's daemon
+  (seen in the levers' base runs).
+- Lever 4 (kotlin-lsp fed `workspace.json`, no Gradle import) needs AGP's `VariantDependencies`
+  model in sync, or caching the server's own `exportWorkspace`; the format is undocumented and
+  may be dropped. Lever 5 (window GPU memory) needs a gpui fork. Both in the report.
 - The cap's two live servers can exceed 2 GB on real projects: multi's kotlin-lsp reached
   1.40 GB RSS once indexed, hello's 528–821 MB (visual check, warm cache). A per-server heap cap
   or a one-server cap for low-memory Macs may be worth a setting.

@@ -313,6 +313,106 @@ Read with care:
   last server (checked live: none left after quit).
 
 
+### Memory levers MVP (owner: "see how much we can save without affecting functionality")
+
+Five levers, built behind settings.json keys that are all off by default (merged from the slice
+agent's branch; brief: briefs/memory-levers.md). Measured with G2's harness at 5 projects,
+`kotlin_lsp_heap_mb` 1536, each run with its own support folder, the cap row sampled after 46 s
+idle as in G2. The machine was never fully quiet: another session's idle Gradle and Kotlin
+daemons ran throughout (under 1% CPU) and other sessions' builds ran during some rows; kiln-app's
+own footprint swings 254–434 MB between runs (window GPU memory), about ±100 MB in every row.
+Two rows were discarded because a review session's app overlapped them, three for harness
+faults, one because macOS never focused the last window.
+
+Family footprint / RSS in MB, two samples per row (Android Studio at 5 projects: 4,037 / 4,315):
+
+| Row | Cap row (mean) | Focused only | Footprint vs Studio |
+|---|---|---|---|
+| Base (003f58a, cap 2) | 2,331 / 2,762 | 1,647–1,796 | −42% |
+| L1, stop idle import daemons | 1,501 / 1,925 once fired (2,769 at 46 s, not yet fired) | 908–1,225 | −63% once fired |
+| L2, shrink idle heap | 2,173 / 2,554 | 1,666–1,696 | −46% |
+| L3, one live window | 1,672 / 1,872 | 1,620–1,628 | −59% |
+| **L1 + L2, cap 2** | **1,412 / 1,753** | 802–808 | **−65%** (RSS −59%) |
+| L1 + L2 + L3, cap 1 | 913 / 944 | 921–923 | −77% (RSS −78%) |
+
+One project: base only, 1,381 / 1,720 (Studio 3,273). No combined row at 1 or 2 projects.
+
+- **L1, `lsp_stop_import_daemons`.** A server's worker checks every 10 s and stops, by pid, the
+  Gradle and Kotlin daemons its own import started (its descendants) and those kept from stopped
+  servers, once every server of the process has been quiet on `$/progress` for 30 s and the
+  server is 30 s old. It skips while a gradlew of the ledger runs and skips a daemon with an
+  established TCP client (`lsof`; live: one connection while importing, none idle). A daemon the
+  server only reused is no descendant and is left alone. The daemon alone is 690–818 MB
+  footprint. Cost: the next import or build starts Gradle cold; **that time is not measured**.
+- **L2, `kotlin_lsp_shrink_heap`.** `-XX:MinHeapFreeRatio=10 -XX:MaxHeapFreeRatio=20
+  -XX:G1PeriodicGCInterval=30000` in `IJ_JAVA_OPTIONS`: about −75 MB footprint per server at the
+  cap row, −100 MB for one idle server. Not confirmed with `jcmd VM.flags` or a heap timeline.
+- **L3, `lsp_live_windows` (1 or 2, default 2).** −660 MB footprint / −890 MB RSS at the cap
+  row. Cost: switching back to a window restarts its server; first diagnostics after a warm
+  restart took 5.8–6.1 s (cold start 11.4–17.7 s). Hover after a restart not measured.
+- **Usability gates not run** (lsp bench, index agreement, warm `--lsp-check`, window switching,
+  build, run, the cold-build penalty), so no lever is on by default yet.
+
+**Lever 4, kotlin-lsp fed a JSON model (spike, `crates/kiln-lsp/examples/jsonimport.rs`).**
+kotlin-lsp 271.3588 still has its `json` build tool. Facts, from the public repo at tag
+`kotlin-lsp/v271.2085.0` (the importer's source left the community repo in November 2026; the
+driver is still registered on `main`) and from live runs on a scratch copy of hello:
+
+- Format: `workspace.json`, the IntelliJ workspace model (modules with content and source
+  roots, module/library/SDK dependencies, libraries with jar roots, SDKs, per-module Kotlin
+  and Java settings). No documentation; a maintainer calls it a temporary makeshift that might be
+  dropped (issue #153). Paths may use `<WORKSPACE>/`, `<HOME>/`, `<MAVEN_REPO>/`.
+- The server writes one itself: `workspace/executeCommand` `exportWorkspace [<dir>]` after its
+  own Gradle import wrote a 12 KB file for hello (5 modules per variant, android.jar as a
+  library, R.jar, the AGP classes jar, kotlin-stdlib and annotations from the Gradle cache, the
+  JDK as an SDK).
+- It takes one in `initialize`: `initializationOptions` `{"buildTools": {<folder uri>: "json"},
+  "projects": [{"type": "json", "path": <dir uri>}]}`. `<dir>` can be outside the project
+  (tested with a copy in a cache folder, `<WORKSPACE>` replaced by the project path), so
+  nothing needs to be written into the user's project.
+- Live, hello, from the exported file: "Importing with Json" took about 1 s, **no Gradle daemon
+  started**, hover answered, and `super.onCreate` resolved into android.jar. Cold Gradle import of
+  the same project (the export run, machine under another session's load): daemon after 47 s,
+  import done at 92 s, first diagnostics 98 s. JSON (cold index): first diagnostics 9.4–25 s.
+  Footprint after 20 s idle 764–803 MB with JSON against 580 MB after the Gradle import (one
+  sample each, not on a quiet machine: not a memory result).
+- **Why it stops here (the brief's condition):** Rusty Studio's sync model cannot write that
+  file. `.kiln/model.json` and the AGP dumps in `build/kiln/` (AndroidProject, BasicAndroidProject,
+  AndroidDsl, Versions) carry source roots, `bootClasspath` (android.jar) and the R.jar class
+  folder, but no library classpath: not kotlin-stdlib, no Maven jars, no AAR `classes.jar`, no
+  module-to-module dependencies, no Kotlin compiler arguments (JVM target, language version,
+  compiler plugins such as Compose). Without the stdlib every Kotlin file shows false errors.
+  Sync would need AGP's `VariantDependencies` model (per variant: the library table and the
+  dependency graph) and the Kotlin settings, a change in kiln-android's sync outside this
+  slice. Not built, no setting added.
+- Another route, not built: run kotlin-lsp's Gradle import once per project, `exportWorkspace`
+  into Kiln's cache, and start later servers (cap restarts, app restarts) with `json` until a
+  build file changes. That keeps the first import's cost and drops the daemon and the 19–41 s
+  re-import on every later start. It leans on an undocumented format JetBrains says it may drop.
+
+**Lever 5, kiln-app GPU memory per window (source reading, gpui 0.3.0 and
+gpui_platform_macos/gpui_platform_apple 0.3.0 in the cargo registry; nothing built).**
+
+- Each window has its own `MetalRenderer` (CAMetalLayer, command queue, pipelines) and its own
+  `MetalAtlas` (`metal_renderer.rs:375`); only the instance-buffer pool is shared. Atlas pages
+  are created lazily (1024², A8 for glyphs at 1 MiB, BGRA for images at 4 MiB).
+- The IOSurface share is the layer's drawables: BGRA8, window size × scale, up to
+  `maximumDrawableCount` 3 (`metal_renderer.rs:199`); the depth texture is memoryless on Apple
+  GPUs.
+- A hidden, minimised or covered window stops drawing (`windowDidChangeOcclusionState`), but
+  nothing is released: `MetalRenderer::destroy()` is empty, drawables and atlas pages live until
+  the window is dropped.
+- Public API: no trim, release or shared atlas. `Window::observe_window_visibility` exists; the
+  atlas and platform window are private.
+- What it would take: (a) two drawables instead of three: one line in a fork, or about 20 lines
+  of objc2 in the app through the window's raw handle (untested; may stall frames under
+  load); (b) release drawables while occluded (shrink the drawable size, restore on show): a
+  fork, about 20–40 lines in 2 files, and whether Core Animation then frees the IOSurfaces needs
+  measuring; (c) trim the atlas while hidden: a fork, 30–60 lines, saves a few MB per window;
+  (d) one atlas shared across windows: a fork of a few hundred lines in 4–5 files (per-window
+  invalidation, per-key refcounts, scale-aware eviction), and it does nothing for the IOSurfaces.
+  Stopped here as the brief says.
+
 ### D13 feasibility, light Compose previews
 
 **Viable.** 2026-12-15, Android CLI 1.1.17205650 (`android --no-metrics preview`), the
