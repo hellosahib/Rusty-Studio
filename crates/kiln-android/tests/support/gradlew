@@ -1,7 +1,7 @@
 #!/bin/sh
 # Fake gradlew for tests (spec M1). Runs no Gradle and starts no daemon.
 #
-# The sync's `kilnDumpModels` succeeds with no models. Any other task: print the file
+# The sync's `kilnDumpModels` writes a one-variant :app model. Any other task: print the file
 # $FAKE_GRADLE_OUT (KILN-TASK lines, AGPBI problems, ...), sleep $FAKE_GRADLE_SLEEP seconds if
 # set (SIGINT ends it like Gradle: BUILD FAILED, exit 130), then exit $FAKE_GRADLE_EXIT
 # (default 0). On success an `assemble<Variant>` task writes the APK, output-metadata.json
@@ -13,6 +13,15 @@ for a; do
     case "$a" in -*) ;; *) task=$a ;; esac # the last non-option argument (Kiln puts --offline last)
 done
 if [ "$task" = kilnDumpModels ]; then
+    # A one-variant :app model (applicationId $FAKE_APP_ID), printed the way the real init
+    # script prints it: KILN-MODEL <module> <model> <file>.
+    d="$PWD/app/build/kiln"
+    red="$PWD/app/build/intermediates/apk_ide_redirect_file/debug/createDebugApkListingFileRedirect/redirect.txt"
+    mkdir -p "$d"
+    printf '{"path":":app","projectType":"APPLICATION","mainSourceSet":{"sourceProvider":{"name":"main","manifestFile":{"absolutePath":"%s/app/src/main/AndroidManifest.xml"},"javaDirectories":[],"kotlinDirectories":[],"resDirectories":[]}},"buildTypeSourceSets":[],"productFlavorSourceSets":[],"variants":[{"name":"debug","buildType":"debug","productFlavors":[]}]}\n' "$PWD" > "$d/BasicAndroidProject.json"
+    printf '{"namespace":"%s","variants":[{"name":"debug","mainArtifact":{"applicationId":"%s","assembleTaskName":"assembleDebug","assembleTaskOutputListingFile":{"absolutePath":"%s"},"minSdkVersion":{"apiLevel":24},"signed":true}}]}\n' "$FAKE_APP_ID" "$FAKE_APP_ID" "$red" > "$d/AndroidProject.json"
+    printf '{"agp":"8.13.0"}\n' > "$d/Versions.json"
+    for m in BasicAndroidProject AndroidProject Versions; do echo "KILN-MODEL :app $m $d/$m.json"; done
     echo "BUILD SUCCESSFUL in 1s"
     exit 0
 fi

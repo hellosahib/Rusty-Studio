@@ -185,10 +185,11 @@ fn failed_initialize_leaves_no_process() {
 fn hung_server_is_stopped_by_the_ladder() {
     let (dir, sup, mut spec) = setup("hung", &json!({}));
     spec.program = "/bin/sh".into();
-    // Answers initialize, then ignores shutdown and exit: only the signal ladder stops it.
+    // Answers initialize once it arrives (replying earlier races the request), then ignores
+    // shutdown and exit: only the signal ladder stops it.
     spec.args = vec![
         "-c".into(),
-        r#"printf 'Content-Length: 53\r\n\r\n{"jsonrpc":"2.0","id":1,"result":{"capabilities":{}}}'; exec /bin/sleep 600"#.into(),
+        r#"read -r _; printf 'Content-Length: 53\r\n\r\n{"jsonrpc":"2.0","id":1,"result":{"capabilities":{}}}'; exec /bin/sleep 600"#.into(),
     ];
     let c = Client::start(spec, &dir, sup.clone()).unwrap();
     let pid = c.pid();
