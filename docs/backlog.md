@@ -73,9 +73,11 @@ holds the open items in detail.
   gpui's surface size for hidden windows.
 - Reopen (49–55 ms) was timed for model and tree only, not window creation, the first frame or
   services coming up.
-- Not seen on screen: windows restored on relaunch (and a restored background window starting
-  its server once focused), the quit prompt for unsaved files across windows, an MCP call
-  forwarded to the right window, and the live cap stopping a third window's server.
+- Not seen on screen: window positions restored on relaunch (fixed after the check), the quit
+  prompt for unsaved files across windows, an MCP call forwarded to the right window, and the 2-minute stop of a background window's server.
+- The cap's two live servers can exceed 2 GB on real projects: multi's kotlin-lsp reached
+  1.40 GB RSS once indexed, hello's 528–821 MB (visual check, warm cache). A per-server heap cap
+  or a one-server cap for low-memory Macs may be worth a setting.
 - jdtls with several workspace folders is unverified (diagnostics arrived for a second folder,
   but not confirmed as a full import).
 - Logcat processes can't be attributed to a window: ledger entries carry no project. Add an

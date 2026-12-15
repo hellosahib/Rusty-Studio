@@ -129,7 +129,7 @@ v1 is one complete Android loop: open, edit with language intelligence, build an
 | Feature | How Android Studio does it | How Rusty Studio does it | Scope |
 | --- | --- | --- | --- |
 | Open Android Gradle project | Tooling API sync | Init-script model dump to JSON; re-sync on build-file change | v1 |
-| Many projects open at once | One heavy JVM heap per project | One process; per-project tree and model only; shared adb, devices, daemons, servers | v1 |
+| Many projects open at once | One heavy JVM heap per project | One process, one window per project; per-project tree, model and language servers (live for the focused window and one more); shared adb, devices and daemons | v1 |
 | Kotlin and Java intelligence | In-process K2 analysis and PSI | Rust index always; kotlin-lsp on by default for one active project if gate G1 passes; JDT LS in v1.5 if G4 passes | v1 |
 | Android XML and manifest | android plugin resource model | Syntax, schema completion, aapt2 errors after build. Full resource intelligence is an open gap | v1 |
 | Build, variants, run configurations | Tooling API | `gradlew` CLI with injected properties | v1 |
@@ -373,7 +373,7 @@ Android Studio keeps each open project's indexes, PSI caches and services in its
 - **Language servers:** each project window runs its own servers. Only the focused window starts one; the focused window and the most recently focused other window keep theirs (the live cap), and a background window's servers stop after 2 unused minutes. Owner decision, 2026-12-15 (D12).
 - **Run sessions:** build, install, launch, logcat filter, and a Flutter run session.
 
-**Switching projects** is a UI change inside one process. It starts nothing, and a background project keeps its last diagnostics on screen.
+**Switching projects** is a change of focused window inside one process. Under the live cap (D12) it can start the focused project's language server and stop the least recently focused window's; a background project keeps its last diagnostics on screen.
 
 **Budgets.**
 
