@@ -75,10 +75,46 @@ gradle.allprojects {
               }
             }
             val model = builder.buildAll(name, param, p)
+            // Written by hand, not JsonOutput.toJson(model): a library's node is shared by every
+            // parent, and the bean walk copies its subtree under each one (160 MB for the stock
+            // Compose template). Each tree gives a library's children once; a repeat is marked.
+            fun get(o: Any?, n: String): Any? = o?.let { it.javaClass.getMethod(n).invoke(it) }
+            fun tree(items: Any?): List<Map<String, Any?>> {
+              val seen = HashSet<String>()
+              fun walk(l: Any?): List<Map<String, Any?>> = (l as? List<*>).orEmpty().map { g ->
+                val key = get(g, "getKey").toString()
+                val first = seen.add(key)
+                mapOf(
+                  "key" to key,
+                  "requestedCoordinates" to get(g, "getRequestedCoordinates")?.toString(),
+                  "dependencies" to if (first) walk(get(g, "getDependencies")) else emptyList(),
+                  "repeat" to !first,
+                )
+              }
+              return walk(items)
+            }
+            val main = get(model, "getMainArtifact")
+            val libs = (get(model, "getLibraries") as? Map<*, *>).orEmpty().map { (k, l) ->
+              val info = get(l, "getLibraryInfo")
+              k.toString() to mapOf(
+                "type" to get(l, "getType")?.toString(),
+                "artifact" to mapOf("absolutePath" to (get(l, "getArtifact") as? File)?.absolutePath),
+                "libraryInfo" to info?.let { mapOf("group" to get(it, "getGroup"), "name" to get(it, "getName"), "version" to get(it, "getVersion")) },
+                "projectInfo" to get(l, "getProjectInfo")?.let { mapOf("projectPath" to get(it, "getProjectPath")) },
+              )
+            }.toMap()
+            val out = mapOf(
+              "libraries" to libs,
+              "mainArtifact" to mapOf(
+                "compileDependencies" to tree(get(main, "getCompileDependencies")),
+                "runtimeDependencies" to tree(get(main, "getRuntimeDependencies")),
+                "unresolvedDependencies" to (get(main, "getUnresolvedDependencies") as? List<*>).orEmpty().map { mapOf("name" to get(it, "getName"), "cause" to get(it, "getCause")) },
+              ),
+            )
             val dir = p.layout.buildDirectory.dir("kiln").get().asFile
             dir.mkdirs()
             val f = File(dir, "$m-$variant.json")
-            f.writeText(JsonOutput.toJson(model))
+            f.writeText(JsonOutput.toJson(out))
             println("KILN-MODEL ${p.path} $m-$variant ${f.absolutePath}")
           } catch (e: Throwable) {
             println("KILN-MODEL-ERROR ${p.path} $m-$variant: ${(e.message ?: e.javaClass.name).replace('\n', ' ')}")

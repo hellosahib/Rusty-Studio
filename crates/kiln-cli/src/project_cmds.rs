@@ -183,7 +183,7 @@ fn tree_lines(deps: &[Dep]) -> Vec<String> {
     fn go<'a>(deps: &'a [Dep], prefix: &str, seen: &mut HashSet<&'a str>, out: &mut Vec<String>) {
         for (i, d) in deps.iter().enumerate() {
             let last = i + 1 == deps.len();
-            let repeat = !d.children.is_empty() && !seen.insert(&d.coord);
+            let repeat = d.repeat || (!d.children.is_empty() && !seen.insert(&d.coord));
             let star = if repeat { " (*)" } else { "" };
             out.push(format!("{prefix}{}{}{star}", if last { "\\--- " } else { "+--- " }, d.label()));
             if !repeat {
@@ -267,7 +267,7 @@ mod tests {
 
     #[test]
     fn dependency_tree() {
-        let dep = |c: &str, r: Option<&str>, children: Vec<Dep>| Dep { coord: c.into(), requested: r.map(String::from), children };
+        let dep = |c: &str, r: Option<&str>, children: Vec<Dep>| Dep { coord: c.into(), requested: r.map(String::from), children, repeat: false };
         let stdlib = |r| dep("k:stdlib:2", r, vec![dep("j:ann:13", None, vec![])]);
         let tree = [stdlib(None), dep(":core", None, vec![stdlib(Some("k:stdlib:1")), dep("j:ann:13", None, vec![])])];
         assert_eq!(
@@ -280,6 +280,9 @@ mod tests {
                 "     \\--- j:ann:13",
             ]
         );
+        // The dump gives a repeat no children and marks it.
+        let rep = Dep { repeat: true, ..dep("k:stdlib:2", None, vec![]) };
+        assert_eq!(tree_lines(&[rep]), ["\\--- k:stdlib:2 (*)"]);
         assert!(check(&flags("--module :app --variant freeDebug --runtime"), "deps").is_ok());
         assert!(check(&flags("--runtime"), "build").is_err());
     }

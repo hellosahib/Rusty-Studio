@@ -616,6 +616,8 @@ pub struct Dep {
     /// What the parent asked for when it differs: "group:name:2.0.21".
     pub requested: Option<String>,
     pub children: Vec<Dep>,
+    /// Shown earlier in the same tree; its children are there (Gradle's "(*)").
+    pub repeat: bool,
 }
 
 impl Dep {
@@ -777,6 +779,7 @@ pub fn parse_deps(module: &str, variant: &str, model: &Value, requested: Option<
                     children: tree(&g["dependencies"], &c, coord, edges),
                     coord: c,
                     requested,
+                    repeat: g["repeat"].as_bool().unwrap_or(false),
                 }
             })
             .collect()
@@ -1086,18 +1089,20 @@ mod tests {
         // entry, an unresolved dependency, and missing fields.
         let sparse = serde_json::json!({
             "mainArtifact": {
-                "compileDependencies": [{"key": "a|b|2|x|a:b:2", "requestedCoordinates": "a:b:1"}],
+                "compileDependencies": [{"key": "a|b|2|x|a:b:2", "requestedCoordinates": "a:b:1"}, {"key": "a|b|2|x|a:b:2", "repeat": true}],
                 "unresolvedDependencies": [{"name": "c:d:3", "cause": "offline"}]
             }
         });
         let d = parse_deps(":lib", "debug", &sparse, None);
-        assert_eq!(flat(&d.compile), ["a:b:1 -> 2"]);
+        assert_eq!(flat(&d.compile), ["a:b:1 -> 2", "a:b:2"]);
+        assert!(!d.compile[0].repeat && d.compile[1].repeat, "the script marks a subtree shown before");
         assert!(d.runtime.is_empty());
         assert_eq!(d.unresolved, ["c:d:3: offline"]);
         let sub = Dep {
             coord: "h:m:2".into(),
             requested: Some("g:n:1".into()),
             children: vec![],
+            repeat: false,
         };
         assert_eq!(sub.label(), "g:n:1 -> h:m:2");
         assert_eq!(
