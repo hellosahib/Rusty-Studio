@@ -173,9 +173,13 @@ are showing text below preview we shouldnt". The Preview tab shows the image, th
 banner and a failed render's compiler error; the command goes to the app log.
 Speed: a renderer kept between renders (`--daemon`) takes an edit from about 4 s to 1.7 s but
 holds about 440 MB. The owner: "Cant we keep only a part running since keeping it always running
-is waste of memory when image is already shown". So renders keep it, and Rusty Studio releases it
-(`android preview release`) 60 s after the last render, when the Preview tab is hidden, or when
-the window closes: it lives only while the user is editing.
+is waste of memory when image is already shown". So renders keep it, and a window lets it go 60 s
+after its last render, when its Preview tab is hidden, or when it closes: it lives only while the
+user is editing. The renderer may be shared machine-wide, so Rusty Studio never runs
+`android preview release` (like `gradlew --stop`, it could stop another tool's). It records the
+renderer in the ledger only when it is a descendant of its own render (the executable
+`.../preview/renderer`), counts the windows holding it, and stops it by pid when the last lets go;
+the app-quit sweep stops it too.
 
 ## D14. kotlin-lsp heap: 1,536 MB
 

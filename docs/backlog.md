@@ -29,7 +29,11 @@ holds the open items in detail.
   against about 4.0 s from the command line (3.3 s with nothing changed: 1.1 s Gradle, about 2.2 s
   the CLI's and a fresh renderer's JVM start). Likely kotlin-lsp re-analysing the saved file at
   the same moment; unmeasured. A short delay after the save may help. Renders now keep the
-  renderer (`--daemon`) and release it 60 s after the last one (D13); not yet checked live.
+  renderer (`--daemon`); the last window to let go stops it by pid (D13). Not yet checked live:
+  that the real renderer is a descendant of the CLI while it runs (if it double-forks, it is
+  never adopted and lives to its own 10-minute idle stop), and whether it is per machine or
+  per project. If the renderer stays in the CLI's process group, cancelling the render that
+  started it stops it under another window too.
 - Previewing started a Gradle daemon (1,280 MB) and a Kotlin compile daemon (1,045 MB), both
   stopped with the project; count them in the memory work.
 - Light and dark: `@PreviewLightDark` gives two images from one render; a toggle needs the

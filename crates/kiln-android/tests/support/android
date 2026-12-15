@@ -6,8 +6,16 @@
 # <out>/<pkg/Class>/<fun>_fake_0.png and prints the success JSON, or, with $FAKE_ANDROID_ERROR
 # set, prints that compiler line to stderr and the failure JSON, and exits 1.
 [ -n "$FAKE_LOG" ] && printf '%s android %s\n' "$PWD" "$*" >> "$FAKE_LOG"
-# `preview release`: nothing to stop here.
-[ "$3" = release ] && exit 0
+# With $FAKE_RENDERER (a program that sleeps, at .../preview/renderer), a `--daemon` render starts it in
+# the background the first time ($FAKE_RENDERER.started marks it), and stays up long enough for
+# the run to see it as a descendant.
+case " $* " in *" --daemon "*)
+    if [ -n "$FAKE_RENDERER" ] && [ ! -e "$FAKE_RENDERER.started" ]; then
+        : > "$FAKE_RENDERER.started"
+        "$FAKE_RENDERER" 60 > /dev/null 2>&1 &
+        sleep 0.6
+    fi ;;
+esac
 out= fqn=
 while [ $# -gt 0 ]; do
     case "$1" in

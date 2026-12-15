@@ -1,11 +1,12 @@
 //! Light Compose previews (D13): one `@Preview` rendered to a PNG by the Android CLI
 //! (`android preview render`), out of process, through the supervisor (`Kind::Preview`).
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::mpsc;
+use std::sync::{Mutex, mpsc};
 use std::time::{Duration, Instant};
 
 use kiln_proc::{Kind, Supervisor};
@@ -40,8 +41,8 @@ pub fn out_dir(root: &Path) -> PathBuf {
 /// `android --no-metrics preview render --daemon --format=json -o <out> --fqn=<fqn>
 /// :<module>[@<variant>] -- -Dorg.gradle.java.home=<jdk>`. The JDK is Rusty Studio's, so the build
 /// runs on its Gradle daemon instead of starting a second one under the CLI's own JDK. `--daemon`
-/// keeps the renderer between renders (an edit renders in about 1.7 s instead of 4); the window
-/// releases it once renders stop ([`release`]), so it lives only while the user is editing.
+/// keeps the renderer between renders (an edit renders in about 1.7 s instead of 4); the app
+/// stops it by pid once renders stop, so it lives only while the user is editing.
 pub fn job(root: &Path, cli: &Path, java_home: &Path, fqn: &str, module: &str, variant: Option<&str>) -> Job {
     let target = match variant {
         Some(v) => format!("{module}@{v}"),
@@ -61,21 +62,6 @@ pub fn job(root: &Path, cli: &Path, java_home: &Path, fqn: &str, module: &str, v
         format!("-Dorg.gradle.java.home={}", java_home.display()),
     ];
     Job { cli: cli.to_path_buf(), args: args.into(), root: root.to_path_buf() }
-}
-
-/// `android --no-metrics preview release`: the CLI stops the renderer `--daemon` kept. Waits for
-/// it, through the supervisor.
-pub fn release(env: &Env, sup: &Supervisor, cli: &Path, root: &Path) -> Result<(), String> {
-    let mut cmd: Command = env.command(cli);
-    cmd.args(["--no-metrics", "preview", "release"]).current_dir(root).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
-    let mut child = sup.spawn(Kind::Preview, &mut cmd).map_err(|e| format!("{}: {e}", cli.display()))?;
-    let status = child.wait();
-    sup.forget(child.id());
-    match status {
-        Ok(s) if s.success() => Ok(()),
-        Ok(s) => Err(format!("android preview release failed ({s})")),
-        Err(e) => Err(e.to_string()),
-    }
 }
 
 /// The Android CLI on the login shell's PATH.
@@ -158,10 +144,45 @@ pub fn run(env: &Env, sup: &Supervisor, job: &Job, pid: &AtomicU32, daemons: &mu
     }
 }
 
+/// Whether `pid` is the CLI's preview renderer, a native executable at
+/// `~/.android/cli/packs/<version>/preview/renderer`.
+pub fn is_renderer(pid: u32) -> bool {
+    kiln_proc::exe(pid).is_some_and(|e| e.ends_with("/preview/renderer"))
+}
+
+/// Per ledger: how many windows hold the renderer `--daemon` renders keep. The renderer may be
+/// shared by every render on the machine, so one window letting go must not stop it under another.
+static HOLDS: Mutex<BTreeMap<PathBuf, usize>> = Mutex::new(BTreeMap::new());
+
+/// A window's renders keep the renderer: count it until [`let_go`]. Call before the render starts.
+pub fn hold(sup: &Supervisor) {
+    *HOLDS.lock().unwrap().entry(sup.ledger_path().to_path_buf()).or_default() += 1;
+}
+
+/// A window lets the renderer go. If it was the last, stop by pid every renderer this ledger
+/// adopted, and return their pids. A renderer another tool started was never a descendant of our
+/// CLI, so it is not in the ledger and is left alone (`android preview release` would stop it).
+/// The stop runs under the lock, so a window that starts rendering meanwhile waits for it.
+pub fn let_go(sup: &Supervisor) -> Vec<u32> {
+    let mut holds = HOLDS.lock().unwrap();
+    let n = holds.entry(sup.ledger_path().to_path_buf()).or_default();
+    *n = n.saturating_sub(1);
+    if *n > 0 {
+        return Vec::new();
+    }
+    let pids: Vec<u32> = sup.entries().into_iter().filter(|e| e.kind == Kind::Preview && is_renderer(e.pid)).map(|e| e.pid).collect();
+    for &pid in &pids {
+        sup.stop(pid, kiln_proc::TERM_LADDER);
+    }
+    pids
+}
+
 /// A render whose build finds no idle Gradle daemon on Rusty Studio's JDK starts one, and the
 /// compile may start a Kotlin daemon; Gradle detaches both from the CLI's process group and they
-/// outlive it. While the CLI runs they are ours by parentage (D5): record them in the ledger,
-/// where builds reuse and stop them like their own.
+/// outlive it. `--daemon` keeps the renderer the same way. While the CLI runs they are ours by
+/// parentage (D5): record them in the ledger (the renderer as `Kind::Preview`, stopped with the
+/// app), where builds reuse and stop the daemons like their own. One already running (another
+/// tool's, or this app's from an earlier render) is reused but never a descendant, so never ours.
 /// ponytail: sampled every 200 ms; a daemon whose parent exits between samples is missed and
 /// lives to Gradle's idle timeout.
 fn adopt_daemons(sup: &Supervisor, root: u32, seen: &mut Vec<u32>) {
@@ -174,8 +195,10 @@ fn adopt_daemons(sup: &Supervisor, root: u32, seen: &mut Vec<u32>) {
             ("org.jetbrains.kotlin.daemon.KotlinCompileDaemon", Kind::KotlinDaemon),
         ]
         .into_iter()
-        .find(|(main, _)| kiln_proc::has_arg(p, main));
-        if let Some((_, kind)) = kind
+        .find(|(main, _)| kiln_proc::has_arg(p, main))
+        .map(|(_, k)| k)
+        .or_else(|| is_renderer(p).then_some(Kind::Preview));
+        if let Some(kind) = kind
             && sup.adopt(kind, p).is_ok()
         {
             seen.push(p);

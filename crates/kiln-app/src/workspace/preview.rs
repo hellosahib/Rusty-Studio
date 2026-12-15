@@ -18,8 +18,9 @@ pub const CACHE_BYTES: usize = 10 << 20;
 /// Previews are scaled down to this width before they are cached: the panel's 314 px view at 2×.
 pub const PREVIEW_WIDTH: u32 = 628;
 /// Renders keep the renderer (`--daemon`, about 440 MB) so the next edit renders in about 1.7 s
-/// instead of 4; this long after the last render it is released. The owner: keeping it while
-/// the image is only being looked at "is waste of memory".
+/// instead of 4; this long after the last render the window lets it go, and the last window to
+/// do so stops it by pid. The owner: keeping it while the image is only being looked at "is waste
+/// of memory".
 pub const RENDERER_IDLE: std::time::Duration = std::time::Duration::from_secs(60);
 
 /// (Kotlin file, preview FQN).
@@ -268,7 +269,7 @@ pub struct PreviewUi {
     pub rendered: HashMap<Key, u64>,
     /// The generation the running render started at.
     running_at: u64,
-    /// A render kept the renderer and it has not been released since.
+    /// This window holds the renderer its renders keep (`Services::preview_hold`).
     pub warm: bool,
     /// Counts renders started, so a release timer knows whether one came after it.
     renders: u64,
@@ -383,6 +384,12 @@ impl Workspace {
             return cx.notify(); // the tab asks before the first (300 MB) download
         }
         let (module, variant) = self.preview_target(&key.0);
+        // Hold the renderer before the render can start it, so no other window's let-go stops it
+        // in between. A render that fails to start keeps the hold until the idle timer or close.
+        if !self.preview.warm {
+            self.preview.warm = true;
+            self.services.preview_hold();
+        }
         match self.services.preview(key.clone(), module, variant, self.preview.pid.clone()) {
             Ok(line) => {
                 // The command goes to the app log, not the panel (owner: the panel shows the image).
@@ -390,7 +397,6 @@ impl Workspace {
                 self.preview.blocked = None;
                 self.preview.running = Some(key);
                 self.preview.running_at = self.preview.generation;
-                self.preview.warm = true;
                 self.preview.renders += 1;
             }
             Err(why) => self.preview.blocked = Some(why),
@@ -465,7 +471,7 @@ impl Workspace {
         window.refresh();
     }
 
-    /// Release the renderer renders kept, unless one is rendering now.
+    /// Let go of the renderer, unless this window is rendering now.
     pub(super) fn preview_release(&mut self) {
         if self.preview.warm && self.preview.running.is_none() {
             self.preview.warm = false;
@@ -765,6 +771,7 @@ mod tests {
         w.update_in(vcx, |w, window, cx| w.on_preview(ka.clone(), Ok(image(40, 20)), true, window, cx));
         w.update_in(vcx, |w, window, cx| w.set_right_tab(RightTab::Devices, window, cx));
         assert_eq!(released(vcx), 2, "hiding the tab releases it");
+        assert_eq!(w.read_with(vcx, |w, _| w.services.preview_holds.load(Ordering::Relaxed)), 2, "one hold per let-go, not one per render");
         let _ = std::fs::remove_dir_all(&root);
     }
 

@@ -92,15 +92,51 @@ fn no_cli_on_path() {
     assert_eq!(preview::cli(&f.env), None);
 }
 
-/// Renders keep the renderer (`--daemon`); `release` asks the CLI to stop it, through the ledger.
+/// `--daemon` renders: the renderer our CLI starts is adopted; a second render, reusing it, adds
+/// nothing. Two windows hold it: the first to let go stops nothing, the last stops it by pid. A
+/// renderer something else started is never adopted, so never stopped.
 #[test]
-fn renders_keep_the_renderer_and_release_stops_it() {
-    let f = Fake::new("release", &support(), &[]);
-    let (r, calls) = f.render();
-    assert!(r.is_ok(), "{r:?}");
-    assert!(calls.contains("preview render --daemon "), "{calls}");
+fn renderer_is_ours_by_parentage_and_stops_with_the_last_holder() {
+    let tmp = std::env::temp_dir().join(format!("kiln-fake-renderer-{}", std::process::id()));
+    let bin = tmp.join("packs/1/preview/renderer");
+    fs::create_dir_all(bin.parent().unwrap()).unwrap();
+    // A native program at .../preview/renderer, like the real one. (A copy of /bin/sleep is
+    // killed by code signing.) `cc` is the linker the build already needs.
+    let mut cc = std::process::Command::new("cc").args(["-x", "c", "-o"]).arg(&bin).arg("-").stdin(std::process::Stdio::piped()).spawn().unwrap();
+    std::io::Write::write_all(&mut cc.stdin.take().unwrap(), b"#include <unistd.h>\nint main(void) { sleep(60); return 0; }\n").unwrap();
+    assert!(cc.wait().unwrap().success());
+    let f = Fake::new("renderer", &support(), &[("FAKE_RENDERER", bin.to_str().unwrap())]);
     let cli = preview::cli(&f.env).unwrap();
-    preview::release(&f.env, &f.sup, &cli, &f.root).unwrap();
-    assert!(fs::read_to_string(f.dir.join("calls.log")).unwrap().lines().last().unwrap().ends_with("android --no-metrics preview release"));
-    assert!(f.sup.entries().is_empty(), "left in the ledger: {:?}", f.sup.entries());
+    let job = preview::job(&f.root, &cli, &f.env.java_home, "com.example.MainKt.GreetingPreview", ":app", None);
+    let render = || preview::run(&f.env, &f.sup, &job, &AtomicU32::new(0), &mut Vec::new());
+    let renderers = || f.sup.entries().into_iter().filter(|e| preview::is_renderer(e.pid)).map(|e| e.pid).collect::<Vec<_>>();
+    let alive = |pid: u32| unsafe { libc_kill(pid as i32, 0) } == 0;
+
+    preview::hold(&f.sup);
+    assert!(render().is_ok());
+    let r = renderers();
+    assert_eq!(r.len(), 1, "the renderer our CLI started is in the ledger: {:?}", f.sup.entries());
+    assert!(render().is_ok());
+    assert_eq!(renderers(), r, "a second render reuses it and adds nothing");
+    preview::hold(&f.sup);
+    assert_eq!(preview::let_go(&f.sup), Vec::<u32>::new(), "another window still holds it");
+    assert!(alive(r[0]));
+    assert_eq!(preview::let_go(&f.sup), r, "the last holder stops it");
+    assert!(!alive(r[0]) && f.sup.entries().is_empty());
+
+    // Started by something else: not a descendant of our CLI.
+    let mut other = std::process::Command::new(&bin).arg("60").spawn().unwrap();
+    preview::hold(&f.sup);
+    assert!(render().is_ok());
+    assert!(renderers().is_empty());
+    assert!(preview::let_go(&f.sup).is_empty());
+    assert!(alive(other.id()), "never ours, never stopped");
+    other.kill().unwrap();
+    other.wait().unwrap();
+    let _ = fs::remove_dir_all(&tmp);
+}
+
+unsafe extern "C" {
+    #[link_name = "kill"]
+    fn libc_kill(pid: i32, sig: i32) -> i32;
 }

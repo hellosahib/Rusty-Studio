@@ -409,6 +409,11 @@ pub fn descendants(root: u32) -> Vec<u32> {
     out
 }
 
+/// The path of `pid`'s executable, if it is still running.
+pub fn exe(pid: u32) -> Option<String> {
+    exe_path(pid)
+}
+
 /// Whether one of `pid`'s arguments after argv[0] is exactly `arg` (a JVM main class, say).
 pub fn has_arg(pid: u32, arg: &str) -> bool {
     argv(pid).is_some_and(|a| a.iter().skip(1).any(|s| s == arg))

@@ -163,7 +163,8 @@ pub struct Services {
     pub pointed: Mutex<Vec<(Pointer, i32, i32)>>,
     /// `--mock`: preview renders recorded instead of run (tests).
     pub previews: Mutex<Vec<crate::workspace::PreviewKey>>,
-    /// `--mock`: how many times the preview renderer was released (tests).
+    /// `--mock`: how many times this window held and let go of the preview renderer (tests).
+    pub preview_holds: AtomicU32,
     pub preview_releases: AtomicU32,
 }
 
@@ -181,6 +182,7 @@ impl Services {
             press: Mutex::default(),
             pointed: Mutex::default(),
             previews: Mutex::default(),
+            preview_holds: AtomicU32::new(0),
             preview_releases: AtomicU32::new(0),
         }
     }
@@ -437,19 +439,27 @@ impl Services {
         Ok(line)
     }
 
-    /// Stop the renderer that `--daemon` renders keep, off the UI thread.
-    /// ponytail: at quit the supervisor's sweep can stop `release` before it is done; the
-    /// renderer then lives to its own 10-minute idle stop.
+    /// This window's renders keep the renderer (`--daemon`): hold it, app-wide, before rendering.
+    pub fn preview_hold(&self) {
+        if self.mock.is_some() {
+            self.preview_holds.fetch_add(1, Ordering::Relaxed);
+        } else if let Some(ctx) = &self.ctx {
+            kiln_android::preview::hold(&ctx.sup);
+        }
+    }
+
+    /// This window lets the renderer go; the last window to do so stops it by pid, off the UI
+    /// thread. The app-quit sweep stops it too (`Kind::Preview`).
     pub fn preview_release(&self) {
         if self.mock.is_some() {
             self.preview_releases.fetch_add(1, Ordering::Relaxed);
             return;
         }
         let Some(ctx) = self.ctx.clone() else { return };
-        let Some(cli) = kiln_android::preview::cli(&ctx.env) else { return };
-        thread::spawn(move || match kiln_android::preview::release(&ctx.env, &ctx.sup, &cli, &ctx.project.root) {
-            Ok(()) => eprintln!("kiln-app: preview renderer released"),
-            Err(e) => eprintln!("kiln-app: preview renderer release: {e}"),
+        thread::spawn(move || {
+            for pid in kiln_android::preview::let_go(&ctx.sup) {
+                eprintln!("kiln-app: preview renderer stopped (pid {pid})");
+            }
         });
     }
 
