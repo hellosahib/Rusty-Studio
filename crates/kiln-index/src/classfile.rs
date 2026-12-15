@@ -267,13 +267,14 @@ fn decls(access: u16, this: &str, sup: Option<&str>, ifaces: &[String], sig: Opt
     }
     let (pkg, simple) = this.rsplit_once('/').unwrap_or(("", this));
     let segs: Vec<&str> = simple.split('$').collect();
-    // Anonymous and local classes ($1, $1Local), lambdas, and Kotlin's multi-file parts.
-    if segs.iter().any(|s| s.is_empty() || s.starts_with(|c: char| c.is_ascii_digit())) || simple.contains("__") {
+    // Anonymous and local classes ($1, $1Local), and lambdas.
+    if segs.iter().any(|s| s.is_empty() || s.starts_with(|c: char| c.is_ascii_digit())) {
         return None;
     }
     let name = segs[segs.len() - 1].to_string();
-    // ponytail: Kotlin metadata is not decoded, so a file facade is recognised by its name: its
-    // static members become top-level declarations of the package. @JvmName facades stay classes.
+    // ponytail: Kotlin metadata is not decoded, so a file facade (and a multi-file part,
+    // `CollectionsKt___CollectionsKt`) is recognised by its name: its static members become
+    // top-level declarations of the package. @JvmName facades stay classes.
     let facade = segs.len() == 1 && name.ends_with("Kt") && access & ACC_INTERFACE == 0;
     let container = segs[..segs.len() - 1].join(".");
     let member_container = if facade { String::new() } else { segs.join(".") };
@@ -308,7 +309,10 @@ fn decls(access: u16, this: &str, sup: Option<&str>, ifaces: &[String], sig: Opt
                 s.push_str(&ifaces.iter().map(|i| simple_name(i)).collect::<Vec<_>>().join(", "));
             }
         }
-        out.push(mk(name.clone(), kind, vis(access), container, cap(s)));
+        let mut d = mk(name.clone(), kind, vis(access), container, cap(s));
+        // A class keeps its supertypes' names in `receiver`, for inherited members.
+        d.receiver = sup.into_iter().chain(ifaces.iter().map(String::as_str)).filter(|s| *s != "java/lang/Object").map(|s| s.replace(['/', '$'], ".")).collect::<Vec<_>>().join(",");
+        out.push(d);
     }
     for f in fields {
         if f.access & (ACC_SYNTHETIC | ACC_PRIVATE) != 0 || f.name.contains('$') {
@@ -324,7 +328,10 @@ fn decls(access: u16, this: &str, sup: Option<&str>, ifaces: &[String], sig: Opt
         out.push(mk(f.name.clone(), kind, vis(f.access), member_container.clone(), cap(s)));
     }
     for m in methods {
-        if m.access & (ACC_SYNTHETIC | ACC_BRIDGE | ACC_PRIVATE) != 0 || m.name == "<clinit>" || m.name.contains('$') {
+        // A facade's private statics include Kotlin's @InlineOnly functions (`apply`, `let`),
+        // callable from Kotlin; they are kept, marked private.
+        let private = m.access & ACC_PRIVATE != 0 && !(facade && m.access & ACC_STATIC != 0);
+        if private || m.access & (ACC_SYNTHETIC | ACC_BRIDGE) != 0 || m.name == "<clinit>" || m.name.contains('$') {
             continue;
         }
         let (kind, mname) = if m.name == "<init>" { (Kind::Constructor, name.clone()) } else { (Kind::Function, m.name.clone()) };
@@ -352,6 +359,35 @@ fn cap(mut s: String) -> String {
         s.push('…');
     }
     s
+}
+
+/// Kotlin's built-in classes: they have no class file (the compiler maps them to Java types), so
+/// a kotlin-stdlib jar gets them added by name.
+pub fn kotlin_builtins() -> Vec<ClassDecls> {
+    let class = |pkg: &str, names: &[&str]| ClassDecls {
+        pkg: pkg.into(),
+        decls: names
+            .iter()
+            .map(|n| Decl { name: n.to_string(), kind: Kind::Class, vis: Vis::Public, container: String::new(), sig: format!("class {n}"), receiver: String::new(), start: 0, end: 0, line: 0, col: 0 })
+            .collect(),
+    };
+    vec![
+        class(
+            "kotlin",
+            &[
+                "Any", "Nothing", "Boolean", "Byte", "Short", "Int", "Long", "Float", "Double", "Char", "String", "CharSequence", "Number", "Comparable",
+                "Array", "BooleanArray", "ByteArray", "ShortArray", "IntArray", "LongArray", "FloatArray", "DoubleArray", "CharArray", "Throwable", "Enum",
+                "Annotation", "Cloneable",
+            ],
+        ),
+        class(
+            "kotlin.collections",
+            &[
+                "Iterable", "MutableIterable", "Collection", "MutableCollection", "List", "MutableList", "Set", "MutableSet", "Map", "MutableMap",
+                "Iterator", "MutableIterator", "ListIterator", "MutableListIterator",
+            ],
+        ),
+    ]
 }
 
 /// "java/util/Map$Entry" → "Map.Entry".
@@ -681,7 +717,10 @@ pub(crate) mod tests {
         let c = class(&class_bytes("dev/kiln/lib/StringsKt", "java/lang/Object", 0)).unwrap().unwrap();
         assert_eq!(c.decls[0].name, "items");
         assert!(c.decls.iter().all(|d| d.container.is_empty() && d.kind != Kind::Class));
-        assert!(class(&class_bytes("kotlin/collections/CollectionsKt___CollectionsKt", "java/lang/Object", 0)).unwrap().is_none());
+        let part = class(&class_bytes("kotlin/collections/CollectionsKt___CollectionsKt", "java/lang/Object", 0)).unwrap().unwrap();
+        assert!(part.decls.iter().all(|d| d.container.is_empty()));
+        // A facade keeps its private statics (Kotlin's @InlineOnly functions), marked private.
+        assert!(!c.decls.iter().any(|d| d.name == "hidden"), "an instance private stays out");
         assert!(class(&class_bytes("a/Outer$1", "java/lang/Object", 0)).unwrap().is_none());
         assert!(class(&class_bytes("a/Gen", "java/lang/Object", ACC_SYNTHETIC)).unwrap().is_none());
     }
@@ -695,6 +734,7 @@ pub(crate) mod tests {
         assert_eq!(e.decls[0].sig, "enum Mode");
         let s = class(&class_bytes("a/Sub", "a/Base$Inner", 0)).unwrap().unwrap();
         assert_eq!(s.decls[0].sig, "class Sub extends Base.Inner");
+        assert_eq!(s.decls[0].receiver, "a.Base.Inner", "supertypes for inherited members");
     }
 
     #[test]

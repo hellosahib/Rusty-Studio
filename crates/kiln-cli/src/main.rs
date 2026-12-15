@@ -86,6 +86,7 @@ const USAGE: &str = "usage: kiln [--project <path>] [-v] <command>
   index def <name> --file <f> | index def --file <f> --at L:C   go to definition from that file
   index bench [--synthetic N]           G5 figures: cold, warm, completion and definition times, footprint
   index serve                           the index child: line-delimited JSON on stdio
+  index agree [--file <log.tsv>]        G5 accuracy: each reference's definition, kotlin-lsp against the index
   git status | branches                 branch, upstream, changed files | local branches
   git diff <path>                       changed line ranges against HEAD (the gutter's view)
   git stage|unstage <path>...           add to / take out of the index (the working tree stays)

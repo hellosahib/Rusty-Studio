@@ -39,7 +39,11 @@ class MainActivity : Base() {
         helper()
         Counter().next(1)
         listOf(1)
+        val local = 3
+        start(local)
+        super.start(local)
     }
+    override fun start(x: Int) = Unit
 }
 
 class Counter { fun next(n: Int) = n + 1 }
@@ -47,7 +51,8 @@ class Counter { fun next(n: Int) = n + 1 }
 
 fn project(t: &Tmp) -> Options {
     t.write("src/main/kotlin/dev/kiln/app/MainActivity.kt", MAIN.as_bytes());
-    t.write("src/main/kotlin/dev/kiln/app/Base.kt", b"package dev.kiln.app\nopen class Base\nfun sameDir() = 1\n");
+    t.write("src/main/kotlin/dev/kiln/app/Base.kt", b"package dev.kiln.app\nopen class Base {\n    open fun start(x: Int) {}\n}\nfun sameDir() = 1\n");
+    t.write("src/main/kotlin/dev/kiln/app/Child.kt", b"package dev.kiln.app\nimport android.app.SubLib\nclass Child : SubLib() {\n    fun f() = greet(\"\")\n}\n");
     t.write("src/main/java/dev/kiln/core/Greeter.java", b"package dev.kiln.core;\npublic final class Greeter { public static String greet(String w) { return w; } }\n");
     t.write("src/main/kotlin/dev/kiln/util/Helpers.kt", b"package dev.kiln.util\nfun helper() = 2\nclass MainAdapter\n");
     t.write("src/main/kotlin/dev/kiln/other/Thing.kt", b"package dev.kiln.other\nclass Thing\nclass Counter\n");
@@ -56,12 +61,24 @@ fn project(t: &Tmp) -> Options {
         &[
             ("kotlin/collections/CollectionsKt.class", class_bytes("kotlin/collections/CollectionsKt", "java/lang/Object", 0)),
             ("android/app/MainLib.class", class_bytes("android/app/MainLib", "java/lang/Object", 0)),
+            // SubLib's own method is `gReet`, so `greet` on it is MainLib's, inherited.
+            ("android/app/Prop.class", swap(class_bytes("android/app/Prop", "java/lang/Object", 0), b"greet", b"getAa")),
+            ("android/app/SubLib.class", swap(class_bytes("android/app/SubLib", "android/app/MainLib", 0), b"greet", b"gReet")),
         ],
         true,
     );
     let jar = t.write("libs/lib.jar", &jar);
     let bad = t.write("libs/broken.jar", b"PK\x03\x04 this is not a jar");
     Options { roots: vec![t.0.join("src")], jars: vec![jar, bad, t.0.join("libs/missing.jar")], cache_dir: Some(t.0.join("cache")), threads: 2, no_cache: false }
+}
+
+fn swap(mut b: Vec<u8>, from: &[u8], to: &[u8]) -> Vec<u8> {
+    for i in 0..b.len().saturating_sub(from.len()) {
+        if &b[i..i + from.len()] == from {
+            b[i..i + to.len()].copy_from_slice(to);
+        }
+    }
+    b
 }
 
 fn names(h: &[Hit]) -> Vec<String> {
@@ -126,14 +143,24 @@ fn definition_resolves_imports_package_and_defaults() {
     assert_eq!(def("items"), ["default-import kotlin.collections.items"]);
     assert_eq!(def("dev.kiln.other.Thing"), ["fqn dev.kiln.other.Thing"]);
     assert_eq!(def("MainLib"), ["name android.app.MainLib"]);
+    assert_eq!(def("SubLib.greet"), ["member android.app.MainLib.greet"], "a member through the supertype");
     assert!(def("Nope").is_empty());
     // By position: line 8 is `        Greeter.greet("x")`, the cursor on `greet`.
     let at = ix.definition_at(&main, None, 8, 17);
     assert_eq!(names(&at), ["dev.kiln.core.Greeter.greet"]);
     let at = ix.definition_at(&main, None, 10, 19);
     assert_eq!(names(&at), ["dev.kiln.app.Counter.next"], "an untyped qualifier falls back to the name");
-    assert_eq!(name_at("    this.count = 1", 10), Some("count".into()));
-    assert_eq!(name_at("a.b.c(", 4), Some("a.b.c".into()));
+    // Parameters and locals, inherited members (from source and through a jar's supertypes), super.
+    let at = |l: u32, c: u32| ix.definition_at(&main, None, l, c).into_iter().map(|h| format!("{} {}:{}", h.fqn, h.line.unwrap_or(0), h.via.unwrap())).collect::<Vec<_>>();
+    assert_eq!(at(13, 14), ["local 12:local"]);
+    assert_eq!(at(13, 8), ["dev.kiln.app.MainActivity.start 16:file"]);
+    assert_eq!(at(14, 14), ["dev.kiln.app.Base.start 2:inherited"]);
+    let child = t.0.join("src/main/kotlin/dev/kiln/app/Child.kt");
+    assert_eq!(names(&ix.definition_at(&child, None, 3, 14)), ["android.app.MainLib.greet"]);
+    assert_eq!(def("Prop.aa"), ["member android.app.Prop.getAa"], "a Java getter read as a property");
+    assert_eq!(name_at("    this.count = 1", 10), Some(("count".into(), false)));
+    assert_eq!(name_at("super.onCreate(b)", 8), Some(("onCreate".into(), true)));
+    assert_eq!(name_at("a.b.c(", 4), Some(("a.b.c".into(), false)));
     assert_eq!(name_at("x = 1", 1), None);
 }
 
@@ -152,10 +179,10 @@ fn warm_start_reuses_unchanged_files_and_jars() {
     let t = Tmp::new("warm");
     let opts = project(&t);
     let cold = Index::open(&opts);
-    assert_eq!((cold.report.parsed, cold.report.reused, cold.report.jars_cached), (5, 0, 0));
+    assert_eq!((cold.report.parsed, cold.report.reused, cold.report.jars_cached), (6, 0, 0));
     drop(cold);
     let warm = Index::open(&opts);
-    assert_eq!((warm.report.parsed, warm.report.reused, warm.report.jars_cached), (0, 5, 1));
+    assert_eq!((warm.report.parsed, warm.report.reused, warm.report.jars_cached), (0, 6, 1));
     assert_eq!(names(&warm.complete("MAc", 5, false)), ["dev.kiln.app.MainActivity"]);
     drop(warm);
     // Change one file (size differs), delete another: only that one is parsed again.
@@ -163,7 +190,7 @@ fn warm_start_reuses_unchanged_files_and_jars() {
     t.write("src/main/kotlin/dev/kiln/util/Helpers.kt", b"package dev.kiln.util\nfun helper2() = 2\n");
     fs::remove_file(t.0.join("src/main/kotlin/dev/kiln/other/Thing.kt")).unwrap();
     let again = Index::open(&opts);
-    assert_eq!((again.report.parsed, again.report.reused), (1, 3));
+    assert_eq!((again.report.parsed, again.report.reused), (1, 4));
     assert!(again.complete("MainAdapter", 5, false).is_empty());
     assert_eq!(names(&again.complete("helper2", 5, false)), ["dev.kiln.util.helper2"]);
     assert!(again.complete("Thing", 5, false).is_empty());
@@ -175,7 +202,7 @@ fn warm_start_reuses_unchanged_files_and_jars() {
         }
     }
     let rebuilt = Index::open(&opts);
-    assert_eq!(rebuilt.report.parsed, 4);
+    assert_eq!(rebuilt.report.parsed, 5);
 }
 
 #[test]
@@ -230,7 +257,7 @@ fn serves_line_delimited_json() {
     assert_eq!(replies[3]["result"]["items"][0]["fqn"], "dev.kiln.app.MainActivity");
     assert_eq!(replies[3]["result"]["items"][0]["source"], "index");
     assert_eq!(replies[4]["result"]["items"][0]["fqn"], "dev.kiln.core.Greeter.greet");
-    assert_eq!(replies[5]["result"]["items"].as_array().unwrap().len(), 4);
+    assert_eq!(replies[5]["result"]["items"].as_array().unwrap().len(), 5);
     assert!(replies[6]["error"].as_str().unwrap().contains("unknown method"));
     assert_eq!(replies[7], serde_json::json!({"id": 7, "result": null}));
 }

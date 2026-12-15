@@ -177,6 +177,10 @@ impl Walk<'_> {
         let end = body_start(n, &["class_body", "enum_class_body"]).unwrap_or(n.end_byte());
         let vis = kt_vis(self, n);
         self.push(n, name_node.unwrap_or(n), &name, kind, vis, end);
+        let supers = self.supertypes(n);
+        if let Some(d) = self.out.decls.last_mut() {
+            d.receiver = supers;
+        }
         self.path.push(name);
         // `val`/`var` parameters of the primary constructor are properties.
         if let Some(pc) = child_of_kind(n, "primary_constructor")
@@ -249,6 +253,34 @@ impl Walk<'_> {
         }
     }
 
+    /// A class's supertypes as written, without type arguments: "Activity,Base.Inner". Classes
+    /// keep them in `receiver`, so inherited members can be found.
+    fn supertypes(&self, n: Node) -> String {
+        let mut out: Vec<String> = Vec::new();
+        let mut c = n.walk();
+        for ch in n.named_children(&mut c) {
+            // Kotlin: delegation_specifiers; Java: superclass, super_interfaces, extends_interfaces.
+            if !matches!(ch.kind(), "delegation_specifiers" | "superclass" | "super_interfaces" | "extends_interfaces") {
+                continue;
+            }
+            let mut stack = vec![ch];
+            while let Some(x) = stack.pop() {
+                if matches!(x.kind(), "user_type" | "type_identifier" | "scoped_type_identifier" | "generic_type") {
+                    let t = self.text(x);
+                    out.push(t.split('<').next().unwrap_or(t).split_whitespace().collect());
+                    continue;
+                }
+                if matches!(x.kind(), "value_arguments" | "type_arguments") {
+                    continue;
+                }
+                let mut c2 = x.walk();
+                let kids: Vec<Node> = x.named_children(&mut c2).collect();
+                stack.extend(kids.into_iter().rev());
+            }
+        }
+        out.join(",")
+    }
+
     /// The text between `fun`/`val`/`var` (or the type parameters after it) and the name: the
     /// extension receiver, without its trailing dot.
     fn receiver(&self, n: Node, name_start: usize) -> String {
@@ -292,6 +324,10 @@ impl Walk<'_> {
                     let end = body.map_or(ch.end_byte(), |b| b.start_byte());
                     let vis = java_vis(self, ch, default_vis);
                     self.push(ch, name, &nm, kind, vis, end);
+                    let supers = self.supertypes(ch);
+                    if let Some(d) = self.out.decls.last_mut() {
+                        d.receiver = supers;
+                    }
                     if let Some(b) = body {
                         self.path.push(nm);
                         self.java(b, matches!(kind, Kind::Interface | Kind::Annotation));
@@ -346,6 +382,108 @@ impl Walk<'_> {
                 _ => {}
             }
         }
+    }
+}
+
+/// A parameter or local variable visible at a position.
+#[derive(Debug, PartialEq)]
+pub struct Local {
+    pub name: String,
+    pub line: u32,
+    pub col: u32,
+    /// The declared type as written ("Bundle?"), or "" when inferred.
+    pub ty: String,
+}
+
+impl Parsers {
+    /// Parameters and local variables in scope at byte `at`, innermost first: those of each
+    /// enclosing function, constructor, lambda, block, `for` and `catch`, declared before `at`.
+    pub fn locals(&mut self, lang: Lang, src: &[u8], at: usize) -> Vec<Local> {
+        let parser = match lang {
+            Lang::Kotlin => &mut self.kotlin,
+            Lang::Java => &mut self.java,
+        };
+        let Some(tree) = parser.parse(src, None) else { return Vec::new() };
+        let Some(mut node) = tree.root_node().descendant_for_byte_range(at, at) else { return Vec::new() };
+        let text = |n: Node| std::str::from_utf8(&src[n.byte_range()]).unwrap_or("").to_string();
+        let mut out = Vec::new();
+        let mut push = |name: Node, ty: Option<Node>| {
+            let p = name.start_position();
+            out.push(Local { name: text(name), line: p.row as u32, col: p.column as u32, ty: ty.map(text).unwrap_or_default() });
+        };
+        // Declaration lists reached from a scope node; nested scopes are not entered.
+        let lists = ["function_value_parameters", "class_parameters", "primary_constructor", "lambda_parameters", "formal_parameters", "statements", "multi_variable_declaration", "inferred_parameters", "catch_formal_parameter", "resource_specification"];
+        while let Some(parent) = node.parent() {
+            let mut stack: Vec<Node> = {
+                let mut c = parent.walk();
+                parent.named_children(&mut c).collect()
+            };
+            while let Some(ch) = stack.pop() {
+                if ch.start_byte() >= at && !matches!(ch.kind(), "function_value_parameters" | "formal_parameters" | "lambda_parameters") {
+                    continue;
+                }
+                match ch.kind() {
+                    // Kotlin
+                    "parameter" | "class_parameter" | "variable_declaration" => {
+                        if let Some(id) = child_of_kind(ch, "identifier") {
+                            let ty = { let mut c = ch.walk(); ch.named_children(&mut c).find(|t| t.kind() != "identifier" && t.kind() != "modifiers" && t.kind() != "parameter_modifiers" && !t.kind().ends_with("literal") && t.end_byte() <= ch.end_byte() && t.start_byte() > id.start_byte()) };
+                            push(id, ty.filter(|t| matches!(t.kind(), "user_type" | "nullable_type" | "function_type" | "parenthesized_type")));
+                        }
+                    }
+                    // `val row = TextView(this)`: a constructor call gives the type.
+                    "property_declaration"
+                        if lang == Lang::Kotlin
+                            && let Some(vd) = child_of_kind(ch, "variable_declaration")
+                            && let Some(id) = child_of_kind(vd, "identifier")
+                            && vd.named_child_count() == 1 =>
+                    {
+                        let callee = child_of_kind(ch, "call_expression").and_then(|c| c.named_child(0)).filter(|f| f.kind() == "identifier" && text(*f).starts_with(|c: char| c.is_ascii_uppercase()));
+                        push(id, callee);
+                    }
+                    "property_declaration" | "for_statement" | "catch_block" if lang == Lang::Kotlin => {
+                        let mut c = ch.walk();
+                        stack.extend(ch.named_children(&mut c).filter(|k| matches!(k.kind(), "variable_declaration" | "multi_variable_declaration")));
+                        if ch.kind() == "catch_block"
+                            && let Some(id) = child_of_kind(ch, "identifier")
+                        {
+                            push(id, None);
+                        }
+                    }
+                    // Java
+                    "formal_parameter" | "catch_formal_parameter" | "enhanced_for_statement" | "spread_parameter" => {
+                        if let Some(id) = ch.child_by_field_name("name") {
+                            push(id, ch.child_by_field_name("type").or_else(|| child_of_kind(ch, "catch_type")));
+                        } else if ch.kind() == "spread_parameter"
+                            && let Some(d) = child_of_kind(ch, "variable_declarator")
+                            && let Some(id) = d.child_by_field_name("name")
+                        {
+                            push(id, None);
+                        }
+                    }
+                    "local_variable_declaration" | "resource" => {
+                        let ty = ch.child_by_field_name("type");
+                        let mut c = ch.walk();
+                        let decls: Vec<Node> = ch.children_by_field_name("declarator", &mut c).collect();
+                        for d in decls {
+                            if let Some(id) = d.child_by_field_name("name") {
+                                push(id, ty);
+                            }
+                        }
+                        if let Some(id) = ch.child_by_field_name("name") {
+                            push(id, ty);
+                        }
+                    }
+                    "identifier" if parent.kind() == "lambda_expression" && ch.end_byte() <= at => push(ch, None),
+                    k if lists.contains(&k) || (k == "catch_clause" && lang == Lang::Java) => {
+                        let mut c = ch.walk();
+                        stack.extend(ch.named_children(&mut c));
+                    }
+                    _ => {}
+                }
+            }
+            node = parent;
+        }
+        out
     }
 }
 
@@ -441,7 +579,7 @@ mod tests {
 
     fn row(d: &Decl) -> String {
         let c = if d.container.is_empty() { String::new() } else { format!("{}.", d.container) };
-        let r = if d.receiver.is_empty() { String::new() } else { format!(" recv={}", d.receiver) };
+        let r = if d.receiver.is_empty() || d.kind.is_type() { String::new() } else { format!(" recv={}", d.receiver) };
         format!("{} {c}{} [{}]{r} @{}:{}", d.kind.as_str(), d.name, d.sig, d.line, d.col)
     }
 
@@ -560,6 +698,36 @@ public final class Greeter<T extends Comparable<T>> extends Base implements Runn
         assert_eq!(vis("x"), Vis::Package);
         assert_eq!(vis("call"), Vis::Public);
         assert_eq!(vis("LIMIT"), Vis::Public);
+    }
+
+    #[test]
+    fn locals_in_scope() {
+        let src = "class C(val p: Int, q: String) {\n    fun f(a: Bundle?, b: Int) {\n        val x = 1\n        val row = TextView(this)\n        val y: List<Int> = listOf()\n        list.forEach { item -> use(item) }\n        for (i in 0..3) { use(i) }\n        val late = 2\n    }\n}\n";
+        let mut ps = Parsers::new();
+        let at = |needle: &str| src.find(needle).unwrap();
+        let names = |v: Vec<Local>| v.into_iter().map(|l| format!("{}:{}", l.name, l.ty)).collect::<Vec<_>>();
+        let got = names(ps.locals(Lang::Kotlin, src.as_bytes(), at("use(item)") + 4));
+        for want in ["item:", "x:", "row:TextView", "y:List<Int>", "a:Bundle?", "b:Int", "p:Int", "q:String"] {
+            assert!(got.contains(&want.to_string()), "{want} in {got:?}");
+        }
+        assert!(!got.iter().any(|g| g.starts_with("late") || g.starts_with("i:")), "{got:?}");
+        assert!(names(ps.locals(Lang::Kotlin, src.as_bytes(), at("use(i)") + 4)).contains(&"i:".to_string()));
+        let j = "class G {\n  void f(String who, int n) {\n    int k = n;\n    for (String s : list) { use(s); }\n    try { } catch (Exception e) { use(e); }\n    run(z -> use(z));\n  }\n}\n";
+        let got = names(ps.locals(Lang::Java, j.as_bytes(), j.find("use(s)").unwrap() + 4));
+        for want in ["s:String", "k:int", "who:String", "n:int"] {
+            assert!(got.contains(&want.to_string()), "{want} in {got:?}");
+        }
+        assert!(names(ps.locals(Lang::Java, j.as_bytes(), j.find("use(e)").unwrap() + 4)).contains(&"e:Exception".to_string()));
+        assert!(names(ps.locals(Lang::Java, j.as_bytes(), j.find("use(z)").unwrap() + 4)).iter().any(|g| g.starts_with("z:")));
+    }
+
+    #[test]
+    fn supertypes_as_written() {
+        let p = parse(Lang::Kotlin, "class A : Base<Int>(1), pkg.Iface, Other by d\n");
+        assert_eq!(p.decls[0].receiver, "Base,pkg.Iface,Other");
+        let p = parse(Lang::Java, "class A extends Base<T> implements I, x.J {}\ninterface K extends L {}\n");
+        assert_eq!(p.decls[0].receiver, "Base,I,x.J");
+        assert_eq!(p.decls[1].receiver, "L");
     }
 
     #[test]

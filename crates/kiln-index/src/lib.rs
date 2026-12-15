@@ -112,7 +112,6 @@ pub struct Index {
     units: Vec<Unit>,
     sources_cache: Option<PathBuf>,
     dirty: bool,
-    parsers: source::Parsers,
     pub report: OpenReport,
 }
 
@@ -206,7 +205,7 @@ impl Index {
         roots.sort();
         let key = fnv(&roots.iter().map(|r| r.as_bytes()).collect::<Vec<_>>());
         let sources_cache = cache_root.as_ref().map(|c| c.join(format!("{key:016x}")).join("sources.bin"));
-        let mut ix = Index { units: Vec::new(), sources_cache, dirty: false, parsers: source::Parsers::new(), report: OpenReport::default() };
+        let mut ix = Index { units: Vec::new(), sources_cache, dirty: false, report: OpenReport::default() };
 
         let t = Instant::now();
         let cached = ix.sources_cache.as_ref().and_then(|p| fs::read(p).ok()).and_then(|b| Table::from_bytes(&b));
@@ -234,12 +233,9 @@ impl Index {
             ix.dirty = true;
         }
         let parsed = par_map(&todo, threads, |(p, st)| {
-            thread_local! {
-                static PARSERS: std::cell::RefCell<source::Parsers> = std::cell::RefCell::new(source::Parsers::new());
-            }
             let text = fs::read(p).ok()?;
             let lang = Lang::of(p)?;
-            Some((PARSERS.with(|ps| ps.borrow_mut().parse(lang, &text)), st.unwrap_or_default()))
+            Some((with_parsers(|ps| ps.parse(lang, &text)), st.unwrap_or_default()))
         });
         for ((p, _), parsed) in todo.iter().zip(parsed) {
             let ps = p.to_string_lossy();
@@ -302,7 +298,7 @@ impl Index {
         let Some(lang) = Lang::of(path) else { return false };
         let Ok(text) = fs::read(path) else { return self.file_deleted(path) };
         let st = stat(path).unwrap_or_default();
-        let parsed = self.parsers.parse(lang, &text);
+        let parsed = with_parsers(|p| p.parse(lang, &text));
         if let Some(id) = self.source_file(path) {
             self.units[0].table.kill_file(id);
         }
@@ -527,8 +523,8 @@ impl Index {
 
     /// `name`'s declarations as seen from `file`: imports, the file itself, its package, star
     /// imports, the default imports, and last any declaration of that name. A dotted name
-    /// (`Greeter.greet`, `android.util.Log`) resolves its head the same way, then members.
-    /// `text` is the file's unsaved text, if any.
+    /// (`Greeter.greet`, `android.util.Log`) resolves its head the same way, then members
+    /// (inherited ones too). `text` is the file's unsaved text, if any.
     pub fn definition(&self, name: &str, file: &Path, text: Option<&str>) -> Vec<Hit> {
         let text = match text {
             Some(t) => t.to_string(),
@@ -536,36 +532,13 @@ impl Index {
         };
         let ctx = FileCtx::parse(&text, Lang::of(file).unwrap_or(Lang::Kotlin));
         let segs: Vec<&str> = name.split('.').filter(|s| !s.is_empty()).collect();
-        if segs.is_empty() {
-            return Vec::new();
-        }
-        if segs.len() > 1 {
-            for k in (1..=segs.len()).rev() {
-                let head = self.by_fqn(&segs[..k].join("."));
-                if !head.is_empty() {
-                    let found = self.members(head, &segs[k..]);
-                    if !found.is_empty() {
-                        let via = if k == segs.len() { "fqn" } else { "member" };
-                        return found.into_iter().map(|(u, i)| self.hit(u, i, Some(via))).collect();
-                    }
-                }
-            }
-        }
-        let (head, via) = self.resolve_simple(segs[0], file, &ctx);
-        if segs.len() == 1 {
-            return head.into_iter().map(|(u, i)| self.hit(u, i, Some(via))).collect();
-        }
-        let found = self.members(head, &segs[1..]);
-        if !found.is_empty() {
-            return found.into_iter().map(|(u, i)| self.hit(u, i, Some("member"))).collect();
-        }
-        // The qualifier is a variable or call we cannot type: fall back to the last name.
-        let (last, via) = self.resolve_simple(segs[segs.len() - 1], file, &ctx);
-        last.into_iter().map(|(u, i)| self.hit(u, i, Some(via))).collect()
+        self.resolve(&segs, file, &ctx, None, false)
     }
 
-    /// The identifier at a 0-based line and byte column of `file`, with its dotted qualifier,
-    /// resolved by [`Index::definition`].
+    /// The identifier at a 0-based line and byte column of `file`, with its dotted qualifier.
+    /// Over [`Index::definition`] it also knows the position: parameters and local variables in
+    /// scope (and a qualifier that is one, through its declared type), members inherited by the
+    /// enclosing class, and `super.`.
     pub fn definition_at(&self, file: &Path, text: Option<&str>, line: u32, col: u32) -> Vec<Hit> {
         let owned;
         let text = match text {
@@ -575,25 +548,110 @@ impl Index {
                 &owned
             }
         };
-        let Some(name) = text.lines().nth(line as usize).and_then(|l| name_at(l, col as usize)) else { return Vec::new() };
-        self.definition(&name, file, Some(text))
+        let Some(l) = text.split_inclusive('\n').nth(line as usize) else { return Vec::new() };
+        let Some((name, sup)) = name_at(l, col as usize) else { return Vec::new() };
+        let at = text.split_inclusive('\n').take(line as usize).map(str::len).sum::<usize>() + col as usize;
+        let lang = Lang::of(file).unwrap_or(Lang::Kotlin);
+        let ctx = FileCtx::parse(text, lang);
+        let segs: Vec<&str> = name.split('.').filter(|s| !s.is_empty()).collect();
+        let Some(&head) = segs.first() else { return Vec::new() };
+        if !sup {
+            let locals = with_parsers(|p| p.locals(lang, text.as_bytes(), at));
+            if let Some(local) = locals.iter().find(|l| l.name == head) {
+                if segs.len() == 1 {
+                    let path = file.to_string_lossy().into_owned();
+                    return vec![Hit {
+                        name: local.name.clone(),
+                        kind: "local",
+                        fqn: local.name.clone(),
+                        pkg: String::new(),
+                        container: String::new(),
+                        sig: local.ty.clone(),
+                        receiver: String::new(),
+                        vis: "local",
+                        path,
+                        line: Some(local.line),
+                        col: Some(local.col),
+                        library: false,
+                        via: Some("local"),
+                        source: "index",
+                    }];
+                }
+                // `bundle.getString`: the local's declared type, then its members.
+                let ty: String = local.ty.trim_end_matches('?').split('<').next().unwrap_or("").to_string();
+                if !ty.is_empty() {
+                    let tsegs: Vec<&str> = ty.split('.').collect();
+                    let types: Vec<_> = self.resolve_ids(&tsegs, file, &ctx, None, false).0.into_iter().filter(|&(u, i)| self.sym(u, i).kind.is_type()).collect();
+                    let found = self.members(types, &segs[1..]);
+                    if !found.is_empty() {
+                        return found.into_iter().map(|(u, i)| self.hit(u, i, Some("member"))).collect();
+                    }
+                }
+            }
+        }
+        let enclosing = self.source_file(file).and_then(|fid| {
+            let t = &self.units[0].table;
+            let f = t.files[fid as usize];
+            (f.first..f.first + f.count)
+                .filter(|&i| {
+                    let s = &t.syms[i as usize];
+                    s.kind.is_type() && (s.start as usize) <= at && at < s.end as usize
+                })
+                .max_by_key(|&i| t.syms[i as usize].start)
+                .map(|i| (0, i))
+        });
+        self.resolve(&segs, file, &ctx, enclosing, sup)
     }
 
-    /// Members named `rest[0]`, `rest[1]`, … of `heads`, also through a companion object.
+    fn sym(&self, u: usize, i: u32) -> &table::Sym {
+        &self.units[u].table.syms[i as usize]
+    }
+
+    fn resolve(&self, segs: &[&str], file: &Path, ctx: &FileCtx, enclosing: Option<(usize, u32)>, sup: bool) -> Vec<Hit> {
+        let (ids, via) = self.resolve_ids(segs, file, ctx, enclosing, sup);
+        ids.into_iter().map(|(u, i)| self.hit(u, i, Some(via))).collect()
+    }
+
+    fn resolve_ids(&self, segs: &[&str], file: &Path, ctx: &FileCtx, enclosing: Option<(usize, u32)>, sup: bool) -> (Vec<(usize, u32)>, &'static str) {
+        let Some(&head) = segs.first() else { return (Vec::new(), "name") };
+        if segs.len() > 1 && !sup {
+            for k in (1..=segs.len()).rev() {
+                let found = self.by_fqn(&segs[..k].join("."));
+                if !found.is_empty() {
+                    let found = self.members(found, &segs[k..]);
+                    if !found.is_empty() {
+                        return (found, if k == segs.len() { "fqn" } else { "member" });
+                    }
+                }
+            }
+        }
+        let (found, via) = self.resolve_simple(head, file, ctx, enclosing, sup);
+        if segs.len() == 1 {
+            return (found, via);
+        }
+        let found = self.members(found, &segs[1..]);
+        if !found.is_empty() {
+            return (found, "member");
+        }
+        // The qualifier is a variable or call we cannot type: fall back to the last name.
+        self.resolve_simple(segs[segs.len() - 1], file, ctx, None, false)
+    }
+
+    /// Members named `rest[0]`, `rest[1]`, … of `heads` (or of their supertypes), also through a
+    /// companion object.
     fn members(&self, mut cur: Vec<(usize, u32)>, rest: &[&str]) -> Vec<(usize, u32)> {
         for seg in rest {
-            let owners: HashSet<String> = cur.iter().map(|&(u, i)| self.fqn_of(u, i)).collect();
-            cur = self
-                .named(seg)
-                .into_iter()
-                .filter(|&(u, i)| {
-                    let t = &self.units[u].table;
-                    let s = &t.syms[i as usize];
-                    let (pkg, cont) = (t.strs.get(s.pkg), t.strs.get(s.container));
-                    let owner = if pkg.is_empty() { cont.to_string() } else { format!("{pkg}.{cont}") };
-                    owners.contains(&owner) || owner.strip_suffix(".Companion").is_some_and(|o| owners.contains(o))
-                })
-                .collect();
+            let find = |name: &str| {
+                let direct = self.own_members(&cur, name);
+                if direct.is_empty() { self.inherited(&cur, name) } else { direct }
+            };
+            let mut found = find(seg);
+            // Kotlin reads a Java getter as a property: `view.visibility` is `getVisibility()`.
+            if found.is_empty() && seg.starts_with(|c: char| c.is_ascii_lowercase()) {
+                let cap = format!("{}{}", seg[..1].to_ascii_uppercase(), &seg[1..]);
+                found = ["get", "is", "set"].iter().map(|p| find(&format!("{p}{cap}"))).find(|v| !v.is_empty()).unwrap_or_default();
+            }
+            cur = found;
             if cur.is_empty() {
                 break;
             }
@@ -601,7 +659,71 @@ impl Index {
         cur
     }
 
-    fn resolve_simple(&self, name: &str, file: &Path, ctx: &FileCtx) -> (Vec<(usize, u32)>, &'static str) {
+    fn own_members(&self, owners: &[(usize, u32)], name: &str) -> Vec<(usize, u32)> {
+        let owners: HashSet<String> = owners.iter().map(|&(u, i)| self.fqn_of(u, i)).collect();
+        self.named(name)
+            .into_iter()
+            .filter(|&(u, i)| {
+                let t = &self.units[u].table;
+                let s = &t.syms[i as usize];
+                let (pkg, cont) = (t.strs.get(s.pkg), t.strs.get(s.container));
+                let owner = if pkg.is_empty() { cont.to_string() } else { format!("{pkg}.{cont}") };
+                owners.contains(&owner) || owner.strip_suffix(".Companion").is_some_and(|o| owners.contains(o))
+            })
+            .collect()
+    }
+
+    /// A class's direct supertypes: from a jar, the names its class file gives; from source, the
+    /// names as written, resolved from the declaring file. Plus the implicit root
+    /// (`java.lang.Object`, or `kotlin.Any` for Kotlin source).
+    fn supertypes(&self, u: usize, i: u32) -> Vec<(usize, u32)> {
+        let t = &self.units[u].table;
+        let s = &t.syms[i as usize];
+        let names: Vec<&str> = t.strs.get(s.receiver).split(',').filter(|n| !n.is_empty()).collect();
+        let types = |v: Vec<(usize, u32)>| v.into_iter().filter(|&(u, i)| self.sym(u, i).kind.is_type()).collect::<Vec<_>>();
+        let mut out = Vec::new();
+        let root = if self.units[u].lib {
+            "java.lang.Object"
+        } else {
+            let path = PathBuf::from(t.files.get(s.file as usize).map_or("", |f| t.strs.get(f.path)));
+            let lang = Lang::of(&path).unwrap_or(Lang::Kotlin);
+            let ctx = FileCtx::parse(&fs::read_to_string(&path).unwrap_or_default(), lang);
+            for n in &names {
+                let segs: Vec<&str> = n.split('.').collect();
+                out.extend(types(self.resolve_ids(&segs, &path, &ctx, None, false).0));
+            }
+            if lang == Lang::Kotlin { "kotlin.Any" } else { "java.lang.Object" }
+        };
+        if self.units[u].lib {
+            for n in &names {
+                out.extend(types(self.by_fqn(n)));
+            }
+        }
+        if self.fqn_of(u, i) != root {
+            out.extend(types(self.by_fqn(root)));
+        }
+        out
+    }
+
+    /// Members named `name` of the nearest supertypes of `classes` that declare one.
+    fn inherited(&self, classes: &[(usize, u32)], name: &str) -> Vec<(usize, u32)> {
+        let mut seen: HashSet<(usize, u32)> = classes.iter().copied().collect();
+        let mut level: Vec<(usize, u32)> = classes.iter().flat_map(|&(u, i)| self.supertypes(u, i)).filter(|c| seen.insert(*c)).collect();
+        // ponytail: 64 classes at most; Android's deepest chains are about 10 levels.
+        while !level.is_empty() && seen.len() < 64 {
+            let found = self.own_members(&level, name);
+            if !found.is_empty() {
+                return found;
+            }
+            level = level.iter().flat_map(|&(u, i)| self.supertypes(u, i)).filter(|c| seen.insert(*c)).collect();
+        }
+        Vec::new()
+    }
+
+    fn resolve_simple(&self, name: &str, file: &Path, ctx: &FileCtx, enclosing: Option<(usize, u32)>, sup: bool) -> (Vec<(usize, u32)>, &'static str) {
+        if let (Some(c), true) = (enclosing, sup) {
+            return (self.inherited(&[c], name), "inherited");
+        }
         for imp in ctx.imports.iter().filter(|i| !i.star) {
             let last = imp.path.rsplit('.').next().unwrap_or(&imp.path);
             if imp.alias.as_deref() == Some(name) || (imp.alias.is_none() && last == name) {
@@ -612,16 +734,22 @@ impl Index {
             }
         }
         let all = self.named(name);
-        if all.is_empty() {
-            return (all, "name");
-        }
-        let sym = |u: usize, i: u32| &self.units[u].table.syms[i as usize];
+        let sym = |u: usize, i: u32| self.sym(u, i);
         let s = |u: usize, id: u32| self.units[u].table.strs.get(id);
         if let Some(fid) = self.source_file(file) {
             let here: Vec<_> = all.iter().copied().filter(|&(u, i)| u == 0 && sym(u, i).file == fid).collect();
             if !here.is_empty() {
                 return (self.prefer_types(here), "file");
             }
+        }
+        if let Some(c) = enclosing {
+            let up = self.inherited(&[c], name);
+            if !up.is_empty() {
+                return (up, "inherited");
+            }
+        }
+        if all.is_empty() {
+            return (all, "name");
         }
         let top_in = |pkgs: &[&str]| -> Vec<(usize, u32)> {
             all.iter().copied().filter(|&(u, i)| s(u, sym(u, i).container).is_empty() && pkgs.contains(&s(u, sym(u, i).pkg))).collect()
@@ -640,9 +768,12 @@ impl Index {
         if !star.is_empty() {
             return (self.prefer_types(star), "star-import");
         }
-        let defaults = top_in(ctx.lang.default_imports());
-        if !defaults.is_empty() {
-            return (self.prefer_types(defaults), "default-import");
+        // In order: Kotlin's `kotlin.String` comes before `java.lang.String`.
+        for pkg in ctx.lang.default_imports() {
+            let found = top_in(&[pkg]);
+            if !found.is_empty() {
+                return (self.prefer_types(found), "default-import");
+            }
         }
         let mut all = self.prefer_types(all);
         all.sort_by_key(|&(u, _)| self.units[u].lib);
@@ -703,7 +834,7 @@ impl Index {
         let mut units = vec![Unit { lib: false, table: Table::new() }];
         units[0].table.rebuild();
         units.push(Unit { lib: true, table: t });
-        Index { units, sources_cache: None, dirty: false, parsers: source::Parsers::new(), report: OpenReport::default() }
+        Index { units, sources_cache: None, dirty: false, report: OpenReport::default() }
     }
 
     /// `n` live symbols picked by a seeded generator (project symbols only, or any), for benches.
@@ -764,9 +895,10 @@ fn hump_match(name: &[u8], segs: &[&[u8]]) -> bool {
     })
 }
 
-/// The identifier around byte `col` of `line`, with any `a.b.` qualifier before it (`this.` and
-/// `super.` dropped). None when the column is not on an identifier.
-fn name_at(line: &str, col: usize) -> Option<String> {
+/// The identifier around byte `col` of `line`, with any `a.b.` qualifier before it, and whether
+/// that qualifier was `super.` (`this.` and `super.` are dropped). None when the column is not on
+/// an identifier.
+fn name_at(line: &str, col: usize) -> Option<(String, bool)> {
     let b = line.as_bytes();
     let id = |c: u8| c.is_ascii_alphanumeric() || c == b'_' || c >= 0x80;
     if !b.get(col).is_some_and(|&c| id(c)) {
@@ -781,10 +913,18 @@ fn name_at(line: &str, col: usize) -> Option<String> {
         e += 1;
     }
     let mut name = line.get(s..e)?.trim_start_matches('.');
+    let sup = name.starts_with("super.");
     for p in ["this.", "super."] {
         name = name.strip_prefix(p).unwrap_or(name);
     }
-    (!name.is_empty() && !name.starts_with(|c: char| c.is_ascii_digit())).then(|| name.to_string())
+    (!name.is_empty() && !name.starts_with(|c: char| c.is_ascii_digit())).then(|| (name.to_string(), sup))
+}
+
+fn with_parsers<R>(f: impl FnOnce(&mut source::Parsers) -> R) -> R {
+    thread_local! {
+        static PARSERS: std::cell::RefCell<source::Parsers> = std::cell::RefCell::new(source::Parsers::new());
+    }
+    PARSERS.with(|p| f(&mut p.borrow_mut()))
 }
 
 impl Lang {
@@ -865,7 +1005,8 @@ fn load_jar(jar: &Path, cache_root: Option<&Path>, threads: usize) -> Result<(Ta
     let classes = classfile::archive_par(&bytes, &mut errors, threads)?;
     let mut t = Table::new();
     t.add_file(&ps, mtime, size, "", &[]);
-    for c in &classes {
+    let builtins = jar.file_name().is_some_and(|n| n.to_string_lossy().starts_with("kotlin-stdlib")).then(classfile::kotlin_builtins);
+    for c in classes.iter().chain(builtins.iter().flatten()) {
         for d in &c.decls {
             t.add_sym(0, &c.pkg, d);
         }

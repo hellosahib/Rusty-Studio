@@ -380,6 +380,12 @@ fn references(text: &str, java: bool, decls: &std::collections::HashSet<(u32, u3
                 }
                 i += 1;
                 prev.clear();
+            } else if c.is_ascii_digit() {
+                // A number with its suffix: `0L`, `0x1F`, `1.5f`.
+                while i < b.len() && (b[i].is_ascii_alphanumeric() || b[i] == b'_' || (b[i] == b'.' && b.get(i + 1).is_some_and(u8::is_ascii_digit))) {
+                    i += 1;
+                }
+                prev.clear();
             } else if c.is_ascii_alphabetic() || c == b'_' {
                 let s = i;
                 while i < b.len() && (b[i].is_ascii_alphanumeric() || b[i] == b'_') {
@@ -407,9 +413,14 @@ fn references(text: &str, java: bool, decls: &std::collections::HashSet<(u32, u3
 
 /// The class and member a definition answer names: "android.util.Log.i" from a kotlin-lsp
 /// library location (a path inside a jar or a decompiled copy), with the member taken from the
-/// reference's own name when the location is a class file.
-fn lsp_target(uri: &str) -> String {
+/// reference's own name when the location is a class file. A built-in (`Int`) is answered with
+/// its package's `.kotlin_builtins` file: that is the package plus the name.
+fn lsp_target(uri: &str, name: &str) -> String {
     let path = uri.split_once("!/").map_or(uri, |x| x.1);
+    if path.ends_with(".kotlin_builtins") {
+        let pkg = path.rsplit_once('/').map_or("", |x| x.0);
+        return format!("{}.{name}", pkg.trim_start_matches('/').replace('/', "."));
+    }
     let path = path.trim_end_matches(".class").trim_end_matches(".java").trim_end_matches(".kt");
     path.trim_start_matches('/').replace(['/', '$'], ".")
 }
@@ -484,23 +495,30 @@ fn agree(root: &Path, log: Option<&Path>) -> anyhow::Result<()> {
             None => Box::new(std::io::sink()),
         };
         let (mut top, mut any, mut miss, mut wrong, mut lsp_none, mut both_none) = (0, 0, 0, 0, 0, 0);
+        let mut index_ms = Vec::new();
         for (f, text, l, col, w) in &refs {
             let line = text.lines().nth(*l as usize).unwrap_or("");
             let pos = kiln_lsp::Pos { line: *l, character: kiln_lsp::utf16_col(line, *col as usize) };
             let lsp = c.definition(&kiln_lsp::file_uri(f), pos, Duration::from_secs(30)).unwrap_or_default();
+            let t = Instant::now();
             let hits = ix.definition_at(f, Some(text), *l, *col);
+            index_ms.push(t.elapsed().as_secs_f64() * 1e3);
             let lsp_key = lsp.first().map(|loc| match kiln_lsp::uri_path(&loc.uri).filter(|p| p.starts_with(root) || files.contains(p)) {
                 Some(p) => format!("{}:{}", p.display(), loc.range.start.line),
-                None => lsp_target(&loc.uri),
+                None => lsp_target(&loc.uri, w),
             });
             let key = |h: &kiln_index::Hit| match h.line {
                 Some(line) => format!("{}:{line}", h.path),
                 None => h.fqn.clone(),
             };
-            // A library class location names the class; the reference's name picks the member.
+            // A library class location names the class; the reference's name picks the member. A
+            // top-level library function lives in its file facade (`kotlin.StandardKt`).
             let same = |h: &kiln_index::Hit, k: &str| {
                 let hk = key(h);
-                hk == k || (h.library && (hk == format!("{k}.{w}") || h.fqn.strip_suffix(&format!(".{}", h.name)) == Some(k) && h.name == *w || k.ends_with(&format!(".{}", h.fqn))))
+                // Kotlin's `view.text` is the getter `getText` in the same class file.
+                let accessor = ["get", "is", "set"].iter().any(|p| h.name.strip_prefix(p).is_some_and(|r| r.len() == w.len() && r[..1].eq_ignore_ascii_case(&w[..1]) && r[1..] == w[1..]));
+                let facade = h.container.is_empty() && h.name == *w && k.strip_prefix(&format!("{}.", h.pkg)).is_some_and(|c| c.ends_with("Kt") && !c.contains('.'));
+                hk == k || (h.library && (hk == format!("{k}.{w}") || h.fqn.strip_suffix(&format!(".{}", h.name)) == Some(k) && (h.name == *w || accessor) || k.ends_with(&format!(".{}", h.fqn)) || facade))
             };
             let verdict = match (&lsp_key, hits.is_empty()) {
                 (None, true) => {
@@ -547,6 +565,7 @@ fn agree(root: &Path, log: Option<&Path>) -> anyhow::Result<()> {
             pctf(top),
             pctf(any)
         );
+        println!("index definition at a position: {}", pct(index_ms));
         let gone = c.shutdown();
         println!("kotlin-lsp shut down: {}", if gone { "gone" } else { "STILL RUNNING" });
         Ok(())
@@ -591,7 +610,10 @@ mod tests {
         let j = "class G { static String greet(String who) { return who; } }\n";
         let got: Vec<String> = references(j, true, &Default::default()).into_iter().map(|r| r.2).collect();
         assert_eq!(got, ["String", "String", "who"]);
-        assert_eq!(lsp_target("jar:///sdk/android.jar!/android/util/Log.class"), "android.util.Log");
+        let got: Vec<String> = references("val t = 0L + 0x1F + 1.5f + a1\n", false, &Default::default()).into_iter().map(|r| r.2).collect();
+        assert_eq!(got, ["a1"]);
+        assert_eq!(lsp_target("jar:///sdk/android.jar!/android/util/Log.class", "i"), "android.util.Log");
+        assert_eq!(lsp_target("jar:///k/kotlin-stdlib.jar!/kotlin/kotlin.kotlin_builtins", "Int"), "kotlin.Int");
     }
 
     #[test]
