@@ -252,6 +252,106 @@ two daemon samples were taken at different points, so they are not comparable. K
 Found here and fixed in 2109ef5: with an included build, every KILN-TASK line was
 printed twice (the trace listener registered once per build of the composite).
 
+### G6, AGP 8 and 9
+
+**Passed.** The sync init script, the trace init script and `android describe` all work on AGP
+8.13.0 and 9.3.2. No Tooling API helper is needed. The runs were on 2026-12-15, 12:39–12:48, at
+the same time as another session's editor timings (G0, G5), so the times are indicative only.
+
+Setup:
+- Throwaway copies of `fixtures/multi` and `fixtures/convention`, one per AGP version. Every
+  Kiln step used `--offline` and Android Studio's JBR 21, the JDK `kiln env` picks.
+- **AGP 8.13.0 copies:** unchanged (Gradle 9.0.0).
+- **AGP 9.3.2 copies:** only the AGP version was changed, plus two changes that AGP 9 requires:
+  - **Gradle 9.5.0.** AGP 9.3.2 refuses older versions: "Minimum supported Gradle version is
+    9.5.0". It rejected 9.4.0, and it also rejected 9.5.0-milestone-7, the newest version
+    already cached here.
+  - **`org.jetbrains.kotlin.android` removed from `multi`'s `:app`.** AGP 9 fails to configure
+    a module that applies it, because Kotlin is now built in. The root build still declares the
+    plugin with `apply false`, which keeps Kotlin 2.2.20 on the build classpath.
+  - `convention` needed no other change. Its Java convention plugin compiles against AGP 9's
+    `ApplicationExtension` as it is.
+
+| Fixture | AGP / Gradle | Sync (`kiln sync`) | `android describe` | Debug assemble (`kiln build`) | Trace |
+|---|---|---|---|---|---|
+| multi | 8.13.0 / 9.0.0 | OK. 5.7 s on an already-running daemon; 2.1 s warm | OK in 4.9 s: `:app`, 4 variants, freeDebug APK listed | OK: `app-free-debug.apk` in 2.5 s; 0.7 s on configuration-cache reuse | 70 tasks, all unique; one KILN-DAEMON line |
+| multi | 9.3.2 / 9.5.0 | OK. 13.7 s with a new daemon; 1.8 s warm | OK in 4.6 s, same output | OK after one online build (below): 1.1 s; 0.7 s on reuse | 65 tasks, all unique; one KILN-DAEMON line |
+| convention (included build-logic) | 8.13.0 / 9.0.0 | OK. 3.1 s; 1.7 s warm | OK in 3.2 s: `:app`, debug and release | OK: `app-debug.apk` in 2.2 s; 0.7 s on reuse | 47 tasks (42 on reuse), all unique; one KILN-DAEMON line |
+| convention (included build-logic) | 9.3.2 / 9.5.0 | OK. 19.7 s with a cold build-logic; 2.0 s warm | OK in 2.7 s, same output | OK. Offline first, through Kiln's retry without the configuration cache; after one online build, 0.8 s, and 0.6 s on reuse | 47 tasks (42 on reuse), all unique; one KILN-DAEMON line |
+
+- **The model Kiln reads is the same on both AGP versions.**
+  - Apps: `:app` APPLICATION, with `dev.kiln.multi` or `dev.kiln.convention`.
+  - Variants: multi has freeDebug, paidDebug, freeRelease and paidRelease (application IDs
+    `dev.kiln.multi.free` and `dev.kiln.multi`); convention has debug and release.
+  - `:core` is a LIBRARY with debug and release; minSdk is 26 everywhere.
+  - Tasks: the assemble and bundle task names are the same.
+  - Dumps: all four (BasicAndroidProject, AndroidProject, AndroidDsl, Versions) are written for
+    every module, with no KILN-MODEL-ERROR.
+  - Versions.json: `model_producer` goes from 16 ("AGP 8.13") to 23 (labelled "AGP 9.1" on 9.3.2);
+    `minimum_model_consumer` stays at 66.1.
+  - Dump sizes for `:app`: AndroidProject 100 KB → 77 KB, BasicAndroidProject 222 KB → 191 KB.
+- **`kiln deps --variant freeDebug` works on both.** That is the reflective
+  `kilnDumpDependencies` task with its `ModelBuilderParameter` proxy, Kiln's most fragile Gradle
+  code, and it gave no errors. On AGP 9 the tree also shows `kotlin-stdlib` under the Java
+  `:core`: AGP 9's built-in Kotlin adds it.
+- **Trace.** The build logs were checked for both a fresh configuration-cache entry and a reused
+  one. Each has one KILN-DAEMON line and no task path printed twice. That includes the composite
+  build on Gradle 9.5.0, where the duplicate bug once lived.
+- **Two artifacts were missing offline on AGP 9.** The owner approved the downloads, so each was
+  fetched by one online `kiln build`, and every offline run after that succeeded:
+  - **multi's assemble failed offline.** `aapt2:9.3.2-15703166` for macOS was not in the cache.
+    So no AGP 9.3.2 project had been built on this Mac before (Gradle 9.5.0 was not here either). I could not
+    confirm an earlier Kiln run on nowinandroid at 9.3.2: the G2 section above records 9.0.0.
+  - **convention's assemble succeeded offline, but without the configuration cache.** Storing the
+    cache needed `kotlin-build-tools-impl:2.2.10` for AGP 9's built-in Kotlin. Kotlin 2.2.10 is
+    AGP 9.3.2's default Kotlin version, and the app is Java-only. The build failed with the
+    configuration cache, and Kiln's "configuration cache rejected, retried without" retry built
+    the APK.
+
+Downloads, all approved by the owner for this gate:
+
+| What | From | Size |
+|---|---|---|
+| `gradle-9.5.0-bin.zip` (via the wrapper) | services.gradle.org | 140,319,124 bytes (151 MB unpacked in `~/.gradle/wrapper/dists`) |
+| `com.android.tools.build:aapt2:9.3.2-15703166` (osx jar and pom) | Google Maven | 4,464,298 bytes |
+| Kotlin 2.2.10: `kotlin-compiler-embeddable` (56.3 MB), `kotlin-daemon-embeddable`, `kotlin-build-tools-impl`, `kotlin-scripting-{common,jvm,compiler-embeddable,compiler-impl-embeddable}`, `kotlin-script-runtime` (16 files) | Maven Central | 57,885,903 bytes |
+
+Warnings and deprecations. I ran Kiln's two init scripts by hand with `--warning-mode all`: the
+sync tasks, `kilnDumpDependencies`, and an assemble with the configuration cache. These are the
+warnings that predict AGP 10 and Gradle 10 breakage:
+- **Kiln's init scripts: none.** There was nothing on Gradle 9.0.0 with AGP 8.13, and nothing on
+  Gradle 9.5.0 with AGP 9.3.2. Gradle wrote no problems report for those runs.
+- **`android describe`'s own script, on both Gradle 9.0.0 and 9.5.0:**
+  - It warns 4 times on `:app:dumpAndroidProjectModel`: "Invocation of Task.project at execution
+    time has been deprecated. This will fail with an error in Gradle 10." It is not tied to AGP.
+  - On Gradle 10, the fallback the spec names would break before Kiln's own script would.
+  - It also leaves `.gradle/init.gradle.kts` and `app/build/*.json` in the project.
+- **Kiln's script has the same weak spot, but Gradle doesn't flag it:**
+  - It reads the Project at execution time through a captured reference, not `Task.project`.
+  - It uses the internal `ProjectInternal.services`.
+  - `kilnDumpDependencies` reflects on a Gradle-internal field.
+  - None of this works with the configuration cache, which Gradle says will become its only
+    mode.
+  - AGP 10 is not the risk. The risk is a Gradle that drops non-configuration-cache builds;
+    that would need the Tooling API helper.
+- **From AGP 9 itself, all about the project, not Kiln:**
+  - "The option setting 'android.useAndroidX=false' is deprecated … It will be removed in
+    version 10.0 of the Android Gradle plugin". It applies to both fixtures; `kiln new` writes
+    `true`.
+  - The kotlin-android hard error and the Gradle 9.5.0 minimum, above.
+  - `kiln new`'s templates (AGP 8.13.0, Gradle 9.0.0, kotlin-android applied) need both changes
+    before they can move to AGP 9.
+
+Processes:
+- AGP 8 runs: they reused a Gradle 9.0.0 daemon that was already running before this work, as
+  `kiln build` does. It was not started by this gate and was left alone.
+- Daemons this gate started, all stopped by pid at the end:
+  - Gradle 9.4.0 and 9.5.0-milestone-7 daemons, from the rejected attempts.
+  - The Gradle 9.5.0 daemon.
+  - One Kotlin compile daemon.
+- `android describe` reused the running daemons. `pgrep` then showed only the pre-existing
+  daemon. The scratch copies were deleted.
+
 ### Kiln's own memory
 
 | Measure | Before | After | Spec target |
@@ -306,7 +406,8 @@ printed twice (the trace listener registered once per build of the composite).
   MCP (M1); tracing; a thin editor shell (M2: rope buffer, atomic save, tree-sitter Kotlin
   highlighting, file tree, console).
 - **Not built, by milestone:**
-  - **M0 gates.** None run: G0 editor spike, G1 kotlin-lsp, G2 vs Studio, G5 index, G6 AGP 9.
+  - **M0 gates.** None run: G0 editor spike, G1 kotlin-lsp, G2 vs Studio, G5 index. (G6 AGP 9 has
+    since run and passed; see "G6, AGP 8 and 9" above.)
   - **M1.**
     - The fake adb, fake gradlew and scripted LSP used for testing.
     - Emulator gRPC (see Q1).
