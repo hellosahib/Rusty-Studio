@@ -70,17 +70,18 @@ impl Editor {
 
     /// Reopen a session's tabs; files that are gone are skipped.
     pub fn restore_tabs(&mut self, tabs: &[TabState], active: usize, window: &mut Window, cx: &mut Context<Self>) {
-        let want = tabs.get(active).map(|t| t.path.clone());
         for t in tabs.iter().filter(|t| t.path.is_file()) {
             self.open(&t.path, Some((t.line, t.col)), window, cx);
-            if let Some(tab) = self.tabs.last_mut().filter(|tab| tab.buf.path == t.path) {
+        }
+        // Opening switches tabs, which records each one's scroll before anything is laid out:
+        // set the saved tops afterwards, and show the active one's.
+        for t in tabs {
+            if let Some(tab) = self.tabs.iter_mut().find(|tab| tab.buf.path == t.path) {
                 tab.top = t.top;
             }
         }
-        if let Some(ix) = want.and_then(|p| self.tabs.iter().position(|t| t.buf.path == p)) {
-            self.activate(ix);
-        }
-        // After opening, the list would centre the last cursor; show the saved top instead.
+        let want = tabs.get(active).and_then(|w| self.tabs.iter().position(|t| t.buf.path == w.path));
+        self.active = want.unwrap_or(self.tabs.len().saturating_sub(1));
         if let Some(t) = self.tabs.get(self.active) {
             self.scroll.scroll_to_item(t.top, ScrollStrategy::Top);
         }
@@ -119,5 +120,94 @@ impl Editor {
             b.select_all();
             b.insert(text);
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::theme::{Palette, Theme};
+    use gpui::{Entity, Focusable, IntoElement, Render, div, prelude::*};
+
+    struct Host(Entity<Editor>);
+
+    impl Render for Host {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().size_full().flex().flex_col().child(self.0.clone())
+        }
+    }
+
+    fn files(name: &str) -> (PathBuf, Vec<PathBuf>) {
+        let dir = std::env::temp_dir().join(format!("kiln-app-{name}-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let text: String = (0..300).map(|i| format!("val line{i} = {i}\n")).collect();
+        let paths: Vec<PathBuf> = ["A.kt", "B.kt", "C.kt"].iter().map(|f| dir.join(f)).collect();
+        for p in &paths {
+            std::fs::write(p, &text).unwrap();
+        }
+        (dir, paths)
+    }
+
+    /// Each tab gets its own cursor and first visible line back, and the saved active tab (not
+    /// the last opened) is the one showing.
+    #[gpui::test]
+    fn tabs_restore_cursor_and_scroll(cx: &mut gpui::TestAppContext) {
+        let (dir, p) = files("tabs-restore");
+        cx.update(|cx| cx.set_global(Theme(Palette::light())));
+        let ed = cx.new(|cx| Editor::new(dir.clone(), cx));
+        let (_host, cx) = cx.add_window_view(|_, _| Host(ed.clone()));
+        let saved = vec![
+            TabState { path: p[0].clone(), line: 120, col: 4, top: 100 },
+            TabState { path: dir.join("gone.kt"), ..Default::default() },
+            TabState { path: p[1].clone(), line: 210, col: 2, top: 200 },
+            TabState { path: p[2].clone(), line: 5, col: 1, top: 0 },
+        ];
+        ed.update_in(cx, |ed, w, cx| ed.restore_tabs(&saved, 0, w, cx));
+        cx.run_until_parked();
+        let (tabs, active) = ed.read_with(cx, |ed, _| ed.tab_states());
+        assert_eq!(active, 0);
+        let want: Vec<TabState> = [0, 2, 3].iter().map(|&i| saved[i].clone()).collect();
+        assert_eq!(tabs, want);
+        // Switching tabs keeps each one's scroll.
+        ed.update(cx, |ed, cx| {
+            ed.activate(1);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert_eq!(ed.read_with(cx, |ed, _| ed.tab_states().0[1].top), 200);
+        ed.update(cx, |ed, cx| {
+            ed.activate(0);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert_eq!(ed.read_with(cx, |ed, _| ed.tab_states().0), want);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Losing the window keeps focus where it was (so selections stay painted, in the inactive
+    /// grey) for both the editor and a one-line field.
+    #[gpui::test]
+    fn inactive_window_keeps_focus(cx: &mut gpui::TestAppContext) {
+        let (dir, p) = files("inactive");
+        cx.update(|cx| cx.set_global(Theme(Palette::light())));
+        let ed = cx.new(|cx| Editor::new(dir.clone(), cx));
+        let (_host, cx) = cx.add_window_view(|_, _| Host(ed.clone()));
+        ed.update_in(cx, |ed, w, cx| ed.open(&p[0], None, w, cx));
+        cx.run_until_parked();
+        let state = |cx: &mut gpui::VisualTestContext| cx.update(|w, cx| (w.is_window_active(), ed.focus_handle(cx).is_focused(w)));
+        cx.update(|w, _| w.activate_window());
+        cx.run_until_parked();
+        assert_eq!(state(cx), (true, true));
+        cx.deactivate_window();
+        assert_eq!(state(cx), (false, true));
+        assert_eq!(Palette::light().selection(false), Palette::light().sel_inactive);
+        // The find bar's query field.
+        ed.update_in(cx, |ed, w, cx| ed.find(w, cx));
+        cx.run_until_parked();
+        let field = |cx: &mut gpui::VisualTestContext| cx.update(|w, cx| ed.focus_handle(cx).contains_focused(w, cx) && !ed.focus_handle(cx).is_focused(w));
+        assert!(field(cx));
+        cx.deactivate_window();
+        assert!(field(cx));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

@@ -752,6 +752,7 @@ impl Workspace {
 
     fn drain(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if TERM.load(Ordering::Relaxed) {
+            self.persist_term(cx);
             cx.quit();
             return;
         }

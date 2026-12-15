@@ -88,6 +88,22 @@ impl Journal {
         Ok(())
     }
 
+    /// Write every dirty buffer now (Kiln is being terminated).
+    pub fn flush(&mut self, now: Instant, dirty: &[(PathBuf, u64)], text: impl Fn(&Path) -> Option<String>) -> io::Result<()> {
+        self.seen = dirty.to_vec();
+        self.changed_at = Some(now.checked_sub(DELAY).unwrap_or(now));
+        self.tick(now, dirty, text)
+    }
+
+    /// Treat an entry left by an earlier run as this run's (its text was restored into a
+    /// buffer), so saving the buffer or a clean quit removes it.
+    pub fn adopt(&mut self, path: &Path) {
+        if !self.written.iter().any(|(p, _)| p == path) {
+            // No buffer has this version, so the next tick rewrites it.
+            self.written.push((path.to_path_buf(), u64::MAX));
+        }
+    }
+
     /// Remove `path`'s entry (Discard, or the buffer was saved).
     pub fn discard(&mut self, path: &Path) -> io::Result<()> {
         self.written.retain(|(p, _)| p != path);
@@ -160,8 +176,13 @@ mod tests {
         assert_eq!(j.pending().len(), 1);
         j.clear();
         assert_eq!(j.pending().len(), 1);
-        j.discard(&b).unwrap();
+        // Adopted (restored) entries go with a clean quit; a flush writes without waiting.
+        j.adopt(&b);
+        j.clear();
         assert!(j.pending().is_empty() && !dir(&base, &root).exists());
+        j.flush(s(9000), &[(a.clone(), 7)], text).unwrap();
+        assert_eq!(j.pending().len(), 1);
+        j.discard(&a).unwrap();
         let _ = fs::remove_dir_all(&base);
     }
 }

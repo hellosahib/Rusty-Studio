@@ -111,6 +111,17 @@ impl Workspace {
         }
     }
 
+    /// SIGTERM or SIGINT: not the user's quit, so unsaved buffers are journalled at once and kept.
+    pub(super) fn persist_term(&mut self, cx: &Context<Self>) {
+        if let (Some(mut j), Some(ed)) = (self.journal.take(), &self.editor) {
+            let ed = ed.read(cx);
+            if let Err(e) = j.flush(Instant::now(), &ed.dirty(), |p| ed.text_of(p)) {
+                eprintln!("kiln-app: crash journal: {e}");
+            }
+        }
+        self.save_session(cx);
+    }
+
     /// Clean quit, or another project opens: this run's journal entries go, the session stays.
     pub(super) fn persist_close(&mut self, cx: &Context<Self>) {
         self.save_session(cx);
@@ -125,7 +136,10 @@ impl Workspace {
         }
         let e = self.recovered.remove(ix);
         if restore {
-            // The entry stays on disk until the buffer is saved.
+            // The entry stays on disk until the buffer is saved (or a clean quit).
+            if let Some(j) = &mut self.journal {
+                j.adopt(&e.path);
+            }
             if let Some(ed) = &self.editor {
                 ed.update(cx, |ed, cx| ed.restore_text(&e.path, &e.text, window, cx));
             }
