@@ -420,10 +420,15 @@ impl Services {
         let ctx = self.ctx.clone().ok_or("The project is still opening")?;
         let cli = preview::cli(&ctx.env).ok_or("Android CLI not found")?;
         let job = preview::job(&ctx.project.root, &cli, &ctx.env.java_home, &key.1, &module, variant.as_deref());
-        let (line, tx) = (job.line(), self.tx.clone());
+        let (line, tx, daemon) = (job.line(), self.tx.clone(), self.daemon.clone());
         thread::spawn(move || {
             let t0 = Instant::now();
-            let res = preview::run(&ctx.env, &ctx.sup, &job, &pid).and_then(|png| decode_preview(&png));
+            let mut started = Vec::new();
+            let res = preview::run(&ctx.env, &ctx.sup, &job, &pid, &mut started).and_then(|png| decode_preview(&png));
+            // A Gradle daemon the render started is this project's, stopped with it like a build's.
+            if let Some(&d) = started.iter().find(|&&p| kiln_proc::has_arg(p, "org.gradle.launcher.daemon.bootstrap.GradleDaemon")) {
+                let _ = daemon.compare_exchange(0, d, Ordering::Relaxed, Ordering::Relaxed);
+            }
             eprintln!("kiln-app: preview {} rendered in {:.1} s: {}", key.1, t0.elapsed().as_secs_f64(), if res.is_ok() { "ok" } else { "failed" });
             let _ = tx.send(Ev::Preview(key, res, true));
         });
@@ -440,9 +445,15 @@ impl Services {
         });
     }
 
-    /// The Android CLI's renderer is downloaded (always, under `--mock`).
-    pub fn preview_renderer(&self) -> bool {
-        self.mock.is_some() || kiln_android::preview::renderer_present(Path::new(&std::env::var_os("HOME").unwrap_or_default()))
+    /// Whether previews can render. Err says why not (still opening, no Android CLI); Ok(false):
+    /// the CLI's renderer is not downloaded yet. Always Ok(true) under `--mock`.
+    pub fn preview_ready(&self) -> Result<bool, String> {
+        if self.mock.is_some() {
+            return Ok(true);
+        }
+        let ctx = self.ctx.as_ref().ok_or("The project is still opening")?;
+        kiln_android::preview::cli(&ctx.env).ok_or("Android CLI not found")?;
+        Ok(kiln_android::preview::renderer_present(Path::new(&std::env::var_os("HOME").unwrap_or_default())))
     }
 
     pub fn avds(&self) {

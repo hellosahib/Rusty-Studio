@@ -93,9 +93,10 @@ pub fn latest_png(out: &Path, fqn: &str) -> Option<PathBuf> {
 }
 
 /// Run `job` through the supervisor (`Kind::Preview`) and wait for it. `pid` holds the child's
-/// pid while it runs (0 otherwise), so its window can stop it. Ok is the PNG; Err is the first
-/// compiler error line (`e: file:///…:line:col message`), else the CLI's error.
-pub fn run(env: &Env, sup: &Supervisor, job: &Job, pid: &AtomicU32) -> Result<PathBuf, String> {
+/// pid while it runs (0 otherwise), so its window can stop it; `daemons` gets the Gradle and
+/// Kotlin daemons it started (adopted into the ledger). Ok is the PNG; Err is the first compiler
+/// error line (`e: file:///…:line:col message`), else the CLI's error.
+pub fn run(env: &Env, sup: &Supervisor, job: &Job, pid: &AtomicU32, daemons: &mut Vec<u32>) -> Result<PathBuf, String> {
     let (rx, mut child) = {
         // stdout and stderr share one pipe, as the feasibility run read them.
         let (r, w) = std::io::pipe().map_err(|e| e.to_string())?;
@@ -109,7 +110,7 @@ pub fn run(env: &Env, sup: &Supervisor, job: &Job, pid: &AtomicU32) -> Result<Pa
     };
     let me = child.id();
     pid.store(me, Ordering::Relaxed);
-    let (mut text, mut exited_at, mut daemons) = (String::new(), None::<Instant>, Vec::new());
+    let (mut text, mut exited_at) = (String::new(), None::<Instant>);
     loop {
         match rx.recv_timeout(Duration::from_millis(200)) {
             Ok(line) => {
@@ -120,7 +121,7 @@ pub fn run(env: &Env, sup: &Supervisor, job: &Job, pid: &AtomicU32) -> Result<Pa
             Err(mpsc::RecvTimeoutError::Disconnected) => break,
             Err(mpsc::RecvTimeoutError::Timeout) => {}
         }
-        adopt_daemons(sup, me, &mut daemons);
+        adopt_daemons(sup, me, daemons);
         // A daemon that inherited the pipe must not keep the render "running".
         let gone = child.try_wait().ok().flatten().is_some() || kiln_proc::start_time(me).is_none();
         if gone && exited_at.get_or_insert_with(Instant::now).elapsed() > Duration::from_secs(1) {
@@ -310,7 +311,7 @@ mod tests {
             sup.forget(child.id());
             Err("listed".into())
         } else {
-            run(&env, &sup, &j, &pid)
+            run(&env, &sup, &j, &pid, &mut Vec::new())
         };
         let secs = t.elapsed().as_secs_f64();
         done.store(true, Ordering::Relaxed);

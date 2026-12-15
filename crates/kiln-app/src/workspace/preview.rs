@@ -343,8 +343,17 @@ impl Workspace {
 
     fn preview_start(&mut self, key: Key, cx: &mut Context<Self>) {
         self.preview.queued = None;
-        if self.preview.renderer.is_none() {
-            self.preview.renderer = Some(self.services.preview_renderer());
+        // The CLI first: without it there is nothing to download a renderer for.
+        match self.services.preview_ready() {
+            Ok(present) => {
+                self.preview.blocked = None;
+                // A click on Download counts as present: the render downloads it.
+                self.preview.renderer = Some(self.preview.renderer == Some(true) || present);
+            }
+            Err(why) => {
+                self.preview.blocked = Some(why);
+                return cx.notify();
+            }
         }
         if self.preview.renderer == Some(false) {
             return cx.notify(); // the tab asks before the first (300 MB) download
@@ -689,7 +698,7 @@ mod tests {
         let (tx, rx) = std::sync::mpsc::channel();
         let mut services = Services::new(None, tx);
         services.ctx = Some(Arc::new(kiln_android::Ctx::open(&root, sup.clone()).unwrap()));
-        assert!(services.preview_renderer(), "the renderer is not downloaded: this would download it");
+        assert_eq!(services.preview_ready(), Ok(true), "no CLI, or the renderer is not downloaded (a render would download it)");
         let file = root.join("app/src/main/java/com/example/previewprobe/MainActivity.kt");
         let original = std::fs::read_to_string(&file).unwrap();
         let fqns = previews(&file, &original);
