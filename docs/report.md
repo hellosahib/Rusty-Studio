@@ -179,8 +179,24 @@ android/nowinandroid at 7d45eae4 (AGP 9.0.0, Gradle 9.2.1, 35 modules), Studio o
 - Studio Preview cannot sync nowinandroid HEAD (AGP 9.3.2): its ceiling is 9.2.0-alpha07, and
   the sync failed after 4 m 24 s. Kiln has no AGP ceiling of its own; the Gradle model decides.
 - Kiln could not open nowinandroid at all before the P0 fix (the app module was guessed from
-  build-file text, and nowinandroid applies AGP through convention plugins). Kiln rows follow
-  once that fix merges.
+  build-file text, and nowinandroid applies AGP through convention plugins).
+
+nowinandroid at 7d45eae4 (AGP 9.0.0, Gradle 9.4.0), Kiln.app from 66f4dd3, under load:
+
+| | Kiln | Studio |
+|---|---|---|
+| Open to project shown | 0.25 s (62 tree rows); services ready 1.37 s; no auto-sync, stale banner | about 2 m 27 s to ready (sync and indexing) |
+| Cold sync, no daemon, warm caches | 37.3 s (`kiln sync`, CLI 122 MB RSS) | 2 m 5 s |
+| Warm sync | 3.4–3.9 s; 3.5 s after a build-file edit | 43.6 s |
+| In-app Sync Now from the stale banner | 8.6 s | n/a |
+| IDE process RSS | 105 MB | 4.1–4.4 GB |
+| Gradle daemon RSS | 2.5 GB | 1.2–1.6 GB |
+
+The project's gradle.properties sets the daemon heap (`-Xmx4g -Xms4g`) for both IDEs, and the
+two daemon samples were taken at different points, so they are not comparable. Kiln found
+`:app` and `:app-nia-catalog` as application modules and picked `:app` with `demoDebug`.
+Found here and fixed in 2109ef5: with an included build, every KILN-TASK line was
+printed twice (the trace listener registered once per build of the composite).
 
 ### Kiln's own memory
 
