@@ -20,7 +20,7 @@ enum Cmd {
     Status,
     CheckFake,
     Install { name: String, yes: bool },
-    Bench { server: String, file: PathBuf, at: Option<(u32, usize)> },
+    Bench { server: String, file: PathBuf, at: Option<(u32, usize)>, heap: Option<u32> },
     FakeServer(Vec<String>),
 }
 
@@ -78,6 +78,10 @@ fn parse(mut a: Vec<String>) -> Result<Cmd, String> {
             }
         }
     };
+    let heap = match take_opt(&mut a, "--heap")? {
+        None => None,
+        Some(s) => Some(s.parse::<u32>().map_err(|_| format!("--heap wants megabytes (0: the server's own default), got `{s}`"))?),
+    };
     if let Some(opt) = a.iter().find(|x| x.starts_with('-')) {
         return Err(format!("unknown option {opt}"));
     }
@@ -87,14 +91,14 @@ fn parse(mut a: Vec<String>) -> Result<Cmd, String> {
         ["check"] if is_fake => Cmd::CheckFake,
         ["check"] => return Err("only `lsp check --fake` exists so far".into()),
         ["install", name] => Cmd::Install { name: name.to_string(), yes },
-        ["bench", server, file] => Cmd::Bench { server: server.to_string(), file: file.into(), at },
+        ["bench", server, file] => Cmd::Bench { server: server.to_string(), file: file.into(), at, heap },
         _ => return Err(format!("unknown command `lsp {}`", pos.join(" "))),
     };
     if yes && !matches!(cmd, Cmd::Install { .. }) {
         return Err("--yes only applies to `lsp install`".into());
     }
-    if at.is_some() && !matches!(cmd, Cmd::Bench { .. }) {
-        return Err("--at only applies to `lsp bench`".into());
+    if (at.is_some() || heap.is_some()) && !matches!(cmd, Cmd::Bench { .. }) {
+        return Err("--at and --heap only apply to `lsp bench`".into());
     }
     Ok(cmd)
 }
@@ -111,7 +115,7 @@ fn run(cmd: Cmd, root: &Path) -> anyhow::Result<bool> {
         Cmd::Status => status(root),
         Cmd::CheckFake => check_fake(),
         Cmd::Install { name, yes } => install(&name, yes),
-        Cmd::Bench { server, file, at } => bench(&server, &file, at, root),
+        Cmd::Bench { server, file, at, heap } => bench(&server, &file, at, heap, root),
         Cmd::FakeServer(_) => unreachable!("handled in dispatch"),
     }
 }
@@ -262,14 +266,20 @@ fn bench_pos(text: &str, at: Option<(u32, usize)>) -> Option<Pos> {
 }
 
 /// Cold start to first diagnostics, 3 hovers, 3 completions, settled memory, then shutdown.
-fn bench(name: &str, file: &Path, at: Option<(u32, usize)>, root: &Path) -> anyhow::Result<bool> {
+fn bench(name: &str, file: &Path, at: Option<(u32, usize)>, heap: Option<u32>, root: &Path) -> anyhow::Result<bool> {
     let server = Server::from_name(name).with_context(|| format!("unknown server `{name}` (jdtls, kotlin-lsp)"))?;
     let file = file.canonicalize().with_context(|| format!("{}", file.display()))?;
     let text = std::fs::read_to_string(&file)?;
     let pos = bench_pos(&text, at).context("no position: pass --at LINE:COL")?;
     let (jdk, major) = project_jdk(root).context("no project JDK (kiln env)")?;
-    let spec = servers::spec(server, root, &servers::servers_dir(), (&jdk, major))?;
-    println!("{} on {}  at {}:{}", name, file.display(), pos.line + 1, pos.character + 1);
+    let java = (server == Server::Jdtls).then(|| servers::java_project(&java_modules(root)));
+    if let Some(j) = &java {
+        println!("model feed: {} source root(s), {} jar(s)", j.source_paths.len(), j.libraries.len());
+    }
+    let launch = servers::Launch { heap_mb: heap, java, trigger: Some(file.clone()) };
+    let spec = servers::spec_with(server, root, &servers::servers_dir(), (&jdk, major), &launch)?;
+    let heap_arg = spec.args.iter().chain(spec.env.iter().map(|(_, v)| v)).find(|a| a.contains("-Xmx")).cloned();
+    println!("{} on {}  at {}:{}  heap {}", name, file.display(), pos.line + 1, pos.character + 1, heap_arg.as_deref().unwrap_or("server default"));
     let sup = Arc::new(Supervisor::open(lsp_ledger())?);
     let r = (|| {
         let t0 = Instant::now();
@@ -279,12 +289,15 @@ fn bench(name: &str, file: &Path, at: Option<(u32, usize)>, root: &Path) -> anyh
         let rx = c.take_events().context("events")?;
         let uri = kiln_lsp::file_uri(&file);
         c.did_open(&uri, server.language_id(), 1, &text);
-        let n = wait_for(&rx, Duration::from_secs(600), |e| match e {
-            Event::Diagnostics { uri: u, diagnostics, .. } if *u == uri => Some(diagnostics.len()),
+        let d = wait_for(&rx, Duration::from_secs(600), |e| match e {
+            Event::Diagnostics { uri: u, diagnostics, .. } if *u == uri => Some(diagnostics.clone()),
             _ => None,
         })
         .with_context(|| format!("waiting for diagnostics; stderr: {}", c.stderr_tail().join("\n")))?;
-        println!("first diagnostics     {}  from spawn, {n} item(s)", ms(t0));
+        println!("first diagnostics     {}  from spawn, {} item(s)", ms(t0), d.len());
+        for x in d.iter().take(3) {
+            println!("  {}:{} {}", x.range.start.line + 1, x.range.start.character + 1, x.message.lines().next().unwrap_or(""));
+        }
         let timeout = Duration::from_secs(60);
         for i in 1..=3 {
             let t = Instant::now();
@@ -311,6 +324,21 @@ fn bench(name: &str, file: &Path, at: Option<(u32, usize)>, root: &Path) -> anyh
     r
 }
 
+/// Each synced module's default variant and its source roots, for jdtls (kiln-app does the same).
+fn java_modules(root: &Path) -> Vec<servers::JavaModule> {
+    let Some(model) = kiln_android::sync::state(root).1 else { return Vec::new() };
+    model
+        .modules
+        .iter()
+        .filter_map(|m| {
+            let v = m.default_variant()?;
+            // AGP's default layout: <module>/src/main/AndroidManifest.xml.
+            let dir = m.manifest.as_deref().and_then(|p| p.ancestors().nth(3)).map(Path::to_path_buf)?;
+            Some(servers::JavaModule { dir, variant: v.name.clone(), sources: m.variant_sources(v).into_iter().map(Path::to_path_buf).collect() })
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -329,9 +357,12 @@ mod tests {
         assert!(p("lsp status --yes").is_err());
         assert_eq!(
             p("lsp bench jdtls A.java --at 3:7"),
-            Ok(Cmd::Bench { server: "jdtls".into(), file: "A.java".into(), at: Some((3, 7)) })
+            Ok(Cmd::Bench { server: "jdtls".into(), file: "A.java".into(), at: Some((3, 7)), heap: None })
         );
         assert!(p("lsp bench jdtls A.java --at 0:1").is_err());
+        assert!(matches!(p("lsp bench kotlin-lsp A.kt --heap 0"), Ok(Cmd::Bench { heap: Some(0), .. })));
+        assert!(p("lsp bench kotlin-lsp A.kt --heap 1g").is_err());
+        assert!(p("lsp status --heap 1").is_err());
         assert_eq!(p("lsp fake-server s.json"), Ok(Cmd::FakeServer(vec!["s.json".into()])));
     }
 

@@ -138,69 +138,166 @@ pub fn jdk25(dir: &Path) -> Option<PathBuf> {
     })
 }
 
-/// The launch command for `server` on the project at `root`.
+/// Kiln's heap caps (spec "LSP client": JVM servers get an explicit -Xmx). kotlin-lsp's own
+/// vmoptions file says -Xmx2048m; jdtls has none (the JVM takes a quarter of RAM).
+pub const KOTLIN_LSP_HEAP_MB: u32 = 1536;
+pub const JDTLS_HEAP_MB: u32 = 768;
+
+/// Source roots and jars from Kiln's synced model, so jdtls imports nothing itself.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct JavaProject {
+    pub source_paths: Vec<PathBuf>,
+    pub libraries: Vec<PathBuf>,
+}
+
+/// One module of the model as jdtls needs it: its folder, the variant to follow, and that
+/// variant's source roots.
+#[derive(Clone, Debug, PartialEq)]
+pub struct JavaModule {
+    pub dir: PathBuf,
+    pub variant: String,
+    pub sources: Vec<PathBuf>,
+}
+
+/// The variant's source roots plus, from the AGP model dumps Kiln's sync writes to
+/// `<module>/build/kiln/`, its generated source folders, `bootClasspath` (android.jar of the
+/// compile SDK) and class folders' jars (R.jar). Folders that do not exist yet are kept: jdtls
+/// picks them up once a build makes them.
+/// ponytail: no library classpath (AARs, Maven jars) until the model carries one.
+pub fn java_project(modules: &[JavaModule]) -> JavaProject {
+    let mut p = JavaProject::default();
+    let read = |f: &Path| -> Value { fs::read(f).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or(Value::Null) };
+    let paths = |v: &Value| -> Vec<PathBuf> {
+        v.as_array().into_iter().flatten().filter_map(|f| f["absolutePath"].as_str().map(PathBuf::from)).collect()
+    };
+    let push = |list: &mut Vec<PathBuf>, x: PathBuf| {
+        if !list.contains(&x) {
+            list.push(x);
+        }
+    };
+    for m in modules {
+        for s in &m.sources {
+            push(&mut p.source_paths, s.clone());
+        }
+        let dumps = m.dir.join("build/kiln");
+        for jar in paths(&read(&dumps.join("BasicAndroidProject.json"))["bootClasspath"]) {
+            push(&mut p.libraries, jar);
+        }
+        let android = read(&dumps.join("AndroidProject.json"));
+        let Some(v) = android["variants"].as_array().into_iter().flatten().find(|v| v["name"] == m.variant.as_str()) else {
+            continue;
+        };
+        for g in paths(&v["mainArtifact"]["generatedSourceFolders"]) {
+            push(&mut p.source_paths, g);
+        }
+        for c in paths(&v["mainArtifact"]["classesFolders"]).into_iter().filter(|c| c.extension().is_some_and(|e| e == "jar")) {
+            push(&mut p.libraries, c);
+        }
+    }
+    p
+}
+
+/// How to launch: `heap_mb` None is Kiln's cap, Some(0) the server's own default; `java` feeds
+/// jdtls; `trigger` is the file whose open started the server.
+#[derive(Clone, Debug, Default)]
+pub struct Launch {
+    pub heap_mb: Option<u32>,
+    pub java: Option<JavaProject>,
+    pub trigger: Option<PathBuf>,
+}
+
+/// The launch command for `server` on the project at `root`, with Kiln's defaults.
 pub fn spec(server: Server, root: &Path, dir: &Path, project_jdk: (&Path, u32)) -> anyhow::Result<ServerSpec> {
+    spec_with(server, root, dir, project_jdk, &Launch::default())
+}
+
+pub fn spec_with(server: Server, root: &Path, dir: &Path, project_jdk: (&Path, u32), launch: &Launch) -> anyhow::Result<ServerSpec> {
     let home = dir.join(server.artifact().dir_name());
     let Some(files) = launch_files(server, &home) else {
         bail!("{} is not installed in {}", server.artifact().dir_name(), dir.display())
     };
-    let jdk = jdk25(dir).context("no JDK 25 to run the server: `kiln lsp install jdk`")?;
     let (jdk_home, jdk_major) = project_jdk;
+    let heap = |default: u32| match launch.heap_mb {
+        None => Some(default),
+        Some(0) => None,
+        Some(n) => Some(n),
+    };
     Ok(match server {
         Server::Jdtls => {
+            let jdk = jdk25(dir).context("no JDK 25 to run the server: `kiln lsp install jdk`")?;
             let [launcher, config] = files;
             let data = dir.join("jdtls-data").join(format!("{:016x}", fnv1a(root.as_os_str().as_encoded_bytes())));
             let runtime = format!("JavaSE-{jdk_major}");
+            let java = launch.java.clone().unwrap_or_default();
+            // jdtls's own docs (vscode-java settings): sourcePaths are relative to the workspace
+            // folder; referencedLibraries take absolute paths or globs.
+            let rel = |p: &PathBuf| p.strip_prefix(root).map_or_else(|_| path_str(p), |r| path_str(r));
             let settings = json!({"java": {
                 "configuration": {"runtimes": [{"name": runtime, "path": jdk_home, "default": true}]},
-                "import": {"gradle": {"java": {"home": jdk_home}}},
+                // Kiln's model feeds the project: no Buildship import, no Gradle daemon.
+                "import": {"gradle": {"enabled": false}, "maven": {"enabled": false}},
+                "project": {
+                    "sourcePaths": java.source_paths.iter().map(rel).collect::<Vec<_>>(),
+                    "referencedLibraries": java.libraries.iter().map(|p| path_str(p)).collect::<Vec<_>>(),
+                },
             }});
+            let mut init = json!({"settings": settings});
+            if let Some(t) = &launch.trigger {
+                init["triggerFiles"] = json!([crate::file_uri(t)]);
+            }
+            let mut args: Vec<String> = [
+                "-Declipse.application=org.eclipse.jdt.ls.core.id1",
+                "-Dosgi.bundles.defaultStartLevel=4",
+                "-Declipse.product=org.eclipse.jdt.ls.core.product",
+                "-Xms64m",
+                // Periodic G1 cycles hand idle heap back to the OS.
+                "-XX:+UseG1GC",
+                "-XX:G1PeriodicGCInterval=30000",
+                "--add-modules=ALL-SYSTEM",
+                "--add-opens",
+                "java.base/java.util=ALL-UNNAMED",
+                "--add-opens",
+                "java.base/java.lang=ALL-UNNAMED",
+            ]
+            .map(String::from)
+            .into();
+            args.extend(heap(JDTLS_HEAP_MB).map(|mb| format!("-Xmx{mb}m")));
+            args.extend(["-jar".into(), path_str(&launcher), "-configuration".into(), path_str(&config), "-data".into(), path_str(&data)]);
             ServerSpec {
                 name: "jdtls".into(),
                 program: jdk.join("bin/java"),
-                args: [
-                    "-Declipse.application=org.eclipse.jdt.ls.core.id1",
-                    "-Dosgi.bundles.defaultStartLevel=4",
-                    "-Declipse.product=org.eclipse.jdt.ls.core.product",
-                    // Modest heap; periodic G1 cycles hand idle heap back to the OS.
-                    "-Xms64m",
-                    "-Xmx768m",
-                    "-XX:+UseG1GC",
-                    "-XX:G1PeriodicGCInterval=30000",
-                    "--add-modules=ALL-SYSTEM",
-                    "--add-opens",
-                    "java.base/java.util=ALL-UNNAMED",
-                    "--add-opens",
-                    "java.base/java.lang=ALL-UNNAMED",
-                    "-jar",
-                ]
-                .into_iter()
-                .map(String::from)
-                .chain([path_str(&launcher), "-configuration".into(), path_str(&config)])
-                .chain(["-data".into(), path_str(&data)])
-                .collect(),
+                args,
                 env: vec![("JAVA_HOME".into(), path_str(&jdk))],
-                initialization_options: json!({"settings": settings}),
+                initialization_options: init,
                 settings,
             }
         }
         Server::KotlinLsp => {
             let [launcher, _] = files;
+            let mut env = vec![
+                // The launcher runs the bundled JBR 25 (product-info.json); JAVA_HOME is for the
+                // Gradle import, which honours it (release notes v271.2085: "Gradle and Maven
+                // import honor JAVA_HOME"): Kiln's project JDK, not whatever is on PATH.
+                ("JAVA_HOME".into(), path_str(jdk_home)),
+            ];
+            // `bin/intellij-server --help`: "IJ_JAVA_OPTIONS: extra JVM options for the
+            // intellij-server process", read by the launcher after its vmoptions file.
+            if let Some(mb) = heap(KOTLIN_LSP_HEAP_MB) {
+                env.push(("IJ_JAVA_OPTIONS".into(), format!("-Xmx{mb}m")));
+            }
             ServerSpec {
                 name: "kotlin-lsp".into(),
                 program: launcher,
-                // `--stdio` and `--system-path` are listed by `bin/intellij-server --help` (v262).
-                // The archive bundles its own JBR 25, which the native launcher uses; caches and
-                // indexes stay in Kiln's cache, one folder per project.
+                // `--stdio` and `--system-path` are listed by `bin/intellij-server --help`;
+                // caches and indexes stay in Kiln's cache, one folder per project.
                 args: vec![
                     "--stdio".into(),
                     "--system-path".into(),
                     path_str(&dir.join("kotlin-lsp-data").join(format!("{:016x}", fnv1a(root.as_os_str().as_encoded_bytes())))),
                 ],
-                // JAVA_HOME only in the child: it runs the server, not the project build.
-                env: vec![("JAVA_HOME".into(), path_str(&jdk))],
-                // v262 documents no setting for the project JDK: its import uses the Gradle
-                // toolchain JDK (release notes). Kiln still answers workspace/configuration.
+                env,
+                // No documented setting feeds it a model: its importers are Gradle, Maven and
+                // Bazel (jetbrains.com/help/intellij-vscode/Project-import.html).
                 initialization_options: Value::Null,
                 settings: json!({"kiln": {"projectJdk": jdk_home}}),
             }
@@ -309,9 +406,49 @@ mod tests {
         let other = spec(Server::Jdtls, Path::new("/p/other"), &d, (&jbr, 21)).unwrap();
         assert_ne!(other.args.last(), s.args.last(), "one workspace per project");
 
+        assert!(s.args.contains(&"-Xmx768m".to_string()));
+        assert_eq!(s.settings["java"]["import"]["gradle"]["enabled"], false);
+
         let k = spec(Server::KotlinLsp, Path::new("/p/app"), &d, (&jbr, 21)).unwrap();
         assert!(k.program.ends_with("kotlin-server/bin/intellij-server"));
-        assert_eq!(k.env, [("JAVA_HOME".to_string(), path_str(&jdk))]);
+        let env = |k: &ServerSpec| k.env.iter().map(|(a, b)| format!("{a}={b}")).collect::<Vec<_>>();
+        assert_eq!(env(&k), [format!("JAVA_HOME={}", jbr.display()), "IJ_JAVA_OPTIONS=-Xmx1536m".into()]);
+        let uncapped = spec_with(Server::KotlinLsp, Path::new("/p/app"), &d, (&jbr, 21), &Launch { heap_mb: Some(0), ..Default::default() }).unwrap();
+        assert_eq!(env(&uncapped).len(), 1);
+
+        // jdtls fed from the model: roots relative to the project, jars absolute.
+        let java = JavaProject { source_paths: vec!["/p/app/core/src/main/java".into()], libraries: vec!["/sdk/android.jar".into()] };
+        let launch = Launch { heap_mb: Some(512), java: Some(java), trigger: Some("/p/app/core/A.java".into()) };
+        let j = spec_with(Server::Jdtls, Path::new("/p/app"), &d, (&jbr, 21), &launch).unwrap();
+        assert_eq!(j.settings["java"]["project"]["sourcePaths"], json!(["core/src/main/java"]));
+        assert_eq!(j.settings["java"]["project"]["referencedLibraries"], json!(["/sdk/android.jar"]));
+        assert_eq!(j.initialization_options["triggerFiles"], json!(["file:///p/app/core/A.java"]));
+        assert!(j.args.contains(&"-Xmx512m".to_string()));
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn java_project_from_dumps() {
+        let d = scratch("dumps");
+        let m = d.join("core");
+        fs::create_dir_all(m.join("build/kiln")).unwrap();
+        let f = |p: &str| json!({"absolutePath": p});
+        let basic = json!({"bootClasspath": [f("/sdk/platforms/android-36/android.jar")]});
+        let android = json!({"variants": [
+            {"name": "release", "mainArtifact": {"generatedSourceFolders": [f("/gen/release")]}},
+            {"name": "debug", "mainArtifact": {
+                "generatedSourceFolders": [f("/gen/debug")],
+                "classesFolders": [f("/classes/debug"), f("/r/debug/R.jar")]}}]});
+        fs::write(m.join("build/kiln/BasicAndroidProject.json"), basic.to_string()).unwrap();
+        fs::write(m.join("build/kiln/AndroidProject.json"), android.to_string()).unwrap();
+        let src = m.join("src/main/java");
+        let mods = [
+            JavaModule { dir: m.clone(), variant: "debug".into(), sources: vec![src.clone()] },
+            JavaModule { dir: d.join("never-synced"), variant: "debug".into(), sources: vec![src.clone()] },
+        ];
+        let p = java_project(&mods);
+        assert_eq!(p.source_paths, [src, PathBuf::from("/gen/debug")]);
+        assert_eq!(p.libraries, [PathBuf::from("/sdk/platforms/android-36/android.jar"), PathBuf::from("/r/debug/R.jar")]);
         let _ = fs::remove_dir_all(&d);
     }
 
