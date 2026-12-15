@@ -5,8 +5,8 @@
 use std::ops::Range;
 
 use gpui::{
-    Bounds, Context, ElementInputHandler, EntityInputHandler, EventEmitter, FocusHandle, Pixels, SharedString, UTF16Selection,
-    Window, actions, canvas, div, prelude::*, px,
+    App, Bounds, Context, ElementInputHandler, EntityInputHandler, EventEmitter, FocusHandle, Focusable, Pixels, SharedString,
+    UTF16Selection, Window, actions, canvas, div, prelude::*, px,
 };
 
 use crate::editor::Paste;
@@ -27,6 +27,9 @@ pub fn bindings() -> Vec<gpui::KeyBinding> {
 /// Emitted on Enter.
 pub struct Submitted(pub String);
 
+/// Emitted on Escape, after the field clears (and emits an empty [`Submitted`]).
+pub struct Cancelled;
+
 pub struct LineInput {
     pub text: String,
     placeholder: SharedString,
@@ -34,6 +37,13 @@ pub struct LineInput {
 }
 
 impl EventEmitter<Submitted> for LineInput {}
+impl EventEmitter<Cancelled> for LineInput {}
+
+impl Focusable for LineInput {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
 
 impl LineInput {
     pub fn new(text: &str, placeholder: &str, cx: &mut Context<Self>) -> Self {
@@ -89,6 +99,7 @@ impl Render for LineInput {
             .on_action(cx.listener(|this, _: &Clear, _, cx| {
                 this.text.clear();
                 cx.emit(Submitted(String::new()));
+                cx.emit(Cancelled);
                 cx.notify();
             }))
             .on_action(cx.listener(|this, _: &Submit, _, cx| cx.emit(Submitted(this.text.clone()))))
