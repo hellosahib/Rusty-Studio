@@ -736,7 +736,6 @@ impl Workspace {
         true
     }
 
-    /// Load the XML schema the first time an XML file is active (it costs a ~600 KB parse).
     /// `--complete` in a .kt or .java file: ⌃Space once the index is ready, print the popup, quit.
     fn auto_complete_source(&mut self, cx: &mut Context<Self>) {
         let Some(ed) = self.editor.clone().filter(|e| self.auto.complete.is_some() && !e.read(cx).active_is_xml()) else { return };
@@ -794,6 +793,7 @@ impl Workspace {
         }
     }
 
+    /// Load the XML schema the first time an XML file is active (it costs a ~600 KB parse).
     fn maybe_load_xml(&mut self, cx: &mut Context<Self>) {
         let xml = self.editor.as_ref().is_some_and(|e| e.read(cx).active_is_xml());
         if xml && !self.xml_requested && self.services.ctx.is_some() {
