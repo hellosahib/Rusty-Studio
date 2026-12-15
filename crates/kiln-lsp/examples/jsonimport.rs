@@ -3,7 +3,8 @@
 //!
 //!   jsonimport export <jdk> <root>   Gradle import as usual, then `exportWorkspace` writes
 //!                                    <root>/workspace.json from the server's own model
-//!   jsonimport json <jdk> <root>     a server told to import <root> with the `json` build tool
+//!   jsonimport json <jdk> <root> [<dir>]   a server told to import <root> with the `json`
+//!                                    build tool, from <dir>/workspace.json (default <root>)
 //!
 //! Both open app/src/main/java/**/MainActivity.kt, print the time to first diagnostics, hover
 //! and completion on the class name, every Gradle daemon the server started (its descendants)
@@ -31,7 +32,8 @@ fn main() {
     let uri = file_uri(&root);
     if mode == "json" {
         // kotlin-vscode's initializationOptions: a build tool per folder, and the projects.
-        spec.initialization_options = json!({"buildTools": {uri.clone(): "json"}, "projects": [{"type": "json", "path": uri}], "defaultSdk": jdk});
+        let from = a.get(3).map_or(uri.clone(), |d| file_uri(&Path::new(d).canonicalize().unwrap()));
+        spec.initialization_options = json!({"buildTools": {uri.clone(): "json"}, "projects": [{"type": "json", "path": from}], "defaultSdk": jdk});
     }
     let t0 = Instant::now();
     let mut c = Client::start(spec, &root, sup.clone()).unwrap();
