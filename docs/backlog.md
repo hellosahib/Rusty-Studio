@@ -21,6 +21,21 @@ holds the open items in detail.
   checked against the CLI; custom multi-preview annotations not named `Preview…` are missed; a
   multi-image preview shows its first image only.
 - Any version's preview pack counts as the renderer being present; renders have no timeout.
+- Speed (owner: "updating preview is taking quite a time"): 9.5 s in the app after an edit
+  against about 4.0 s from the command line (3.3 s with nothing changed: 1.1 s Gradle, about 2.2 s
+  the CLI's and a fresh renderer's JVM start). Likely kotlin-lsp re-analysing the saved file at
+  the same moment; unmeasured. `render --daemon` takes an edit to 1.7 s but keeps a renderer of
+  about 440 MB until 10 minutes idle: waiting on the owner. A short delay after the save may help.
+- Previewing started a Gradle daemon (1,280 MB) and a Kotlin compile daemon (1,045 MB), both
+  stopped with the project; count them in the memory work.
+- Light and dark: `@PreviewLightDark` gives two images from one render; a toggle needs the
+  multi-image gap fixed. A dark variant of a plain `@Preview` would mean generating code: waiting
+  on the owner.
+
+## Editor
+
+- Typing inside a string literal opens class completions (HijrahEra and the like); completion
+  should not open inside strings.
 
 ## Flaky tests
 
