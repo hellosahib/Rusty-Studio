@@ -307,6 +307,7 @@ impl Editor {
     /// Open `path` with the cursor on `line` at the index's byte column (or the server's UTF-16
     /// one).
     pub(super) fn goto(&mut self, path: &Path, line: usize, col: impl Fn(&str) -> usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.hint = None;
         self.open(path, Some((line, 0)), window, cx);
         if let Some(t) = self.tabs.get_mut(self.active).filter(|t| t.buf.path == path) {
             let c = col(&t.buf.line_text(line));
@@ -349,9 +350,9 @@ impl Editor {
                             self.goto(Path::new(&s.path), line as usize, |l| crate::index::char_col(l, col), window, cx);
                         }
                         // A jar: Kiln never decompiles; say what it is.
-                        _ => self.note = Some(format!("{}  {} (library, no source) · index", s.fqn, s.sig)),
+                        _ => self.hint = Some(format!("{}  {} (library, no source) · index", s.fqn, s.sig)),
                     },
-                    None => self.note = Some("No definition found".into()),
+                    None => self.hint = Some("No definition found".into()),
                 },
                 _ => {}
             }
@@ -454,14 +455,21 @@ impl Editor {
     /// F12 or ⌘-click: ask for the definition at the cursor: the server when it is ready, else
     /// the index (which also answers when the server finds nothing).
     pub fn definition(&mut self, cx: &mut Context<Self>) {
-        let Some(at) = self.line_col() else { return };
+        let Some(at) = self.definition_at() else { return };
         self.attach();
         let first = self.index_first();
         let asked = (first && self.index_ask(Ask::Definition, at)) || self.lsp_ask(Ask::Definition, at, false) || (!first && self.index_ask(Ask::Definition, at));
-        if !asked {
-            self.note = Some("No language server for this file yet".into());
-            cx.notify();
-        }
+        self.hint = Some(if asked { "Finding definition…" } else { "No language server for this file yet" }.into());
+        cx.notify();
+    }
+
+    /// The cursor, or a selection's start when the cursor sits off a name (a Find selection
+    /// ending after `Greeter(` puts it on the `(`).
+    fn definition_at(&self) -> Option<(usize, usize)> {
+        let b = self.buf()?;
+        let at = definition_char(&b.rope, b.cursor, b.selection());
+        let line = b.rope.char_to_line(at);
+        Some((line, at - b.rope.line_to_char(line)))
     }
 
     /// The mouse is over (line, col): hover there after a rest, or at once with ⌘.
@@ -542,10 +550,10 @@ impl Editor {
                             let utf16 = loc.range.start.character;
                             self.goto(&path, loc.range.start.line as usize, |l| char_col(l, utf16), window, cx);
                         }
-                        None => self.note = Some(format!("The definition is in a library: {}", loc.uri)),
+                        None => self.hint = Some(format!("The definition is in a library: {}", loc.uri)),
                     },
                     None if on_this && self.index_ask(Ask::Definition, req.at) => {}
-                    None => self.note = Some("No definition found".into()),
+                    None => self.hint = Some("No definition found".into()),
                 },
                 _ => {}
             }
@@ -630,9 +638,31 @@ pub fn hover_popup(p: &Palette, text: &str, x: Pixels, line_h: f32) -> impl Into
     line_popup("hover-popup", x, line_h, card)
 }
 
+/// The char to ask a definition for: the cursor, unless it sits off a name (not on one, not
+/// just after one) with a selection, then the selection's start.
+fn definition_char(rope: &ropey::Rope, cursor: usize, sel: Option<std::ops::Range<usize>>) -> usize {
+    let ident = |i: usize| i < rope.len_chars() && { let c = rope.char(i); c.is_alphanumeric() || c == '_' };
+    match sel {
+        Some(r) if !ident(cursor) && !(cursor > 0 && ident(cursor - 1)) => r.start,
+        _ => cursor,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn definition_uses_a_selection_start_off_a_name() {
+        let r = ropey::Rope::from_str("val g = Greeter(1)");
+        // Find selected `Greeter(` (8..16): the cursor ends after the `(`.
+        let (start, end) = (8, 16);
+        assert_eq!(definition_char(&r, end, Some(start..end)), 16, "on `1`: a name, keep the cursor");
+        let r = ropey::Rope::from_str("val g = Greeter( 1)");
+        assert_eq!(definition_char(&r, end, Some(start..end)), start, "off a name: the selection start");
+        assert_eq!(definition_char(&r, 15, Some(8..15)), 15, "just after a name: keep it");
+        assert_eq!(definition_char(&r, 16, None), 16, "no selection: the cursor");
+    }
     use crate::theme::Theme;
     use crate::xmlcomplete::Completion;
     use gpui::size;

@@ -135,6 +135,8 @@ pub struct Editor {
     /// A build error to show inline: (file, 0-based line, message).
     pub error: Option<(PathBuf, usize, String)>,
     pub note: Option<String>,
+    /// Information beside the breadcrumb, in grey (a library symbol, no definition found).
+    pub hint: Option<String>,
     /// Schema and resources for XML completion, once loaded.
     pub xml: Option<Arc<Intel>>,
     /// The open completion popup and its selected row.
@@ -200,6 +202,7 @@ impl Editor {
             root,
             error: None,
             note: None,
+            hint: None,
             xml: None,
             completion: None,
             breakpoints: Vec::new(),
@@ -333,6 +336,7 @@ impl Editor {
         }
         self.scroll.scroll_to_item(tab.buf.line_col().0, ScrollStrategy::Nearest);
         self.note = None;
+        self.hint = None;
         // Typing in XML opens or narrows the popup; moving the cursor closes it.
         self.completion = if typed && changed && self.active_is_xml() { self.completions().map(|c| (c, 0)) } else { None };
         if typed && changed {
@@ -805,6 +809,7 @@ impl Render for Editor {
         let lines = self.buf().map(|b| b.rope.len_lines()).unwrap_or(0);
         let crumb = self.diff_title().unwrap_or_else(|| self.breadcrumb());
         let note = self.note.clone();
+        let hint = self.hint.clone();
         let origin = self.origin.clone();
         let entity = cx.entity();
         let focus = self.focus.clone();
@@ -897,6 +902,7 @@ impl Render for Editor {
                     .text_size(px(12.))
                     .text_color(p.muted)
                     .child(crumb)
+                    .when_some(hint, |d, n| d.child(n))
                     .when_some(note, |d, n| d.child(div().text_color(p.err).child(n))),
             )
             .children(self.find_bar(&p, cx))

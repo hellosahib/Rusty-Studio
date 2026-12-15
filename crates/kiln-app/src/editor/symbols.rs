@@ -43,7 +43,7 @@ impl Editor {
     /// ⇧⌘O (`in_file`) or ⌘T: open the picker with its field focused.
     pub fn open_symbols(&mut self, in_file: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(ix) = &self.index else {
-            self.note = Some("The symbol index is off (settings.json `index_enabled`)".into());
+            self.hint = Some("The symbol index is off (settings.json `index_enabled`)".into());
             return cx.notify();
         };
         let file = match (in_file, self.active_path()) {
@@ -128,7 +128,7 @@ impl Editor {
                 let col = s.col.unwrap_or(0);
                 self.goto(Path::new(&s.path), line as usize, |l| crate::index::char_col(l, col), window, cx);
             }
-            None => self.note = Some(format!("{}  {} (library, no source) · index", s.fqn, s.sig)),
+            None => self.hint = Some(format!("{}  {} (library, no source) · index", s.fqn, s.sig)),
         }
         cx.notify();
     }
@@ -169,7 +169,7 @@ impl Editor {
         });
         let status = match (&pk.rx, pk.shown.len()) {
             (Some(_), _) => "…".to_string(),
-            (None, 0) if pk.typed.is_empty() && pk.file.is_none() => String::new(),
+            (None, 0) if pk.typed.is_empty() && pk.file.is_none() => "Type a symbol name".into(),
             (None, 0) => "No symbols".into(),
             (None, n) => format!("{n}"),
         };
