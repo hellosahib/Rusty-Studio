@@ -73,8 +73,13 @@ holds the open items in detail.
   gpui's surface size for hidden windows.
 - Reopen (49–55 ms) was timed for model and tree only, not window creation, the first frame or
   services coming up.
-- Not seen on screen: window positions restored on relaunch (fixed after the check), the quit
-  prompt for unsaved files across windows, an MCP call forwarded to the right window, and the 2-minute stop of a background window's server.
+- Not seen on screen: the quit prompt for unsaved files across windows, an MCP call forwarded to
+  the right window, and the 2-minute stop of a background window's server. Window positions on
+  relaunch are built (d8e1cba, unit test) but not checked: the owner said stacked windows are
+  "Fine no issue".
+- Focus-driven server starts (and the cap stopping a third window's) can only be checked
+  reliably with real clicks or full-screen control: under background control the app never
+  becomes active, so no window reports focus. One earlier run passed while the app was active.
 - The cap's two live servers can exceed 2 GB on real projects: multi's kotlin-lsp reached
   1.40 GB RSS once indexed, hello's 528–821 MB (visual check, warm cache). A per-server heap cap
   or a one-server cap for low-memory Macs may be worth a setting.
