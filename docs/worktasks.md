@@ -9,7 +9,7 @@ merge. Detail lives elsewhere and is linked, not repeated:
   how the crates fit; [android-scope.md](android-scope.md): every Android feature by ID (A1–A17,
   B1–B4, C1–C9) with its status; [backlog.md](backlog.md): open bugs, gaps and unseen checks.
 
-Last updated: 2026-12-15, at main `4bdcc96` plus this commit.
+Last updated: 2026-12-15, with this commit.
 
 ## Standing rules for any agent
 
@@ -32,7 +32,8 @@ Last updated: 2026-12-15, at main `4bdcc96` plus this commit.
 - **Gradle config:** never edit `org.gradle.jvmargs` (project or `~/.gradle`).
 - **Process:** Conventional Commits on `main`; review every agent diff before merging; after a
   merge run every check, delete the agent's worktree (`git worktree remove`, then
-  `git branch -d`), and update this file and backlog.md. An owner decision that changes the
+  `git branch -d`), and update this file and backlog.md. Slice agents commit WIP checkpoints to
+  their own branch at each sub-step, so a dead agent loses nothing. An owner decision that changes the
   spec edits docs/spec.md in the same commit.
 
 ## Build and check
@@ -82,29 +83,64 @@ G2 not yet run cleanly (early figures in report "G2, early").
 
 **Many projects open at once** (owner: "yes, build multi-project support first").
 
-- Brief: `/private/tmp/claude-502/s/693436545425/scratchpad/brief-multiproject.md` (scratch, may
-  be gone after a reboot; its content is summarised here).
-- Worktree `.claude/worktrees/agent-a9d5838305bcbe1b4`, branch
-  `worktree-agent-a9d5838305bcbe1b4`, based on `7f46edf`. Last good commit on main: `4bdcc96`.
-- Phase 1, the kotlin-lsp matrix: one server with 1, 2 and 5 workspace folders against 2
-  servers; isolation; whether removing a folder frees memory; a broken import; daemons per folder;
-  swap time against a warm restart. Owner rule: "go with the shared server if the numbers hold",
-  else a live cap (the focused project plus one more, LRU). The result goes into report.md and a
-  new owner-decided entry in decisions.md.
-- Phase 2: one process, one window per project; hand-off and Open/Recent/New open or focus a
-  window; Window menu; closing a window stops only its project's children; shared adb, devices,
-  compatible daemons and env; MCP routed to the matching window; budgets ≤ 20 MB per extra idle
-  project and ≤ 300 ms reopen.
-- State at this update: phase 2 code in progress in the worktree, nothing committed there yet.
-- **Next step:** when the agent reports, review, merge, run every check, remove the worktree,
-  rebuild Kiln.app, then add the Compose-previews entry to decisions.md (next D-number after the
-  agent's) and update this file.
-- Do not touch: the Kiln-started emulator (qemu pid 41607, emulator-5554, gRPC on 8554); it stays
-  up for checks and is stopped at the very end with `kiln emulator stop emulator-5554`.
+- **Brief, in full:** [briefs/multi-project.md](briefs/multi-project.md).
+- **Who:** a subagent of the lead session (the Claude Code session that owns `main`), working in
+  worktree `.claude/worktrees/agent-a9d5838305bcbe1b4`, branch `worktree-agent-a9d5838305bcbe1b4`,
+  branched from `7f46edf`.
+- **The worktree lock** (`git worktree list` shows "locked") names pid 58078. That is the lead
+  session's own process, not a separate agent: the subagent runs inside it. Lead alive means the
+  agent may be alive; if pid 58078 is gone, the agent is gone too and the lock is stale.
+- **Phase 1** (kotlin-lsp matrix: one server with 1, 2 and 5 folders against 2 servers; isolation;
+  removing a folder; a broken import; swap time against a warm restart). Owner rule: "go with the
+  shared server if the numbers hold", else a live cap (focused project plus one more, LRU).
+  State: measured by the agent (probe `crates/kiln-lsp/examples/multiroot.rs` in the worktree)
+  but **not yet written into report.md or decisions.md**; the agent has been asked to record it as
+  D11 on its branch. Until that commit exists, treat phase 1 as unrecorded: a new agent reruns the
+  probe rather than guessing the verdict, and phase 2 code that assumes a shared server is
+  provisional.
+- **Phase 2** (windows per project, routing, per-window child shutdown; see the brief): code in
+  progress in the worktree. Agents commit WIP checkpoints to their branch at each sub-step from
+  2026-12-15 on; before that, nothing was committed.
+- **Base is stale:** main moved on after `7f46edf`. `6e9b01c` changed
+  `crates/kiln-app/src/workspace.rs` and `crates/kiln-app/src/services.rs`, which the branch also
+  edits: expect conflicts there at merge (keep both sides: the screen-bounds fix and test, the
+  `pointed` mock field, and the branch's per-window code). The agent does not rebase; the lead
+  merges.
+- **Next step (lead):** when the agent reports: review the diff, merge into main, resolve the
+  conflicts above, run every check, remove the worktree (`git worktree unlock`, `git worktree
+  remove`, `git branch -d`; its build folder is `target/` inside the worktree), rebuild Kiln.app,
+  ask the visual-check session to look at multi-window, add the Compose-previews decision as the
+  next free D-number (D12 if the agent's is D11), and update this file.
+
+### If the slice agent is gone
+
+1. `ps -p 58078` (the lock's pid). Running and the agent still reporting: wait. Gone, or the user
+   says the session ended: continue.
+2. `git -C .claude/worktrees/agent-a9d5838305bcbe1b4 status` and `log main..HEAD`. Commit what is
+   there to the branch as `wip: recovered checkpoint` (do not discard anything), then
+   `git worktree unlock` it.
+3. Read the brief and this section. Rerun phase 1 if no D11 commit exists. Build and test in the
+   worktree with its own `CARGO_TARGET_DIR`; pick up phase 2 from the last checkpoint.
+4. Check for processes the agent may have left: `pgrep -fl 'kotlin-lsp|jdtls|GradleDaemon'` and
+   compare with Kiln's ledger,
+   `~/Library/Application Support/Kiln/ledger.json` (pid, kind and project per child). Stop only ledger entries a Kiln run from that worktree
+   started, by pid; leave Android Studio's daemons and the emulator below alone.
+
+### Do not touch
+
+- The Kiln-started emulator: qemu pid 41607, `emulator-5554`, gRPC on 8554, headless and
+  read-only. It stays up for checks and is stopped by the lead at the very end with
+  `kiln --project <scratch project> emulator stop emulator-5554`.
+- Android Studio and its daemons (the visual-check session uses Studio for G2).
+
+**Last good commit** means the newest main commit whose full checks passed (workspace tests,
+clippy, Kiln.app build). Docs-only commits on top of it don't change that. Now: `6e9b01c`; main
+is ahead of it by docs only.
 
 ## Pending, in order
 
-1. **G2, Kiln against Android Studio** at 1, 2 and 5 projects, same daemon `-Xmx`, on a quiet
+1. **G2, Kiln against Android Studio** (lead runs Kiln's side and the measurement; the
+   visual-check session drives Studio's GUI) at 1, 2 and 5 projects, same daemon `-Xmx`, on a quiet
    machine with no agents running. Report footprint and RSS, Kiln with a Kotlin file open and
    kotlin-lsp ready, both "all servers live" and "focused project only". Under 25% saving fails.
    Studio's side needs its GUI (the visual-check session ran it before). Small fixtures only.
