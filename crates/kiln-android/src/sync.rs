@@ -111,9 +111,11 @@ pub fn require_app_module(
     project: &crate::project::Project,
     model: Option<&Model>,
 ) -> anyhow::Result<String> {
-    app_module(project, model).with_context(|| match model {
-        Some(_) => "no application module in the synced model".to_string(),
-        None => "no application module known yet: sync the project (`kiln sync`)".to_string(),
+    app_module(project, model).with_context(|| match (model, load(&project.root).and_then(|s| s.failed)) {
+        (Some(_), _) => "no application module in the synced model".to_string(),
+        // ensure() carries on after a failed sync; its reason is the useful error here.
+        (None, Some(why)) => format!("sync failed: {why}"),
+        (None, None) => "no application module known yet: sync the project (`kiln sync`)".to_string(),
     })
 }
 

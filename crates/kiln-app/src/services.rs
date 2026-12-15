@@ -242,7 +242,7 @@ impl Services {
             let done = match job {
                 Job::Run | Job::Debug => {
                     let res = if job == Job::Run {
-                        ops::run(&ctx, &cfg.opts(), serial.as_deref(), &cancel, &mut on_line).map(|r| summary(&ctx, r.build, r.serial, r.launch, None))
+                        ops::run(&ctx, &cfg.opts(), serial.as_deref(), &cancel, &mut on_line).map(|r| summary(r.build, r.serial, r.launch, None))
                     } else {
                         debug_run(&ctx, &cfg, serial.as_deref(), &cancel, &mut on_line)
                     };
@@ -504,13 +504,13 @@ fn send_state(ctx: &Ctx, tx: &Sender<Ev>) {
     let _ = tx.send(Ev::SyncState(state, model));
 }
 
-fn summary(ctx: &Ctx, b: BuildResult, serial: String, launch: Option<adb::Launch>, debug: Option<JdwpForward>) -> RunSummary {
+fn summary(b: BuildResult, serial: String, launch: Option<adb::Launch>, debug: Option<JdwpForward>) -> RunSummary {
     RunSummary {
         success: b.success,
         cancelled: b.cancelled,
         duration_ms: b.duration_ms,
         problems: b.problems,
-        app_id: b.application_id.or_else(|| ctx.project.application_id.clone()),
+        app_id: b.application_id,
         serial,
         launch_ms: launch.and_then(|l| l.total_time_ms).filter(|ms| *ms > 0),
         debug,
@@ -524,12 +524,12 @@ fn debug_run(ctx: &Ctx, cfg: &Config, serial: Option<&str>, cancel: &AtomicBool,
     let opts = Opts { kind: OutputKind::Apk, device_api: device.api, device_abi: device.abi.clone(), ..cfg.opts() };
     let (b, _) = ops::build(ctx, &opts, cancel, on_line)?;
     if !b.success || cancel.load(Ordering::Relaxed) {
-        return Ok(summary(ctx, b, device.serial, None, None));
+        return Ok(summary(b, device.serial, None, None));
     }
-    let app_id = b.application_id.clone().context("no application id: set a literal applicationId")?;
+    let app_id = b.application_id.clone().context("no application id: the build listed no output-metadata.json")?;
     adb::install(&ctx.env, &device.serial, &b.apks, &app_id)?;
     let (launch, fwd) = adb::launch_debug(&ctx.env, &device.serial, &app_id, None)?;
-    Ok(summary(ctx, b, device.serial, Some(launch), Some(fwd)))
+    Ok(summary(b, device.serial, Some(launch), Some(fwd)))
 }
 
 /// One footprint chip per daemon, emulator and logcat in the ledger, every 2 s.

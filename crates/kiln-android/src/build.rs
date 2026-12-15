@@ -441,7 +441,6 @@ pub fn run(
         apks = files;
         application_id = application_id.or(id);
     }
-    let application_id = application_id.or_else(|| ctx.project.application_id.clone());
     let result = BuildResult {
         success,
         cancelled,

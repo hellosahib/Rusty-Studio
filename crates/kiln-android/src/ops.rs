@@ -191,7 +191,7 @@ fn steps(
         .build
         .application_id
         .clone()
-        .context("no application id: set a literal applicationId")?;
+        .context("no application id: the build listed no output-metadata.json")?;
     anyhow::ensure!(!report.build.apks.is_empty(), "the build listed no APK");
 
     let adb_cmd = |args: Vec<String>| format!("{} {}", ctx.env.adb().display(), args.join(" "));
