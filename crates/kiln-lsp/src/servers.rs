@@ -29,9 +29,9 @@ pub const JDTLS: Artifact = Artifact {
 pub const KOTLIN_LSP: Artifact = Artifact {
     name: "kotlin-lsp",
     version: "262.9593.0",
-    url: "https://download-cdn.jetbrains.com/language-server/kotlin-server/262.9593.0/kotlin-server-262.9593.0-aarch64.sit",
+    url: "https://download.jetbrains.com/language-server/kotlin-server/262.9593.0/kotlin-server-262.9593.0-aarch64.sit",
     sha256: "6ba6021a706b21e64cef33f7e2b79f187c0910320722bb2d3ed05ad1115ec43f",
-    sha256_source: "https://download-cdn.jetbrains.com/language-server/kotlin-server/262.9593.0/kotlin-server-262.9593.0-aarch64.sit.sha256",
+    sha256_source: "https://download.jetbrains.com/language-server/kotlin-server/262.9593.0/kotlin-server-262.9593.0-aarch64.sit.sha256",
     size: None, // not published
 };
 
@@ -188,9 +188,14 @@ pub fn spec(server: Server, root: &Path, dir: &Path, project_jdk: (&Path, u32)) 
             ServerSpec {
                 name: "kotlin-lsp".into(),
                 program: launcher,
-                // ponytail: `--stdio` and JAVA_HOME pickup are unverified until the archive is
-                // installed; check `bin/intellij-server --help` first.
-                args: vec!["--stdio".into()],
+                // `--stdio` and `--system-path` are listed by `bin/intellij-server --help` (v262).
+                // The archive bundles its own JBR 25, which the native launcher uses; caches and
+                // indexes stay in Kiln's cache, one folder per project.
+                args: vec![
+                    "--stdio".into(),
+                    "--system-path".into(),
+                    path_str(&dir.join("kotlin-lsp-data").join(format!("{:016x}", fnv1a(root.as_os_str().as_encoded_bytes())))),
+                ],
                 // JAVA_HOME only in the child: it runs the server, not the project build.
                 env: vec![("JAVA_HOME".into(), path_str(&jdk))],
                 // v262 documents no setting for the project JDK: its import uses the Gradle
