@@ -79,7 +79,11 @@ holds the open items in detail.
   imported (ec69a49); seen on screen, accept inserts plain `Text`. Before the first sync it has
   android.jar only. kotlin-lsp reports a burst of Indexing after every edit, so typed completion
   never reached it while it was Ready-only; now a server that has been ready once answers
-  through those bursts (Lsp::answers); seen on screen (673c28b), members after `.` too. The
+  through those bursts (Lsp::answers); seen on screen (673c28b), members after `.` too. Since
+  then "has been ready" means it has published diagnostics, not a settled gap: kotlin-lsp settles
+  between its first Indexing runs, then imports Gradle and cancels completions for ~15 s, which
+  left no popup at all; a completion the server cancels or times out on now shows the index's
+  list (unseen on screen). The
   server's own order put `Context.TEXT_*` constants above Compose `Text`; the popup now ranks
   names the file imports, then the typed case's prefix, first; seen on screen (e5428e6).
 - Unseen on screen: completion hides `jdk.*`, `sun.*`, `com.sun.*` and any `internal` package

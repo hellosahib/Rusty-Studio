@@ -289,6 +289,19 @@ mod tests {
         assert!(asks(5, 16, cx), "in code");
         ed.update(cx, |ed, _| ed.complete_due = None);
 
+        // kotlin-lsp cancels a completion while it imports the project: the index's list instead.
+        let (tx, _rx) = std::sync::mpsc::channel();
+        ed.update_in(cx, |ed, w, cx| {
+            ed.completion = None;
+            ed.open(&main, Some((5, 16)), w, cx);
+            let mut lsp = crate::lsp::Lsp::new(tx);
+            lsp.fake_reply(crate::lsp::Ask::Completion, ed.buf().unwrap(), (5, 16), Err(anyhow::anyhow!("cancelled")));
+            ed.lsp = Some(lsp);
+        });
+        pump(cx, "completion after a cancelled server request", &|ed| ed.completion.is_some());
+        assert!(ed.read_with(cx, |ed, _| ed.from_index && ed.completion.as_ref().unwrap().0.items.iter().any(|i| i.label == "Greeter")));
+        ed.update(cx, |ed, _| (ed.lsp, ed.completion) = (None, None));
+
         // F12 just after `Greeter` in Main.kt: Greeter.kt at the class.
         ed.update_in(cx, |ed, w, cx| {
             ed.completion = None;

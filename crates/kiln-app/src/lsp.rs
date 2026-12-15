@@ -125,8 +125,9 @@ struct Slot {
     footprint: Option<u64>,
     /// When it started, until its first diagnostics are logged.
     started: Option<Instant>,
-    /// Ready at least once since it came up: the short Indexing that follows each edit doesn't
-    /// stop it answering.
+    /// It has published diagnostics since it came up: the short Indexing that follows each edit
+    /// doesn't stop it answering. A settled gap is not enough: kotlin-lsp settles between its
+    /// first Indexing runs and then imports the Gradle project for seconds, cancelling requests.
     ready_once: bool,
 }
 
@@ -424,6 +425,14 @@ impl Lsp {
         true
     }
 
+    /// A reply as if `b`'s server had answered an ask at `at`.
+    #[cfg(test)]
+    pub fn fake_reply(&mut self, ask: Ask, b: &Buffer, at: (usize, usize), reply: anyhow::Result<Value>) {
+        let (tx, rx) = channel();
+        tx.send(reply).unwrap();
+        self.pending.push(Req { ask, path: b.path.clone(), at, version: b.version, rx });
+    }
+
     /// Drop the reply to an ask of this kind still in flight.
     pub fn cancel(&mut self, ask: Ask) {
         self.pending.retain(|r| r.ask != ask);
@@ -461,6 +470,7 @@ impl Lsp {
             }
             LspEv::Event { server, ev, .. } => match ev {
                 Event::Diagnostics { uri, diagnostics, .. } => {
+                    self.slots[ix(server)].ready_once = true;
                     if let Some(t) = self.slots[ix(server)].started.take() {
                         eprintln!("kiln-app: {} first diagnostics {} ms after start", server.name(), t.elapsed().as_millis());
                     }
@@ -509,7 +519,7 @@ impl Lsp {
         for s in Server::ALL {
             let slot = &mut self.slots[ix(s)];
             if slot.state == Some(State::Indexing) && slot.progress.is_empty() && slot.progress_at.is_some_and(|t| now.saturating_duration_since(t) >= SETTLE) {
-                (slot.state, slot.ready_once) = (Some(State::Ready), true);
+                slot.state = Some(State::Ready);
                 changed = true;
             }
             if slot.tx.is_some() && slot.used.is_some_and(|u| now.saturating_duration_since(u) >= idle) {
@@ -1076,7 +1086,9 @@ mod tests {
         lsp.on_event(ev("begin"));
         lsp.tick(Instant::now() + SETTLE * 4);
         assert_eq!(lsp.state(Server::Jdtls), Some(&State::Indexing));
-        assert!(lsp.answers(Server::Jdtls), "re-indexing after an edit: it was ready, it still answers");
+        assert!(!lsp.answers(Server::Jdtls), "a settled gap at startup, then the Gradle import: the index answers");
+        lsp.on_event(LspEv::Event { server: Server::Jdtls, epoch: 7, ev: Event::Diagnostics { uri: "file:///p/A.kt".into(), version: None, diagnostics: vec![] } });
+        assert!(lsp.answers(Server::Jdtls), "re-indexing after an edit: it has published diagnostics, it still answers");
         // A restart is indexing from scratch: the index answers until it is ready again.
         lsp.on_event(LspEv::Up { server: Server::Jdtls, epoch: 7, pid: 2, full: false });
         assert!(!lsp.answers(Server::Jdtls));

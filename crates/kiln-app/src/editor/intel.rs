@@ -568,8 +568,9 @@ impl Editor {
                 Ok(v) => v,
                 Err(e) => {
                     eprintln!("kiln-app: {:?} at {}:{}:{}: {e:#}", req.ask, req.path.display(), req.at.0 + 1, req.at.1 + 1);
-                    if req.ask == Ask::Definition && on_this {
-                        self.index_ask(Ask::Definition, req.at);
+                    // A completion it timed out on or cancelled (busy importing): the index's list.
+                    if (req.ask == Ask::Definition && on_this) || (req.ask == Ask::Completion && current && self.line_col() == Some(req.at)) {
+                        self.index_ask(req.ask, req.at);
                     }
                     continue;
                 }
