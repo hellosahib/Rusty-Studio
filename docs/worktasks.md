@@ -46,7 +46,23 @@ measurable.
 
 ## In progress
 
-Nothing is being built right now. The next slice is G2 (Pending, item 1); the lead runs it.
+**G2, Rusty Studio against Android Studio** (lead measures Rusty Studio; the visual-check session
+drives Studio's GUI). Protocol, fixed before any numbers:
+
+- Projects: scratch copies in `/private/tmp/claude-502/s/693436545425/scratchpad/g2/`: hello,
+  multi, convention, hello2, multi2. Each synced once (warm caches), with
+  `app/src/main/.../MainActivity.kt` open (`.kiln/session.json` on Rusty Studio's side).
+- Rows: 1, 2 and 5 projects; for each, "cap, two live" (just after touching the last two
+  windows) and "focused only" (after the 2-minute background stop). Studio: all projects open,
+  indexed, the same file open.
+- Measure: footprint and RSS of the IDE process family: the app and its children, plus every
+  Gradle and Kotlin daemon started during the run (found by diffing a pid snapshot taken before
+  launch, since kotlin-lsp's import daemons are not in the ledger). The emulator is excluded.
+  Several samples, release build.
+- Verdict: headline row "cap, two live", family footprint, at the same daemon `-Xmx` (both read
+  `~/.gradle/gradle.properties`, `-Xmx4g`). Saving under 25% fails. IDE-only figures shown second.
+- Order: each side from zero daemons, one after the other; each stops its own daemons by pid.
+- Pids started for G2: `g2/pids.txt`. Before launch, servers must be seen Ready in stderr.
 
 ### If a slice agent is gone
 
@@ -76,8 +92,8 @@ For whatever slice is in flight, with its worktree `<wt>` and agent id `<id>`:
 - Android Studio and its daemons (the visual-check session uses Studio for G2).
 
 **Last good commit** means the newest main commit whose full checks passed (workspace tests,
-clippy, Rusty Studio.app build). Docs-only commits on top of it don't change that. Now: the multi-project merge, `2f6abaa`
-plus this commit's docs (its checks are in this commit's message).
+clippy, Rusty Studio.app build). Docs-only commits on top of it don't change that. Now: `d8e1cba` (window frames and log text; app
+tests and clippy passed, Rusty Studio.app built).
 
 ## Pending, in order
 

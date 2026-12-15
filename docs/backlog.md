@@ -80,6 +80,11 @@ holds the open items in detail.
 - Focus-driven server starts (and the cap stopping a third window's) can only be checked
   reliably with real clicks or full-screen control: under background control the app never
   becomes active, so no window reports focus. One earlier run passed while the app was active.
+- **Leak:** the Gradle daemons kotlin-lsp's own import starts are not in the ledger and outlive
+  the server and the app's quit (seen: pid 34240, `-Xmx4g`, parent 1, after a visual check). The
+  cap and idle stop make this worse, since each restart can import again. Fix: before stopping a
+  kotlin-lsp, adopt its child Gradle and Kotlin daemons into the ledger, and stop them with the
+  window unless another window builds on them.
 - The cap's two live servers can exceed 2 GB on real projects: multi's kotlin-lsp reached
   1.40 GB RSS once indexed, hello's 528–821 MB (visual check, warm cache). A per-server heap cap
   or a one-server cap for low-memory Macs may be worth a setting.
