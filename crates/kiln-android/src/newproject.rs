@@ -119,6 +119,10 @@ pub fn check_name(name: &str) -> Result<(), String> {
     if let Some(c) = name.chars().find(|c| !(c.is_alphanumeric() || " -_.".contains(*c))) {
         return Err(format!("Name can't contain `{c}`: use letters, digits, spaces, - _ ."));
     }
+    let t = name.trim();
+    if t.starts_with('.') || t.ends_with('.') {
+        return Err("Name can't start or end with `.`".into());
+    }
     Ok(())
 }
 
@@ -133,7 +137,8 @@ pub fn check_dir(dir: &Path) -> Result<(), String> {
     }
 }
 
-pub fn check(spec: &Spec) -> Result<(), String> {
+/// Everything but the folder's contents: safe to run before a caller is allowed to look at disk.
+pub fn check_fields(spec: &Spec) -> Result<(), String> {
     check_name(&spec.name)?;
     check_package(&spec.package)?;
     if !(MIN_SDK_FLOOR..=COMPILE_SDK).contains(&spec.min_sdk) {
@@ -142,6 +147,11 @@ pub fn check(spec: &Spec) -> Result<(), String> {
     if !spec.dir.is_absolute() {
         return Err(format!("{} is not an absolute path", spec.dir.display()));
     }
+    Ok(())
+}
+
+pub fn check(spec: &Spec) -> Result<(), String> {
+    check_fields(spec)?;
     check_dir(&spec.dir)
 }
 
@@ -163,24 +173,37 @@ pub fn create(spec: &Spec, sdk: &Path) -> anyhow::Result<Vec<String>> {
     }
     let existed = spec.dir.exists();
     let files = files(spec);
-    let written = write_all(&spec.dir, &files);
-    if let Err(e) = written {
-        // The folder was empty or missing, so everything in it is ours.
-        let _ = fs::remove_dir_all(&spec.dir);
-        if existed {
-            let _ = fs::create_dir(&spec.dir);
-        }
+    let mut written = Vec::new();
+    if let Err(e) = write_all(&spec.dir, &files, &mut written) {
+        undo(&spec.dir, &written, existed);
         return Err(e);
     }
     Ok(files.into_iter().map(|(p, _)| p).collect())
 }
 
-fn write_all(dir: &Path, files: &[(String, Vec<u8>)]) -> anyhow::Result<()> {
+/// Remove only what a failed create wrote: a file that appeared meanwhile stays, and so do the
+/// folders holding it (remove_dir fails on a non-empty one).
+fn undo(dir: &Path, written: &[String], existed: bool) {
+    for rel in written {
+        let _ = fs::remove_file(dir.join(rel));
+    }
+    let mut dirs: Vec<&Path> = written.iter().flat_map(|r| Path::new(r).ancestors().skip(1)).filter(|d| !d.as_os_str().is_empty()).collect();
+    dirs.sort_by_key(|d| std::cmp::Reverse(d.components().count()));
+    for d in dirs {
+        let _ = fs::remove_dir(dir.join(d));
+    }
+    if !existed {
+        let _ = fs::remove_dir(dir);
+    }
+}
+
+fn write_all(dir: &Path, files: &[(String, Vec<u8>)], written: &mut Vec<String>) -> anyhow::Result<()> {
     for (rel, bytes) in files {
         let path = dir.join(rel);
         fs::create_dir_all(path.parent().unwrap_or(dir))?;
         // create_new: never replace a file, even one that appeared after the check.
         let mut f = fs::OpenOptions::new().write(true).create_new(true).open(&path).with_context(|| path.display().to_string())?;
+        written.push(rel.clone());
         f.write_all(bytes)?;
         if rel == "gradlew" {
             use std::os::unix::fs::PermissionsExt;
@@ -550,7 +573,7 @@ mod tests {
     #[test]
     fn names() {
         assert!(check_name("My App 2.0").is_ok());
-        for bad in ["", "  ", "a\"b", "a$b", "a<b", "a\\b", "a'b", "a\nb"] {
+        for bad in ["", "  ", "a\"b", "a$b", "a<b", "a\\b", "a'b", "a\nb", ".", "..", ".app", "app.", " app. "] {
             assert!(check_name(bad).is_err(), "{bad:?}");
         }
     }
@@ -583,7 +606,7 @@ mod tests {
         assert!(!text(Template::NoActivity, "app/src/main/AndroidManifest.xml").contains("activity"));
         // The opened project's static view finds the app module and id.
         let root = tmp("open");
-        write_all(&root, &files(&spec(Template::Views, root.clone()))).unwrap();
+        write_all(&root, &files(&spec(Template::Views, root.clone())), &mut Vec::new()).unwrap();
         let p = crate::project::open(&root).unwrap();
         assert_eq!((p.name.as_str(), p.app_module.as_deref(), p.application_id.as_deref()), ("My App", Some(":app"), Some("dev.kiln.newtest")));
         let _ = fs::remove_dir_all(&root);
@@ -615,6 +638,18 @@ mod tests {
         assert!(create(&spec(Template::Views, "rel".into()), &sdk).is_err());
         assert!(create(&spec(Template::Views, root.join("b")), &root.join("nosdk")).unwrap_err().to_string().contains("android-36"));
         assert!(!root.join("a").exists() && !root.join("b").exists());
+        // A write that fails part way (a file appeared after the check) removes only its own.
+        let racy = root.join("racy");
+        let mut written = Vec::new();
+        fs::create_dir_all(racy.join("app")).unwrap();
+        fs::write(racy.join("app/build.gradle.kts"), "theirs").unwrap();
+        let files = files(&spec(Template::Views, racy.clone()));
+        assert!(write_all(&racy, &files, &mut written).is_err());
+        assert!(written.iter().any(|w| w == "settings.gradle.kts") && !written.iter().any(|w| w == "app/build.gradle.kts"));
+        undo(&racy, &written, false);
+        assert_eq!(fs::read_to_string(racy.join("app/build.gradle.kts")).unwrap(), "theirs");
+        let left: Vec<_> = fs::read_dir(&racy).unwrap().map(|e| e.unwrap().file_name()).collect();
+        assert_eq!(left, ["app"]);
         let _ = fs::remove_dir_all(&root);
     }
 

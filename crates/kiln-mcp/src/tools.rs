@@ -367,7 +367,8 @@ fn parse_args(name: &str, args: &Map<String, Value>) -> Result<Call, String> {
                 min_sdk: u32::try_from(min_sdk).map_err(|_| "`min_sdk` is too large")?,
                 dir: PathBuf::from(need_s("dir")?),
             };
-            newproject::check(&spec)?;
+            // The folder is looked at only in exec, after the gate.
+            newproject::check_fields(&spec)?;
             Call::CreateProject(spec)
         }
         _ => unreachable!("every tool in the table is parsed"),
@@ -941,7 +942,8 @@ mod tests {
         assert!(bad("create_project", with("name", json!("a\"b"))).contains("Name"));
         assert!(bad("create_project", with("min_sdk", json!(5))).contains("Minimum SDK"));
         assert!(bad("create_project", with("dir", json!("relative"))).contains("absolute"));
-        assert!(bad("create_project", with("dir", json!(env!("CARGO_MANIFEST_DIR")))).contains("isn't empty"));
+        // Parsing never looks at the folder (that waits for the gate), so a full one parses.
+        assert!(parse("create_project", with("dir", json!(env!("CARGO_MANIFEST_DIR")))).is_ok());
     }
 
     #[test]

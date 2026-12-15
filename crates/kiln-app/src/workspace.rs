@@ -378,6 +378,10 @@ impl Workspace {
         // Reads text only, so the start screen can say so before anything else starts.
         if let Err(e) = kiln_android::project::open(&root) {
             eprintln!("kiln-app: open failed: {e}");
+            if self.root.is_some() {
+                // ⌘O with a project open: the start screen's row isn't showing.
+                self.note = Some(format!("{} isn't a Gradle project", root.display()));
+            }
             self.not_gradle = Some(root);
             cx.notify();
             return self.finish(false, cx);

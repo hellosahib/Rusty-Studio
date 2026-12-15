@@ -42,8 +42,9 @@ pub struct Sheet {
 /// `~/AndroidStudioProjects/<name without spaces>`, where Android Studio puts projects.
 fn default_location(name: &str) -> String {
     let folder: String = name.chars().filter(|c| c.is_alphanumeric() || "-_.".contains(*c)).collect();
+    let folder = folder.trim_matches('.');
     let home = PathBuf::from(std::env::var_os("HOME").unwrap_or_default());
-    home.join("AndroidStudioProjects").join(if folder.is_empty() { "MyApplication" } else { &folder }).display().to_string()
+    home.join("AndroidStudioProjects").join(if folder.is_empty() { "MyApplication" } else { folder }).display().to_string()
 }
 
 /// Installed platforms a project may name as its minimum: the floor to compileSdk.
@@ -389,6 +390,7 @@ mod tests {
     use crate::services::Mock;
     use crate::theme::Theme;
     use crate::workspace::Auto;
+    use gpui::Focusable;
 
     /// Open Folder on a folder that isn't a Gradle project stays on the start screen, and its
     /// New Project… starts the sheet in that folder, named after it.
@@ -407,6 +409,28 @@ mod tests {
         });
         assert_eq!((name.as_str(), package.as_str()), ("Empty", "com.example.empty"));
         assert_eq!(PathBuf::from(location), dir.canonicalize().unwrap());
+
+        // A fresh sheet: package and location follow the typed name until the package is edited.
+        let read = |w: &Entity<Workspace>, cx: &mut gpui::VisualTestContext| {
+            w.read_with(cx, |w, cx| {
+                let s = w.new_sheet.as_ref().unwrap();
+                (s.package.read(cx).text.clone(), s.location.read(cx).text.clone())
+            })
+        };
+        w.update_in(cx, |w, window, cx| {
+            w.open_new_sheet(None, window, cx);
+            let f = w.new_sheet.as_ref().unwrap().name.read(cx).focus_handle(cx);
+            window.focus(&f, cx);
+        });
+        cx.simulate_input("X");
+        let (package, location) = read(&w, cx);
+        assert_eq!(package, "com.example.myapplicationx");
+        assert!(location.ends_with("AndroidStudioProjects/MyApplicationX"), "{location}");
+        w.update_in(cx, |w, _, cx| w.new_sheet.as_ref().unwrap().package.update(cx, |i, cx| i.set("dev.kiln.mine", cx)));
+        cx.simulate_input("Y");
+        let (package, location) = read(&w, cx);
+        assert_eq!(package, "dev.kiln.mine");
+        assert!(location.ends_with("AndroidStudioProjects/MyApplicationXY"), "{location}");
         let _ = std::fs::remove_dir_all(dir.parent().unwrap());
     }
 
@@ -414,6 +438,7 @@ mod tests {
     fn defaults() {
         assert!(default_location("My Application").ends_with("AndroidStudioProjects/MyApplication"));
         assert!(default_location("!!").ends_with("AndroidStudioProjects/MyApplication"));
+        assert!(default_location("..").ends_with("AndroidStudioProjects/MyApplication"));
         assert_eq!(min_sdk_options(&[21, 29, 36, 37]), [29, 36]);
         assert_eq!(min_sdk_options(&[]), [MIN_SDK_FLOOR]);
     }
