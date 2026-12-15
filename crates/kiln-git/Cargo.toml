@@ -1,0 +1,11 @@
+[package]
+name = "kiln-git"
+description = "Git through the git CLI: status, gutter hunks, file diffs, stage, unstage, commit, branches, switch"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+
+[lints]
+workspace = true
