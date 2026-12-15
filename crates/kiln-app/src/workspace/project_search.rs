@@ -38,7 +38,8 @@ impl SearchUi {
 }
 
 impl Workspace {
-    /// ⇧⌘F: show the Search tab, seeded with the editor's one-line selection.
+    /// ⇧⌘F: show the Search tab, seeded with the editor's one-line selection, its text selected
+    /// so typing replaces it.
     pub(super) fn find_in_project(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.nav_open = true;
         self.set_nav(Nav::Search, cx);
@@ -47,6 +48,7 @@ impl Workspace {
         if let Some(s) = seed {
             input.update(cx, |i, cx| i.set(&s, cx));
         }
+        input.update(cx, |i, cx| i.select_all(cx));
         window.focus(&input.focus_handle(cx), cx);
     }
 
@@ -214,6 +216,14 @@ mod tests {
         });
         let at = w.read_with(cx, |w, cx| w.editor.as_ref().map(|e| (e.read(cx).active_path().map(Path::to_path_buf), e.read(cx).line_col())));
         assert_eq!(at, Some((Some(dir.canonicalize().unwrap().join("sub/B.kt")), Some((1, 8)))));
+        // Back to the field: the query is selected, so typing replaces it; ⌘A selects it again.
+        let query = |w: &Entity<Workspace>, cx: &mut gpui::VisualTestContext| w.read_with(cx, |w, cx| w.search.input.read(cx).text.clone());
+        cx.simulate_keystrokes("cmd-shift-f");
+        cx.simulate_input("val");
+        assert_eq!(query(&w, cx), "val");
+        cx.simulate_keystrokes("cmd-a");
+        cx.simulate_input("x");
+        assert_eq!(query(&w, cx), "x");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

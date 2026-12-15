@@ -114,7 +114,8 @@ pub struct FindBar {
 }
 
 impl Editor {
-    /// ⌘F: open the bar, seeded with a one-line selection, and focus the query field.
+    /// ⌘F: open the bar, seeded with a one-line selection, and focus the query field with its
+    /// text selected.
     pub(super) fn open_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.find.is_none() {
             let query = cx.new(|cx| LineInput::new("", "Find", cx));
@@ -134,6 +135,7 @@ impl Editor {
         if let Some(s) = seed {
             query.update(cx, |q, cx| q.set(&s, cx));
         }
+        query.update(cx, |q, cx| q.select_all(cx));
         window.focus(&query.focus_handle(cx), cx);
         cx.notify();
     }
@@ -387,6 +389,28 @@ mod tests {
         cx.simulate_input("X");
         assert_eq!(state(&ed, cx).0, "foo bar foo\nX\n");
         assert!(!ed.read_with(cx, |ed, _| ed.find.as_ref().unwrap().open));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// ⌘A and Edit › Select All act on the find field, never the code behind it; typing then
+    /// replaces the field's text. ⌘F selects its seed the same way.
+    #[gpui::test]
+    fn select_all_in_the_find_field(cx: &mut gpui::TestAppContext) {
+        let (ed, cx, dir) = window("findselall", "foo bar\n", cx);
+        let query = |ed: &Entity<Editor>, cx: &mut gpui::VisualTestContext| ed.read_with(cx, |ed, cx| ed.find.as_ref().unwrap().query.read(cx).text.clone());
+        cx.simulate_keystrokes("cmd-f");
+        cx.dispatch_action(crate::editor::SelectAll); // the menu item, with the field empty
+        assert_eq!(state(&ed, cx).1, [(0, 0)]);
+        cx.simulate_input("fo");
+        cx.simulate_keystrokes("cmd-a");
+        cx.simulate_input("bar");
+        assert_eq!((query(&ed, cx), state(&ed, cx).1), ("bar".into(), vec![(4, 7)]));
+        cx.dispatch_action(crate::editor::SelectAll);
+        cx.simulate_input("foo");
+        assert_eq!((query(&ed, cx), state(&ed, cx).1), ("foo".into(), vec![(0, 3)]));
+        cx.simulate_keystrokes("escape cmd-f");
+        cx.simulate_input("bar");
+        assert_eq!(query(&ed, cx), "bar", "the seed was selected");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
