@@ -16,11 +16,14 @@ if [ "$task" = kilnDumpModels ]; then
     echo "BUILD SUCCESSFUL in 1s"
     exit 0
 fi
-trap 'echo "BUILD FAILED in 1s"; exit 130' INT
+# A background job of a non-interactive sh ignores SIGINT, so the trap stops the sleep itself.
+sleeper=
+trap '[ -n "$sleeper" ] && kill "$sleeper"; echo "BUILD FAILED in 1s"; exit 130' INT
 [ -n "$FAKE_GRADLE_OUT" ] && cat "$FAKE_GRADLE_OUT"
 if [ -n "$FAKE_GRADLE_SLEEP" ]; then
     sleep "$FAKE_GRADLE_SLEEP" &
-    wait $!
+    sleeper=$!
+    wait "$sleeper"
 fi
 code=${FAKE_GRADLE_EXIT:-0}
 if [ "$code" != 0 ]; then

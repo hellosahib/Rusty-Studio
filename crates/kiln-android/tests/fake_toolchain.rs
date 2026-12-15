@@ -2,7 +2,8 @@
 //! tests/support. The Ctx is built by hand: a temp SDK whose platform-tools/adb is the fake, a
 //! temp project whose gradlew is the fake, a temp ledger, and ANDROID_ADB_SERVER_PORT on a closed
 //! port so the adb socket path finds no server and every call falls back to the fake CLI. No real
-//! device, adb server or Gradle is touched.
+//! device, adb server or Gradle is touched. `track_devices` speaks only the socket protocol, so its
+//! test serves a scripted adb server on a port of its own instead.
 
 use std::fs;
 use std::os::unix::fs::symlink;
@@ -76,6 +77,7 @@ impl Fake {
         .into_iter()
         .map(|(k, v)| (k.to_string(), v))
         .collect();
+        vars.retain(|(k, _)| !extra.iter().any(|(e, _)| e == k));
         vars.extend(extra.iter().map(|(k, v)| (k.to_string(), v.to_string())));
         let env = Env {
             sdk,
@@ -104,11 +106,19 @@ impl Drop for Fake {
 
 fn ignore(_: &str, _: &kiln_android::build::Line) {}
 
+/// Remove `~/Library/Caches/Kiln/projects/<hash>` of a temp project (the sync's and build's logs).
+fn drop_logs(log: &Path) {
+    let project = log.parent().and_then(Path::parent).unwrap();
+    assert!(project.parent().unwrap().ends_with("Kiln/projects"), "{}", log.display());
+    let _ = fs::remove_dir_all(project);
+}
+
 #[test]
 fn build_end_to_end() {
     let f = Fake::new("build", BUILD_OK, &[]);
     let root = &f.ctx.project.root;
     let (b, trace) = ops::build(&f.ctx, &Opts::default(), &AtomicBool::new(false), &mut ignore).unwrap();
+    drop_logs(&b.log);
     assert!(b.success && !b.cancelled, "{b:?}");
     let tasks: Vec<_> = b.tasks.iter().map(|t| (t.path.as_str(), t.end_ms - t.start_ms)).collect();
     assert_eq!(tasks, [(":app:compileDebugKotlin", 450), (":app:packageDebug", 150)]);
@@ -132,6 +142,7 @@ fn build_end_to_end() {
 fn failed_build_reports_problems() {
     let f = Fake::new("fail", BUILD_ERR, &[("FAKE_GRADLE_EXIT", "1")]);
     let (b, _) = ops::build(&f.ctx, &Opts::default(), &AtomicBool::new(false), &mut ignore).unwrap();
+    drop_logs(&b.log);
     assert!(!b.success && !b.cancelled);
     assert!(b.apks.is_empty());
     let p = &b.problems[0];
@@ -143,6 +154,7 @@ fn failed_build_reports_problems() {
 fn run_end_to_end() {
     let f = Fake::new("run", BUILD_OK, &[]);
     let r = ops::run(&f.ctx, &Opts::default(), None, &AtomicBool::new(false), &mut ignore).unwrap();
+    drop_logs(&r.build.log);
     assert!(r.build.success);
     assert_eq!(r.serial, "fake-1");
     assert_eq!(r.install, Some(adb::Install::Installed));
@@ -173,10 +185,12 @@ fn cancel_stops_gradlew() {
         });
         ops::build(&f.ctx, &Opts::default(), &cancel, &mut ignore).unwrap().0
     });
+    drop_logs(&b.log);
     assert!(b.cancelled && !b.success);
     // SIGINT ended it: well inside the ladder's 10 s before SIGKILL.
     assert!(t.elapsed() < Duration::from_secs(5), "{:?}", t.elapsed());
-    assert!(f.ctx.sup.entries().is_empty(), "gradlew left the ledger");
+    // Only Gradle entries: a Kotlin daemon another build starts meanwhile may be adopted.
+    assert!(!f.ctx.sup.entries().iter().any(|e| e.kind == kiln_proc::Kind::Gradle), "gradlew left the ledger");
 }
 
 #[test]
@@ -190,4 +204,34 @@ fn logcat_follows_the_app() {
     })
     .unwrap();
     assert_eq!(got, [(4242, "KilnFake".to_string(), "onCreate".to_string())]);
+}
+
+/// `host:track-devices-l` from a scripted adb server: the list on connect, then after a hotplug.
+#[test]
+fn track_devices_follows_hotplug() {
+    use std::io::{Read, Write};
+    let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = server.local_addr().unwrap().port().to_string();
+    std::thread::spawn(move || {
+        let (mut c, _) = server.accept().unwrap();
+        let mut len = [0; 4];
+        c.read_exact(&mut len).unwrap();
+        let mut service = vec![0; usize::from_str_radix(std::str::from_utf8(&len).unwrap(), 16).unwrap()];
+        c.read_exact(&mut service).unwrap();
+        assert_eq!(service, b"host:track-devices-l");
+        c.write_all(b"OKAY").unwrap();
+        for list in ["fake-1 device product:fake model:Fake_Phone\n", "fake-1 device product:fake model:Fake_Phone\nfake-2 offline\n"] {
+            write!(c, "{:04x}{list}", list.len()).unwrap();
+        }
+        let _ = c.read(&mut [0]); // hold the stream open until the client hangs up
+    });
+    let f = Fake::new("track", "", &[("ANDROID_ADB_SERVER_PORT", &port)]);
+    let mut seen = Vec::new();
+    adb::track_devices(&f.ctx.env, &AtomicBool::new(false), &mut |ds| {
+        seen.push(ds.iter().map(|d| format!("{} {}", d.serial, d.state)).collect::<Vec<_>>());
+        seen.len() < 2
+    })
+    .unwrap();
+    assert_eq!(seen, [vec!["fake-1 device"], vec!["fake-1 device", "fake-2 offline"]]);
+    assert!(f.calls().is_empty(), "the CLI was not needed");
 }

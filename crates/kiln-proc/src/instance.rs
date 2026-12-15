@@ -148,10 +148,15 @@ fn try_lock(f: &File) -> io::Result<bool> {
     }
 }
 
-/// Serve requests forever, one thread per connection. Only returns if accept fails.
-pub fn serve(l: Listener, handler: Arc<dyn Handler>) -> io::Result<()> {
+/// Serve requests forever, one thread per connection. Never returns, so the lock it owns is
+/// held for as long as the thread runs.
+pub fn serve(l: Listener, handler: Arc<dyn Handler>) -> ! {
     for conn in l.listener.incoming() {
-        let conn = conn?;
+        let Ok(conn) = conn else {
+            // EMFILE and friends pass; giving up would drop the lock.
+            std::thread::sleep(Duration::from_millis(100));
+            continue;
+        };
         if !same_user(&conn) {
             continue; // dropped: the 0600 mode should already have refused it
         }
@@ -160,7 +165,7 @@ pub fn serve(l: Listener, handler: Arc<dyn Handler>) -> io::Result<()> {
             .name("kiln-instance-conn".into())
             .spawn(move || serve_conn(conn, &*handler));
     }
-    Ok(())
+    unreachable!("incoming() never ends")
 }
 
 fn same_user(s: &UnixStream) -> bool {
