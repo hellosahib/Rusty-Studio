@@ -61,8 +61,16 @@ fn adb(env: &env::Env, serial: Option<&str>, args: &[&str]) -> anyhow::Result<St
 }
 
 /// A connection to the adb server; if it is not running, `adb start-server` once, then retry.
+/// The port is the one the adb CLI children see: ANDROID_ADB_SERVER_PORT in the captured
+/// environment, else 5037. (Tests point it at a closed port so only a fake adb CLI answers.)
 fn sock(env: &env::Env, timeout: Duration) -> io::Result<Conn> {
-    adbsock::connect_or_start(SocketAddr::from(adbsock::ADDR), timeout, || {
+    let port = env
+        .vars
+        .iter()
+        .find(|(k, _)| k == "ANDROID_ADB_SERVER_PORT")
+        .and_then(|(_, v)| v.parse().ok())
+        .unwrap_or(adbsock::ADDR.1);
+    adbsock::connect_or_start(SocketAddr::from((adbsock::ADDR.0, port)), timeout, || {
         let _ = adb_raw(env, None, &["start-server"], TIMEOUT);
     })
 }

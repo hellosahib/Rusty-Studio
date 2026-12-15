@@ -44,10 +44,24 @@ pub fn handle(ctx: &Ctx, msg: &Value) -> Option<Value> {
 
 /// Handle one JSON-RPC message. Every tools/call lands in `<root>/.kiln/command-log.jsonl`.
 pub fn handle_with(ctx: &Ctx, allow: Allow, msg: &Value) -> Option<Value> {
-    let root = &ctx.project.root;
+    handle_at(&ctx.project.root, allow, msg, &|c| exec(ctx, c))
+}
+
+/// The primary's side of a message `kiln mcp` forwarded over kiln.sock (`kiln_proc::instance`):
+/// handled on `ctx` with the client's opt-ins (`client`, as sent) ANDed with the primary's own
+/// (`own`), so forwarding never relaxes a gate. Err when `project` is not `ctx`'s project; the
+/// client then runs the message itself.
+pub fn handle_forwarded(ctx: &Ctx, own: Allow, project: &Path, client: &Value, msg: &Value) -> Result<Option<Value>, String> {
+    if project.canonicalize().ok().as_deref() != Some(ctx.project.root.as_path()) {
+        return Err(format!("Kiln has {} open, not {}", ctx.project.root.display(), project.display()));
+    }
+    Ok(handle_with(ctx, own.and(Allow::from_json(client)), msg))
+}
+
+fn handle_at(root: &Path, allow: Allow, msg: &Value, exec: &dyn Fn(Call) -> Outcome) -> Option<Value> {
     dispatch(msg, &|name, args| {
         let built = root.join(".kiln/last-build.json").exists();
-        let (result, record) = call_tool(name, args, allow, built, &|c| exec(ctx, c))?;
+        let (result, record) = call_tool(name, args, allow, built, exec)?;
         // A log we cannot write never fails the call; stderr is free in both transports.
         if let Err(e) = append_log(root, record) {
             eprintln!("kiln mcp: command log: {e}");
@@ -193,6 +207,47 @@ pub fn serve_stdio(ctx: Arc<Ctx>) -> anyhow::Result<()> {
 
 pub fn serve_stdio_with(ctx: Arc<Ctx>, allow: Allow) -> anyhow::Result<()> {
     serve_lines(io::stdin().lock(), &mut io::stdout(), &|m| handle_with(&ctx, allow, m))
+}
+
+/// `kiln mcp` on stdio, sharing a running Kiln app's devices and state. Each message is sent to
+/// the app over the kiln.sock in `dir` (a connection per message, so an app started later is
+/// picked up) with `allow`, which the app enforces too. A tools/call that `allow` refuses is
+/// answered and logged here, never sent. With no app, or when the app declines (another project),
+/// the message runs here on `local()`'s Ctx, opened on first use. A message the app received but
+/// whose reply was lost is an error: it is never run twice.
+pub fn serve_stdio_forwarding(dir: &Path, root: &Path, allow: Allow, local: &dyn Fn() -> anyhow::Result<Arc<Ctx>>) -> anyhow::Result<()> {
+    let ctx = std::cell::OnceCell::new();
+    let here = |msg: &Value| -> Option<Value> {
+        if ctx.get().is_none() {
+            match local() {
+                Ok(c) => _ = ctx.set(c),
+                Err(e) => return msg.get("id").map(|id| error(id, -32603, &format!("{e:#}"))),
+            }
+        }
+        handle_with(ctx.get()?, allow, msg)
+    };
+    serve_lines(io::stdin().lock(), &mut io::stdout(), &|m| forward(dir, root, allow, m, &here))
+}
+
+fn forward(dir: &Path, root: &Path, allow: Allow, msg: &Value, here: &dyn Fn(&Value) -> Option<Value>) -> Option<Value> {
+    let tool = (msg.get("method").and_then(Value::as_str) == Some("tools/call"))
+        .then(|| msg["params"]["name"].as_str())
+        .flatten();
+    if let Some(name) = tool
+        && gate(name, allow, root.join(".kiln/last-build.json").exists()).is_err()
+    {
+        // Refused before exec, so exec never runs.
+        return handle_at(root, allow, msg, &|_| Err(anyhow::anyhow!("refused")));
+    }
+    let Ok(Some(mut c)) = kiln_proc::instance::Client::connect_in(dir) else { return here(msg) };
+    if c.send(&json!({"mcp": msg, "project": root, "allow": allow.to_json()})).is_err() {
+        return here(msg);
+    }
+    match c.recv() {
+        Ok(r) if r.get("error").is_some() => here(msg),
+        Ok(r) => r.get("mcp").filter(|v| !v.is_null()).cloned(),
+        Err(e) => msg.get("id").map(|id| error(id, -32603, &format!("Kiln went away during the call: {e}"))),
+    }
 }
 
 /// One message per line in, one reply per line out. stdout carries nothing else.
@@ -343,6 +398,93 @@ mod tests {
             assert_eq!(base64(i.as_bytes()), o);
         }
         assert_eq!(base64(&[0xfb, 0xff]), "+/8=");
+    }
+
+    /// A project and Ctx in a temp dir; no SDK, JDK or device is ever used.
+    fn temp_ctx(name: &str) -> Arc<Ctx> {
+        let dir = std::env::temp_dir().join(format!("km-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("app")).unwrap();
+        fs::write(dir.join("settings.gradle.kts"), "include(\":app\")\n").unwrap();
+        fs::write(dir.join("app/build.gradle.kts"), "plugins { id(\"com.android.application\") }\n").unwrap();
+        let root = dir.canonicalize().unwrap();
+        let env = kiln_android::env::Env {
+            sdk: root.join("no-sdk"),
+            sdk_source: "test".into(),
+            java_home: root.join("no-jdk"),
+            java_version: 21,
+            java_source: "test".into(),
+            warnings: vec![],
+            vars: vec![],
+        };
+        let sup = Arc::new(kiln_proc::Supervisor::open(root.join("ledger.json")).unwrap());
+        Arc::new(Ctx { env, project: kiln_android::project::open(&root).unwrap(), sup, offline: false })
+    }
+
+    /// A primary that serves `ctx` with `own` opt-ins and counts what reaches it.
+    struct App {
+        ctx: Arc<Ctx>,
+        own: Allow,
+        seen: std::sync::Mutex<Vec<Value>>,
+    }
+    impl kiln_proc::instance::Handler for App {
+        fn open(&self, _: &Path) -> Result<(), String> {
+            Err("no".into())
+        }
+        fn mcp(&self, project: &Path, allow: &Value, msg: &Value) -> Result<Option<Value>, String> {
+            self.seen.lock().unwrap().push(msg.clone());
+            handle_forwarded(&self.ctx, self.own, project, allow, msg)
+        }
+    }
+
+    #[test]
+    fn forwarding_keeps_the_gates() {
+        use kiln_proc::instance::{Instance, serve};
+        let ctx = temp_ctx("fwd");
+        let root = ctx.project.root.clone();
+        let dir = root.join("i");
+        let here = |m: &Value| Some(json!({"here": m["id"]}));
+        let tap = |id: u32| json!({"jsonrpc": "2.0", "id": id, "method": "tools/call", "params": {"name": "tap", "arguments": {"x": 1, "y": 2}}});
+        let text = |r: Option<Value>| r.unwrap()["result"]["content"][0]["text"].as_str().unwrap_or_default().to_string();
+
+        // No app: in-process.
+        let ping = json!({"jsonrpc": "2.0", "id": 1, "method": "ping"});
+        assert_eq!(forward(&dir, &root, Allow::default(), &ping, &here), Some(json!({"here": 1})));
+
+        let Instance::Primary(l) = Instance::acquire_in(&dir).unwrap() else { panic!() };
+        let app = Arc::new(App { ctx: ctx.clone(), own: Allow::default(), seen: Default::default() });
+        let handler: Arc<dyn kiln_proc::instance::Handler> = app.clone();
+        std::thread::spawn(move || serve(l, handler));
+
+        assert_eq!(forward(&dir, &root, Allow::default(), &ping, &here), Some(json!({"jsonrpc": "2.0", "id": 1, "result": {}})));
+        let note = json!({"jsonrpc": "2.0", "method": "notifications/initialized"});
+        assert_eq!(forward(&dir, &root, Allow::default(), &note, &here), None);
+        assert_eq!(app.seen.lock().unwrap().len(), 2);
+
+        // Refused by the client's own flags: answered here, never sent.
+        assert!(text(forward(&dir, &root, Allow::default(), &tap(2), &here)).contains("--allow-device-input"));
+        assert_eq!(app.seen.lock().unwrap().len(), 2);
+        // Allowed by the client, but the app does not allow it: the app refuses.
+        let client = Allow { device_input: true, gradle_tasks: true, first_build: true };
+        assert!(text(forward(&dir, &root, client, &tap(3), &here)).contains("--allow-device-input"));
+        assert_eq!(app.seen.lock().unwrap().len(), 3);
+        let log = fs::read_to_string(root.join(".kiln/command-log.jsonl")).unwrap();
+        assert_eq!(log.lines().filter(|l| l.contains("\"tap\"")).count(), 2, "both refusals logged");
+
+        // Another project: the app declines and it runs here.
+        let other = temp_ctx("fwd-other").project.root.clone();
+        assert_eq!(forward(&dir, &other, Allow::default(), &ping, &here), Some(json!({"here": 1})));
+        assert_eq!(app.seen.lock().unwrap().len(), 4);
+        let _ = fs::remove_dir_all(other);
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn allow_wire_form() {
+        let a = Allow { device_input: true, gradle_tasks: false, first_build: true };
+        assert_eq!(Allow::from_json(&a.to_json()), a);
+        assert_eq!(Allow::from_json(&json!({"device_input": "yes", "gradle_tasks": 1})), Allow::default());
+        assert_eq!(a.and(Allow { device_input: true, ..Default::default() }), Allow { device_input: true, ..Default::default() });
     }
 
     #[test]
