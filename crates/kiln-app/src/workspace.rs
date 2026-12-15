@@ -991,6 +991,10 @@ impl Workspace {
                     }
                     self.refresh_app_id();
                     self.maybe_load_xml(cx);
+                    // A Preview tab that waited on the project renders now.
+                    if self.preview_visible() {
+                        self.preview_refresh(cx);
+                    }
                     if !self.auto.avds {
                         self.services.avds(); // AVD display names for the device pill
                     }

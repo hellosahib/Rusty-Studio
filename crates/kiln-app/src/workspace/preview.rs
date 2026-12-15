@@ -228,6 +228,10 @@ fn tokens(code: &str) -> Vec<&str> {
     out
 }
 
+fn is_kotlin(p: &Path) -> bool {
+    p.extension().is_some_and(|e| e == "kt")
+}
+
 fn upper_first(s: &str) -> String {
     let mut c = s.chars();
     c.next().map(|f| f.to_uppercase().chain(c).collect()).unwrap_or_default()
@@ -302,16 +306,15 @@ impl Workspace {
 
     /// A Kotlin file of the project was saved: re-read the shown file's previews and re-render.
     pub(super) fn preview_saved(&mut self, path: &Path, cx: &mut Context<Self>) {
-        if self.preview_visible() && path.extension().is_some_and(|e| e == "kt") {
+        if self.preview_visible() && is_kotlin(path) {
             self.preview_refresh(cx);
         }
     }
 
     /// Show the active Kotlin file's picked preview: its last image at once, then a render.
     pub(super) fn preview_refresh(&mut self, cx: &mut Context<Self>) {
-        let active = self.editor.as_ref().and_then(|e| e.read(cx).active_path().map(Path::to_path_buf));
-        let file = active.filter(|p| p.extension().is_some_and(|e| e == "kt"));
-        self.preview.fqns = file.as_ref().map(|f| previews(f, &std::fs::read_to_string(f).unwrap_or_default())).unwrap_or_default();
+        let file = self.editor.as_ref().and_then(|e| e.read(cx).active_path().map(Path::to_path_buf));
+        self.preview.fqns = file.as_ref().filter(|f| is_kotlin(f)).map(|f| previews(f, &std::fs::read_to_string(f).unwrap_or_default())).unwrap_or_default();
         self.preview.file = file;
         let Some(key) = self.preview.key() else {
             self.preview.queued = None;
@@ -433,7 +436,7 @@ impl Workspace {
     pub(super) fn preview_panel(&self, p: &Palette, cx: &mut Context<Self>) -> impl IntoElement {
         let muted = |t: String| div().p(px(8.)).text_size(px(13.)).text_color(p.muted).child(t);
         let ui = &self.preview;
-        if ui.file.is_none() {
+        if !ui.file.as_deref().is_some_and(is_kotlin) {
             return muted("Open a Kotlin file to preview it".into()).into_any_element();
         }
         let Some(key) = ui.key() else {
@@ -667,5 +670,79 @@ mod tests {
         assert!(!requested(vcx).contains(&kb));
         assert!(w.read_with(vcx, |w, _| w.preview.running == Some(kc.clone()) && w.preview.queued.is_none()));
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Live, through the app's render path (`Services::preview`: the CLI through the ledger, then
+    /// the decode): `KILN_LIVE_PROJECT=<a rusty new --template compose project> cargo test -p
+    /// kiln-app live_preview -- --ignored --nocapture`. Renders GreetingPreview, then after an edit,
+    /// then with a compile error, restores the file, and stops by pid every daemon a render
+    /// started (temp ledger). Prints each time and the CLI tree's peak footprint and RSS.
+    #[test]
+    #[ignore]
+    fn live_preview() {
+        use crate::services::{Ev, Services};
+        use std::sync::atomic::AtomicBool;
+        use std::time::{Duration, Instant};
+        let root = PathBuf::from(std::env::var("KILN_LIVE_PROJECT").expect("KILN_LIVE_PROJECT")).canonicalize().unwrap();
+        let dir = std::env::temp_dir().join(format!("kiln-live-app-preview-{}", std::process::id()));
+        let sup = Arc::new(kiln_proc::Supervisor::open(dir.join("ledger.json")).unwrap());
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut services = Services::new(None, tx);
+        services.ctx = Some(Arc::new(kiln_android::Ctx::open(&root, sup.clone()).unwrap()));
+        assert!(services.preview_renderer(), "the renderer is not downloaded: this would download it");
+        let file = root.join("app/src/main/java/com/example/previewprobe/MainActivity.kt");
+        let original = std::fs::read_to_string(&file).unwrap();
+        let fqns = previews(&file, &original);
+        assert_eq!(fqns, ["com.example.previewprobe.MainActivityKt.GreetingPreview"]);
+        let key: Key = (file.clone(), fqns[0].clone());
+        let pid = Arc::new(AtomicU32::new(0));
+        let edits = [("as generated", original.clone()), ("after an edit", original.replace("Hello $name!", "Hi $name, edited")), ("with a compile error", original.replace("Greeting(\"Android\")", "Greeting(nope)"))];
+        for (what, text) in edits {
+            std::fs::write(&file, &text).unwrap();
+            let line = services.preview(key.clone(), ":app".into(), Some("debug".into()), pid.clone()).unwrap();
+            let (t0, done) = (Instant::now(), Arc::new(AtomicBool::new(false)));
+            let sampler = {
+                let (pid, done) = (pid.clone(), done.clone());
+                std::thread::spawn(move || {
+                    let mut peak = (0u64, 0u64);
+                    while !done.load(Ordering::Relaxed) {
+                        let p = pid.load(Ordering::Relaxed);
+                        if p != 0 {
+                            let daemon = |q: u32| ["org.gradle.launcher.daemon.bootstrap.GradleDaemon", "org.jetbrains.kotlin.daemon.KotlinCompileDaemon"].iter().any(|m| kiln_proc::has_arg(q, m));
+                            let tree: Vec<u32> = std::iter::once(p).chain(kiln_proc::descendants(p)).filter(|&q| !daemon(q)).collect();
+                            peak.0 = peak.0.max(tree.iter().filter_map(|&q| kiln_proc::footprint(q)).sum());
+                            peak.1 = peak.1.max(tree.iter().filter_map(|&q| kiln_proc::rss(q)).sum());
+                        }
+                        std::thread::sleep(Duration::from_millis(100));
+                    }
+                    peak
+                })
+            };
+            let res = loop {
+                match rx.recv_timeout(Duration::from_secs(600)).expect("no result in 10 min") {
+                    Ev::Preview(k, res, true) if k == key => break res,
+                    _ => {}
+                }
+            };
+            let secs = t0.elapsed().as_secs_f64();
+            done.store(true, Ordering::Relaxed);
+            let (f, r) = sampler.join().unwrap();
+            let shown = res.as_ref().map(|i| (i.size(0).width.0, i.size(0).height.0));
+            eprintln!("{what}: {secs:.1} s, CLI tree peak footprint {} MB, RSS {} MB: {shown:?}\n  {line}", f >> 20, r >> 20);
+            assert_eq!(res.is_ok(), what != "with a compile error", "{:?}", res.err());
+            if let Err(e) = res {
+                assert!(e.starts_with("e: file://") && e.contains("MainActivity.kt"), "{e}");
+            }
+        }
+        std::fs::write(&file, original).unwrap();
+        let pids = std::env::var("KILN_LIVE_PIDS").ok();
+        for e in sup.entries() {
+            eprintln!("render started {:?} pid {} ({} MB footprint); stopping it by pid", e.kind, e.pid, kiln_proc::footprint(e.pid).unwrap_or(0) >> 20);
+            if let Some(p) = &pids {
+                let _ = std::fs::OpenOptions::new().create(true).append(true).open(p).and_then(|mut f| std::io::Write::write_all(&mut f, format!("{} {:?}\n", e.pid, e.kind).as_bytes()));
+            }
+            assert!(sup.stop(e.pid, kiln_proc::TERM_LADDER), "pid {} still running", e.pid);
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
