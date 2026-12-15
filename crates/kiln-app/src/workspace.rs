@@ -62,8 +62,11 @@ pub struct Auto {
     pub module: Option<String>,
     pub variant: Option<String>,
     pub aab: bool,
-    /// `--complete <file>:<line>:<col>` (1-based): print the XML completions there and quit.
+    /// `--complete <file>:<line>:<col>` (1-based): print the completions there and quit: XML
+    /// from the schema, .kt and .java from the symbol index once it is ready.
     pub complete: Option<(PathBuf, usize, usize)>,
+    /// `--complete` in a source file: when the index was asked.
+    complete_asked: Option<Instant>,
     pub quit_when_done: bool,
     /// `--avds`: print the Device Manager's AVD rows and quit.
     pub avds: bool,
@@ -305,6 +308,9 @@ impl Workspace {
                     t.update(cx, |t, _| t.hang_up());
                 }
                 if let Some(e) = &w.editor {
+                    // The index first: it saves its cache on `shutdown`, and the hub's
+                    // supervisor shutdown would SIGTERM it.
+                    e.update(cx, |ed, _| ed.index.as_mut().map(|i| i.shutdown(Duration::from_secs(4))));
                     e.update(cx, |ed, _| ed.lsp.as_mut().map(crate::lsp::Lsp::shutdown));
                 }
                 w.persist_close(cx);
@@ -731,6 +737,63 @@ impl Workspace {
     }
 
     /// Load the XML schema the first time an XML file is active (it costs a ~600 KB parse).
+    /// `--complete` in a .kt or .java file: ⌃Space once the index is ready, print the popup, quit.
+    fn auto_complete_source(&mut self, cx: &mut Context<Self>) {
+        let Some(ed) = self.editor.clone().filter(|e| self.auto.complete.is_some() && !e.read(cx).active_is_xml()) else { return };
+        let state = ed.read(cx).index.as_ref().map(crate::index::Index::state);
+        let Some(asked) = self.auto.complete_asked else {
+            if state == Some(crate::index::State::Ready) {
+                self.auto.complete_asked = Some(Instant::now());
+                ed.update(cx, |ed, cx| ed.complete_now(cx));
+            } else if matches!(state, Some(crate::index::State::Failed(_))) || (state.is_none() && self.services.ctx.is_some()) {
+                eprintln!("kiln-app: --complete: no symbol index ({state:?})");
+                EXIT_CODE.store(1, Ordering::Relaxed);
+                cx.quit();
+            }
+            return;
+        };
+        // No popup: the index found nothing there.
+        let items = match ed.read(cx).shown_completion() {
+            Some(c) => c.items.clone(),
+            None if asked.elapsed() > Duration::from_secs(10) => Vec::new(),
+            None => return,
+        };
+        for it in &items {
+            println!("{}\t{}\t{}", it.kind, it.label, it.detail.trim());
+        }
+        eprintln!("kiln-app: {} completions from the index", items.len());
+        self.auto.complete = None;
+        EXIT_CODE.store(if items.is_empty() { 1 } else { 0 }, Ordering::Relaxed);
+        cx.quit();
+    }
+
+    /// Start or stop the project's index child as settings.json's `index_enabled` says, once the
+    /// environment is in.
+    pub(super) fn sync_index(&mut self, cx: &mut Context<Self>) {
+        let on = cx.global::<crate::settings::Settings>().index_enabled;
+        let (Some(ctx), Some(ed)) = (self.services.ctx.clone(), self.editor.clone()) else { return };
+        // Between a project switch and its services: the old project's context.
+        if self.root.as_ref() != Some(&ctx.project.root) || ed.read(cx).index.is_some() == on {
+            return;
+        }
+        if !on {
+            eprintln!("kiln-app: index_enabled is off: stopping the index child");
+            return ed.update(cx, |ed, _| ed.index = None);
+        }
+        match crate::index::kiln_exe() {
+            Some(exe) => ed.update(cx, |ed, _| ed.index = Some(crate::index::Index::start(ctx.sup.clone(), exe, &ctx.project.root, None))),
+            None => eprintln!("kiln-app: no `kiln` beside the app or on PATH: no symbol index"),
+        }
+    }
+
+    /// A branch switch or a sync's new jars: the index re-reads the project, reusing everything
+    /// unchanged from its cache.
+    pub(super) fn refresh_index(&self, cx: &mut Context<Self>) {
+        if let Some(ix) = self.editor.as_ref().and_then(|e| e.read(cx).index.as_ref()) {
+            ix.refresh();
+        }
+    }
+
     fn maybe_load_xml(&mut self, cx: &mut Context<Self>) {
         let xml = self.editor.as_ref().is_some_and(|e| e.read(cx).active_is_xml());
         if xml && !self.xml_requested && self.services.ctx.is_some() {
@@ -904,6 +967,7 @@ impl Workspace {
                     }
                     *crate::instance::FORWARD.lock().unwrap_or_else(|e| e.into_inner()) = Some(o.forward);
                     self.services.ctx = Some(o.ctx);
+                    self.sync_index(cx);
                     self.mcp = o.mcp;
                     self.status = Status::Ready;
                     // A restored session's Terminal tab starts now that the environment is in.
@@ -1080,6 +1144,7 @@ impl Workspace {
         if let Some(ed) = &self.editor {
             ed.update(cx, |ed, cx| ed.lsp_tick(window, cx));
         }
+        self.auto_complete_source(cx);
         if new_logs && self.pane == Pane::Logcat {
             self.log_scroll.scroll_to_item(self.logs.len() + 1, ScrollStrategy::Bottom);
         }
@@ -1268,6 +1333,9 @@ impl Workspace {
                     self.pane = Pane::Problems;
                 }
                 self.status = Status::Done { ok: r.success, title: if r.success { "Sync Succeeded".into() } else { "Sync Failed".into() }, detail };
+                if r.success {
+                    self.refresh_index(cx);
+                }
                 r.success
             }
         };
@@ -2065,7 +2133,8 @@ impl Workspace {
 
     fn footer(&self, p: &Palette, cx: &gpui::App) -> impl IntoElement {
         let errors = self.all_problems(cx).iter().filter(|p| p.severity == Severity::Error).count();
-        let lsp = self.editor.as_ref().and_then(|e| e.read(cx).lsp.as_ref().map(|l| l.chips())).unwrap_or_default();
+        let mut lsp = self.editor.as_ref().and_then(|e| e.read(cx).lsp.as_ref().map(|l| l.chips())).unwrap_or_default();
+        lsp.extend(self.editor.as_ref().and_then(|e| e.read(cx).index.as_ref().map(|i| i.chip())));
         let mut mem: Vec<(&str, &'static str, u64)> = Vec::new();
         for (kind, label, ic) in [(Kind::Emulator, "Emulator", "phone"), (Kind::Logcat, "logcat", "")] {
             let sum: u64 = self.mem.iter().filter(|(k, _)| *k == kind).map(|(_, b)| b).sum();
@@ -2325,6 +2394,17 @@ impl Render for Workspace {
                 d.on_action(cx.listener(move |w, _: &crate::editor::Find, window, cx| {
                     w.sdk.open = false;
                     ed.update(cx, |ed, cx| ed.find(window, cx));
+                }))
+            })
+            .when_some(self.editor.clone(), |d, ed| {
+                let e2 = ed.clone();
+                d.on_action(cx.listener(move |w, _: &crate::editor::GoToSymbol, window, cx| {
+                    w.sdk.open = false;
+                    ed.update(cx, |ed, cx| ed.open_symbols(false, window, cx))
+                }))
+                .on_action(cx.listener(move |w, _: &crate::editor::GoToSymbolInFile, window, cx| {
+                    w.sdk.open = false;
+                    e2.update(cx, |ed, cx| ed.open_symbols(true, window, cx))
                 }))
             })
             .on_mouse_move(cx.listener(|w, e, _, cx| w.drag_move(e, cx)))

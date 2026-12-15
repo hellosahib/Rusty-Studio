@@ -6,6 +6,9 @@ pub mod find;
 pub mod git;
 mod intel;
 pub mod session;
+mod symbols;
+
+pub use intel::kind_mark;
 
 use std::cell::Cell;
 use std::ops::Range;
@@ -34,7 +37,7 @@ actions!(
     [
         Backspace, Delete, Newline, Indent, Left, Right, Up, Down, SelectLeft, SelectRight, SelectUp, SelectDown, Home,
         End, SelectHome, SelectEnd, SelectAll, Save, Copy, Cut, Paste, Cancel, Undo, Redo, SelectNext, AddCursorAbove,
-        AddCursorBelow, Find, FindNext, FindPrevious, Complete, GoToDefinition
+        AddCursorBelow, Find, FindNext, FindPrevious, Complete, GoToDefinition, GoToSymbol, GoToSymbolInFile
     ]
 );
 
@@ -82,6 +85,9 @@ pub fn bindings() -> Vec<gpui::KeyBinding> {
         K::new("escape", Cancel, c),
         K::new("ctrl-space", Complete, c),
         K::new("f12", GoToDefinition, c),
+        // The symbol picker's field: Up and Down move its selection.
+        K::new("up", Up, Some("SymbolPicker")),
+        K::new("down", Down, Some("SymbolPicker")),
     ]
 }
 
@@ -139,8 +145,17 @@ pub struct Editor {
     pub exec: Option<(PathBuf, usize)>,
     /// Language servers for .kt and .java tabs, once the project's services are up.
     pub lsp: Option<crate::lsp::Lsp>,
+    /// The symbol index child (settings.json `index_enabled`), once the project's services are up.
+    pub index: Option<crate::index::Index>,
+    /// Index requests in flight.
+    index_reqs: Vec<intel::IndexReq>,
     /// The last LSP completion reply, which the popup narrows as the prefix grows.
     lsp_items: Vec<xmlcomplete::Item>,
+    /// `lsp_items` came from the index: badged, and asked again on every keystroke (it matches
+    /// camel humps, which the prefix filter would drop).
+    from_index: bool,
+    /// ⇧⌘O / ⌘T.
+    picker: Option<symbols::Picker>,
     /// Typing asks for completion once this passes.
     complete_due: Option<Instant>,
     /// Where the mouse rests (line, col) and since when, for hover.
@@ -190,7 +205,11 @@ impl Editor {
             breakpoints: Vec::new(),
             exec: None,
             lsp: None,
+            index: None,
+            index_reqs: Vec::new(),
             lsp_items: Vec::new(),
+            from_index: false,
+            picker: None,
             complete_due: None,
             rest: None,
             hover: None,
@@ -213,6 +232,11 @@ impl Editor {
     /// Cursor position, 0-based line and column.
     pub fn line_col(&self) -> Option<(usize, usize)> {
         self.buf().map(Buffer::line_col)
+    }
+
+    /// The open completion popup (`--complete` and tests).
+    pub fn shown_completion(&self) -> Option<&Completion> {
+        self.completion.as_ref().map(|(c, _)| c)
     }
 
     /// The popup's choices for the cursor (`--complete` and tests).
@@ -627,7 +651,7 @@ impl Editor {
                                 }))
                             })
                             .when_some(self.completion.as_ref().filter(|_| current), |d, (c, sel)| {
-                                d.child(popup(&p, c, *sel, cw * cur_col.saturating_sub(c.replace) as f32, lh))
+                                d.child(popup(&p, c, *sel, cw * cur_col.saturating_sub(c.replace) as f32, lh, self.from_index && !self.active_is_xml()))
                             })
                             .when_some(hover.filter(|_| self.completion.is_none()), |d, (t, x)| d.child(intel::hover_popup(&p, &t, x, lh))),
                     )
@@ -657,7 +681,8 @@ impl Editor {
 
 /// Ten rows of the completion list around the selection, under the cursor's line (above it
 /// when there's no room): a kind marker, the label, then its signature or type, muted.
-fn popup(p: &Palette, c: &Completion, sel: usize, x: Pixels, line_h: f32) -> impl IntoElement {
+/// `badge`: the items came from the symbol index.
+fn popup(p: &Palette, c: &Completion, sel: usize, x: Pixels, line_h: f32, badge: bool) -> impl IntoElement {
     const ROWS: usize = 10;
     let first = sel.saturating_sub(ROWS - 1);
     let list = div()
@@ -698,7 +723,8 @@ fn popup(p: &Palette, c: &Completion, sel: usize, x: Pixels, line_h: f32) -> imp
                 })
                 .child(it.label.clone())
                 .when(!it.detail.is_empty(), |d| d.child(div().text_color(if on { p.on_accent } else { p.muted }).child(intel::clip(&it.detail, 70))))
-        }));
+        }))
+        .when(badge, |d| d.child(div().px(px(8.)).text_size(px(10.)).text_color(p.muted).child("index")));
     intel::line_popup("completion-popup", x, line_h, list)
 }
 
@@ -823,12 +849,12 @@ impl Render for Editor {
             .on_action(cx.listener(|ed, _: &Left, _, cx| ed.edit(cx, |b| b.left(false))))
             .on_action(cx.listener(|ed, _: &Right, _, cx| ed.edit(cx, |b| b.right(false))))
             .on_action(cx.listener(|ed, _: &Up, _, cx| {
-                if !ed.move_selection(false, cx) {
+                if !ed.picker_move(false, cx) && !ed.move_selection(false, cx) {
                     ed.edit(cx, |b| b.vertical(false, false))
                 }
             }))
             .on_action(cx.listener(|ed, _: &Down, _, cx| {
-                if !ed.move_selection(true, cx) {
+                if !ed.picker_move(true, cx) && !ed.move_selection(true, cx) {
                     ed.edit(cx, |b| b.vertical(true, false))
                 }
             }))
@@ -874,6 +900,7 @@ impl Render for Editor {
                     .when_some(note, |d, n| d.child(div().text_color(p.err).child(n))),
             )
             .children(self.find_bar(&p, cx))
+            .children(self.symbol_picker(&p, cx))
             .child(
                 div()
                     .id("code")

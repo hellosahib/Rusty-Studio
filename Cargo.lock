@@ -2690,6 +2690,7 @@ dependencies = [
  "kiln-android",
  "kiln-debug",
  "kiln-git",
+ "kiln-index",
  "kiln-lsp",
  "kiln-mcp",
  "kiln-proc",
