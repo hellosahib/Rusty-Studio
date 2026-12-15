@@ -532,8 +532,7 @@ means restarting the server with the new folder list.
   the second folder as a full project, rather than only opening the file, was not checked.
 - Not measured: first-diagnostics times for the `initialize` runs (the probe timed definition),
   and RSS figures stable enough to compare.
-- The decision is the owner's: D12, awaiting the owner. Until then the branch runs one server per
-  project with a live cap (the focused window and one more; a background window's servers stop
+- Decided by the owner (D12): one server per project with a live cap (the focused window and one more; a background window's servers stop
   after 2 unused minutes).
 
 ### Many projects: windows, budgets and a live run

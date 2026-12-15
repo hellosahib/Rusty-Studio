@@ -364,13 +364,13 @@ Android Studio keeps each open project's indexes, PSI caches and services in its
 | Emulators and iOS simulators | One instance per AVD or udid, visible to every project | A device is not tied to a project; Run asks which project's app to install |
 | Flutter device daemon | One per Flutter SDK version | Device discovery is SDK-wide; each `flutter run` session stays per app |
 | Gradle daemons | Gradle reuses a daemon when the Gradle version, JVM and JVM args match | Rusty Studio shows which projects share each daemon and stops idle ones |
-| Language servers | One process per language per JDK, with each project added as an LSP workspace folder | Multi-root support must be verified per server (open question) |
+| Language servers | One process per language per project, live for the focused window and one more (owner decision, 2026-12-15) | kotlin-lsp 271 ignores workspace folders added after start (measured) |
 | Git | Stateless `git` processes per command | Nothing to share |
 
 **What starts per project, only on use:**
 
 - Sync: a Gradle run for the sync dump, only on an explicit Sync or on Build or Run while the model is never-synced or stale. The model is cached in `.kiln/` and reused on the next open, so reopening needs no Gradle run.
-- **Language servers:** the server attaches the project's workspace folder when one of its files is opened, and detaches it after the idle timeout.
+- **Language servers:** each project window runs its own servers. Only the focused window starts one; the focused window and the most recently focused other window keep theirs (the live cap), and a background window's servers stop after 2 unused minutes. Owner decision, 2026-12-15 (D12).
 - **Run sessions:** build, install, launch, logcat filter, and a Flutter run session.
 
 **Switching projects** is a UI change inside one process. It starts nothing, and a background project keeps its last diagnostics on screen.
@@ -383,7 +383,7 @@ Android Studio keeps each open project's indexes, PSI caches and services in its
 
 **Open.**
 
-- Whether kotlin-lsp, jdtls and the Dart analysis server handle many workspace folders in one process (LSP `workspaceFolders`) without memory growing per folder is unverified. If one does not, Rusty Studio runs one server per active project and stops it when that project goes idle.
+- Measured for kotlin-lsp 271 (report, "Many projects: kotlin-lsp, one server or several"): it ignores folders added to a running server, so sharing one would mean restarting it with every folder (19–41 s) whenever a project opens or closes. One shared server costs about 30–50 MB per extra folder against about 600–700 MB per extra server; the owner chose the cap over the restarts. jdtls and the Dart analysis server are unverified.
 - Android Studio's actual cost for a second project is unmeasured. It is the first comparison in the measurement protocol.
 
 ## Agent integration

@@ -233,7 +233,7 @@ a line containing the text arrives, so scripts and tests terminate.
     quit only, in the future each window's `on_app_quit` returns. gpui runs every quit callback
     before polling any future, so each window's index saves its cache and its servers stop
     before the sweep's SIGTERM.
-  - Language servers: one set per project with D12's live cap (awaiting the owner): only the
+  - Language servers: one set per project with D12's live cap: only the
     focused window starts servers, at most the focused window and the one focused before it keep
     theirs (LRU, `lsp::evict`), and a background window's servers stop after 2 unused minutes.
     Focusing a window again restarts its visible tab's server.

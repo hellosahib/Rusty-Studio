@@ -68,6 +68,15 @@ holds the open items in detail.
 
 ## Many projects
 
+- Footprint per extra idle window is about 26 MB against the spec's 20 MB (RSS 2–3 MB, met):
+  mostly window drawing surfaces (IOSurface and graphics memory). Measure a release build; look at
+  gpui's surface size for hidden windows.
+- Reopen (49–55 ms) was timed for model and tree only, not window creation, the first frame or
+  services coming up.
+- Not seen on screen: switching windows, the per-window chips, closing one window while others
+  stay open, and a restored background window starting its server once focused.
+- jdtls with several workspace folders is unverified (diagnostics arrived for a second folder,
+  but not confirmed as a full import).
 - Logcat processes can't be attributed to a window: ledger entries carry no project. Add an
   optional project tag to kiln-proc's ledger entries so each window's memory chip can count its
   own logcat.

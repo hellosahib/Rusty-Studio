@@ -131,9 +131,14 @@ a migration), the ledger and `kiln.sock`, `KILN_*` variables, `.kiln/` project f
 `TERM_PROGRAM=Rusty Studio` in the terminal, and the app's executable `kiln-app` (what `ps` and crash
 reports show). Flutter's client id, when v3 adds it, is `FLUTTER_HOST=RustyStudio` (no space).
 
-## D12. kotlin-lsp across projects: one server or one per project (awaiting the owner)
+## D12. Language servers: one per project, with a live cap
 
-Awaiting the owner, who asked for the full measurements first (2026-12-15). Figures in
+Decided by the owner on 2026-12-15, after the full measurements: "the cap". Each project window
+runs its own servers; only the focused window starts one, the focused window and the most
+recently focused other window keep theirs, and a background window's servers stop after 2 unused
+minutes. It costs about 0.5–0.7 GB more than one shared server with 2–5 projects open, and avoids
+a 19–41 s re-import of every project whenever one opens or closes. Revisit if a kotlin-lsp
+handles `didChangeWorkspaceFolders`. Figures in
 report.md, "Many projects: kotlin-lsp, one server or several". In short:
 
 - kotlin-lsp 271 ignores `workspace/didChangeWorkspaceFolders` ("Notification handler … is not
@@ -146,7 +151,13 @@ report.md, "Many projects: kotlin-lsp, one server or several". In short:
   server with the new list, which re-imports every folder (19–41 s until the last answers,
   warm). A one-project server restarts warm in 1.1 s.
 - Options: (a) one server per project with a live cap (focused window plus one more, LRU, a
-  background window's servers stop after 2 unused minutes): built on the branch, so it is what
-  runs until the owner decides; (b) one shared server, restarted with the folder list whenever a
+  background window's servers stop after 2 unused minutes): chosen by the owner; (b) one shared server, restarted with the folder list whenever a
   Kotlin project opens or closes; (c) a hybrid: (a) now, (b) if a later kotlin-lsp handles
   `didChangeWorkspaceFolders`.
+
+## D13. Light Compose previews, after G2
+
+Decided by the owner on 2026-12-15: "Yes, light previews". The spec keeps Compose preview after
+v3; this pulls a light form forward: PNGs rendered out of process by `android --no-metrics preview`
+on save, shown in the right panel, with no resident JVM and no layoutlib inside Rusty Studio.
+Queued after G2, behind a feasibility check reported before anything is built (backlog.md).

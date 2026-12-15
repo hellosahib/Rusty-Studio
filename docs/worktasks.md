@@ -36,71 +36,36 @@ Each line: what, the merge commit, how it was verified. Android features by ID a
 | Rust symbol index (`kiln-index`, `rusty index serve` child), G5 | b5d7276 | measured, all five targets met on fixtures (report "G5") |
 | Index in the editor: completion before a server is ready, definition fallback, ⇧⌘O, ⌘T, chip | c2db8ab, a10bb1f, eaa49f6 | tests (real child); seen on screen |
 | Running Devices over emulator gRPC (`kiln-emu`), screencap fallback | 7f46edf, 1605d48, 6e9b01c | tests; live emulator test; seen on screen except a real drag |
+| Rename: the app is Rusty Studio, the CLI and MCP server `rusty` (D11) | 3217a4a, b96ee07, 7bea12e | tests; menus, window title and CLI seen on screen; start screen, About, Dock and Running Devices not yet |
+| Many projects open at once: one window per project, routing, per-window shutdown, restore, live language-server cap (D12) | 2f6abaa (branch 198ed3c–3ebc7b4) | 390 tests; live run with 2 and 5 copies; budgets in report "Many projects"; not yet seen on screen |
 | Release workflow: manual run creates the tag and release with the DMG | 0822305 | YAML and scripts checked locally; never run on GitHub (not pushed) |
 
 Gate status: G0 measured (2 ms key budget missed), G1 measured, G5 met on fixtures, G6 passed,
-G2 not yet run cleanly (early figures in report "G2, early").
+G2 not yet run cleanly (early figures in report "G2, early"); its 2- and 5-project rows are now
+measurable.
 
 ## In progress
 
-**Many projects open at once** (owner: "yes, build multi-project support first").
+Nothing is being built right now. The next slice is G2 (Pending, item 1); the lead runs it.
 
-- **Brief, in full:** [briefs/multi-project.md](briefs/multi-project.md).
-- **Who:** a subagent of the lead session (the Claude Code session that owns `main`), working in
-  worktree `.claude/worktrees/agent-a9d5838305bcbe1b4`, branch `worktree-agent-a9d5838305bcbe1b4`,
-  branched from `7f46edf`.
-- **The worktree lock** (`git worktree list` shows "locked") names pid 58078. That is the lead
-  session's own process: the subagent runs inside it, so 58078 alive says nothing about the
-  agent. The lock records the start time in UTC (02:56:43); `ps` shows local time (08:26:43 IST),
-  which is the same instant, not a reused pid.
-- **Phase 1** (kotlin-lsp matrix: one server with 1, 2 and 5 folders against 2 servers; isolation;
-  removing a folder; a broken import; swap time against a warm restart). Owner rule: "go with the
-  shared server if the numbers hold", else a live cap (focused project plus one more, LRU).
-  State: **measured in full** on the branch (`075dc3f`: report.md section and D12 "awaiting the
-  owner", no verdict). In short: kotlin-lsp ignores folders added after initialize, so a shared
-  server must restart with every folder whenever a project opens (19–41 s re-import); with
-  folders given at initialize it isolates projects and costs about 30–50 MB footprint per extra
-  folder (1 folder 580 MB, 2 folders 610 MB, 5 folders 772 MB), against 581 + 730 MB for two
-  servers. A broken import stays in its own folder. A one-project restart is 1.1 s warm.
-- **Owner, 2026-12-15:** "Wait for the full measurements, then decide." The matrix is now
-  complete and with the owner. The cap (`97c599e`) is not merged until the owner rules.
-- **Phase 2** (windows per project, routing, per-window child shutdown; see the brief): code in
-  progress in the worktree. Agents commit WIP checkpoints to their branch at each sub-step from
-  2026-12-15 on; before that, nothing was committed.
-- **Base is stale:** main moved on after `7f46edf`. `6e9b01c` changed
-  `crates/kiln-app/src/workspace.rs` and `crates/kiln-app/src/services.rs`, which the branch also
-  edits: expect conflicts there at merge (keep both sides: the screen-bounds fix and test, the
-  `pointed` mock field, and the branch's per-window code). The agent does not rebase; the lead
-  merges.
-- **Merge note:** main renamed user-visible "Kiln" to "Rusty Studio" and the CLI to `rusty`
-  (D11, `3217a4a`, `b96ee07`, `7bea12e`); at merge, grep the branch's new strings for "Kiln" and
-  `kiln <command>`.
-- **Phase 2: done** (agent finished; branch at `3ebc7b4`, 390 tests and clippy pass). A trial
-  merge with the rename reconciled is committed on local branch `trial-multiproject`, not on
-  main. Budgets: RSS 2–3 MB per extra idle window (met), footprint about 26 MB (missed, mostly
-  window drawing surfaces), reopen 49–55 ms (met, model and tree only).
-- **Next step (lead):** the owner's shared-or-cap call. With the cap: merge
-  `trial-multiproject` into main; with a shared server: change the cap code first. Then, as when the agent reports: review the diff, merge into main, resolve the conflicts above, then the
-  after-merge steps in AGENTS.md; rebuild Rusty Studio.app, ask the visual-check session to look at
-  multi-window, and add the Compose-previews decision as the next free D-number (D13).
+### If a slice agent is gone
 
-### If the slice agent is gone
+For whatever slice is in flight, with its worktree `<wt>` and agent id `<id>`:
 
-1. Is the agent alive? Not from the lock's pid (see above). Alive means any of: its transcript
-   `~/.claude/projects/-Users-sahib-singh-FlutterProjects-kiln/*/subagents/agent-a9d5838305bcbe1b4.jsonl`
-   changed in the last 15 minutes; a WIP commit on the branch in the last 30 minutes; a cargo,
-   kotlin-lsp or Gradle process started from the worktree (`pgrep -fl agent-a9d5838305bcbe1b4`).
-   None of those, or the owner says the session ended: continue.
-2. `git -C .claude/worktrees/agent-a9d5838305bcbe1b4 status` and `log main..HEAD`. Commit what is
-   there to the branch as `wip: recovered checkpoint` (do not discard anything), then
-   `git worktree unlock` it.
-3. Read the brief and this section. Rerun phase 1 if no D12 commit exists. Build and test in the
-   worktree with its own `CARGO_TARGET_DIR`; pick up phase 2 from the last checkpoint.
-4. Processes the agent may have left: the probe's kotlin-lsp and the Gradle daemons that its
-   import starts are not in Rusty Studio's ledger. Take their pids from `pids.txt` in the worktree, or the
-   probe's own output ("Gradle daemons started meanwhile: [...]"), or parentage (a daemon's
-   parent is the probe's kotlin-lsp while it runs). Stop those by pid. Leave Android Studio's
-   daemons and the emulator below alone.
+1. Is the agent alive? Not from the worktree lock's pid: that is the lead session's own process
+   (a subagent runs inside it), and the lock records its start time in UTC while `ps` shows local
+   time. Alive means any of: its transcript
+   `~/.claude/projects/-Users-sahib-singh-FlutterProjects-kiln/*/subagents/agent-<id>.jsonl`
+   changed in the last 15 minutes; a WIP commit on its branch in the last 30 minutes; a cargo,
+   kotlin-lsp or Gradle process started from `<wt>` (`pgrep -fl <id>`). None of those, or the
+   owner says the session ended: continue.
+2. `git -C <wt> status` and `log main..HEAD`. Commit what is there to the branch as
+   `wip: recovered checkpoint` (do not discard anything), then `git worktree unlock` it.
+3. Read the slice's brief in `docs/briefs/` and pick up from the last checkpoint, building and
+   testing in `<wt>` with its own `CARGO_TARGET_DIR`.
+4. Processes outside the ledger (a probe's language server, the Gradle daemons its import
+   starts): pids from `pids.txt` in `<wt>`, the probe's own output, or parentage. Stop those by
+   pid. Leave Android Studio's daemons and the emulator below alone.
 
 ### Do not touch
 
@@ -111,8 +76,8 @@ G2 not yet run cleanly (early figures in report "G2, early").
 - Android Studio and its daemons (the visual-check session uses Studio for G2).
 
 **Last good commit** means the newest main commit whose full checks passed (workspace tests,
-clippy, Rusty Studio.app build). Docs-only commits on top of it don't change that. Now: `7bea12e` (the Rusty Studio and `rusty`
-rename).
+clippy, Rusty Studio.app build). Docs-only commits on top of it don't change that. Now: the multi-project merge, `2f6abaa`
+plus this commit's docs (its checks are in this commit's message).
 
 ## Pending, in order
 
@@ -121,7 +86,7 @@ rename).
    machine with no agents running. Report footprint and RSS, Rusty Studio with a Kotlin file open and
    kotlin-lsp ready, both "all servers live" and "focused project only". Under 25% saving fails.
    Studio's side needs its GUI (the visual-check session ran it before). Small fixtures only.
-2. **Light Compose previews** (owner: "Yes, light previews"): feasibility check of
+2. **Light Compose previews** (D13, owner: "Yes, light previews"): feasibility check of
    `android --no-metrics preview` first, reported before building. Full scope in
    [backlog.md](backlog.md), "Queued".
 3. **Waiting on the owner:** a Developer ID Application certificate and notary profile (the DMG
