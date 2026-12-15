@@ -300,13 +300,105 @@ printed twice (the trace listener registered once per build of the composite).
 - **Warm no-op vs the spec.** The spec measured 0.38–0.42 s with plain gradlew. Kiln's figure adds
   the init script and output parsing.
 
+### G0, the editor at scale, and G5, the index (P6a)
+
+Release build, Apple-silicon Mac. Another agent's Gradle builds (gate G6) ran at the same time, so
+every figure is the median of 3 runs (per-run p50 or p99, then the median of those). Files from
+a generator: 10,000 lines of Kotlin (331 KB; the spec's G0 size), 50,000 lines (1.67 MB; the
+brief's scale case, which the spec does not name) and a 100 KB single line (the spec's "line over
+64 KB" limit).
+
+| Measure | 10k lines | 50k lines | 100 KB line | Spec target |
+|---|---|---|---|---|
+| Highlighting | on | off (over the 1 MB limit) | off (large-file mode, new) | off over 16 MB or a 64 KB line |
+| Open: read + parse + first rows | 43.6 ms (parse 42.6) | 1.6 ms | 0.6 ms | first paint ≤ 50 ms (10k) |
+| Memory added by the open file | +14.3 MB RSS (mostly the tree) | +3.1 MB | +0.6 MB | n/a |
+| Reparse per keystroke | p95 0.23 ms (was a full parse, 41–65 ms) | none | none | p95 ≤ 5 ms (10k) |
+| Keystroke handler in the window | p50 1.15, p99 2.05 ms | p99 0.06 ms | p99 0.07 ms | ≤ 2 ms main thread per key (10k) |
+| Keystroke handler + its frame (draw and present) | p50 3.8, p99 7.6 ms | p50 2.9, p99 5.3 ms | p50 6.9, p99 11.3 ms | p99 ≤ 16 ms keystroke to pixels |
+| Scroll: a page jump + its frame | p99 8.3 ms | p99 6.3 ms | p99 5.4 ms | n/a |
+| Scroll, model only (spans and text of 40 rows) | p99 0.15 ms per page | p99 0.03 ms | n/a | n/a |
+| Find all `count` (plain) | 0.4 ms, 5,994 matches | 1.5 ms, 29,997 | n/a | n/a |
+| Replace All `count`, then reparse | 44 ms (5,994 edits) | 41 ms (29,997 edits) | n/a | n/a |
+| Undo of that Replace All | 36 ms | 39 ms | n/a | n/a |
+| Save (temp file, fsync, rename) | 13.8 ms | 9.7 ms | 9.1 ms | n/a |
+
+- **Fixed: every keystroke reparsed the whole file.** It took 41–65 ms on the 10k file, against
+  p95 ≤ 5 ms and ≤ 2 ms of main-thread work. `Buffer::record` (the one hook that splice, undo and
+  redo share) now also logs a tree-sitter `InputEdit`, and the editor edits the old tree and
+  reparses incrementally (0.2 ms). Tested: after typing at several cursors, undo, redo, Replace
+  All, reload and a replaced selection, the tree equals a fresh parse.
+- **Fixed: no line-length limit.** On the 100 KB line every keystroke cost 11.6 ms before any
+  drawing (3 ms reparse, 8.4 ms of query spans over the line). The spec's large-file mode now
+  applies to a file with a line over 64 KB: it opens without highlighting (tested).
+- **The 10k numbers pass, except one:** the frame. Handler plus frame is p99 7.6 ms, under 16 ms
+  even after waiting up to one vsync (8.3 ms at 120 Hz). But the ≤ 2 ms main-thread budget holds
+  only for the handler. gpui's draw and present of the whole window takes 1.2–5 ms per frame,
+  with or without the flood, and with or without highlighting. That cost is gpui's and the
+  window's, not the editor model's.
+- **The 10k handler varied by run:** p50 0.36 ms in one run and 1.2–1.3 ms in the others,
+  against 0.29 ms headless. The likely cause, not shown, is the app running at a low clock
+  between keys 50 ms apart.
+- **Open is at the 50 ms line.** The figure is 42–68 ms by run. The first frame's paint comes on
+  top, and the parse runs on the main thread. The spec's background parse would take it off the
+  main thread; it is not built.
+- **50k lines are not highlighted.** The editor's limit is 1 MB, not the spec's 16 MB. With the
+  limit raised (one run), a 50k file opened in 210 ms (207 ms parse), took +68 MB (the tree is
+  about 40 bytes per source byte), and typing still cost only p99 2.0 ms. Raising the limit to
+  16 MB would mean seconds to open and a tree of about 650 MB, so the limit was kept. The owner
+  should choose a value between 1 and 16 MB, and the spec's figure needs revisiting.
+- **Replace All keeps at most 100,000 matches** (`find::MAX`). None of these runs reached that
+  limit: 73,329 matches of `e` in the 50k file were all kept. A file with more matches would be
+  replaced only in part, and nothing would say so.
+- Search with the find bar open: each keystroke runs the query over the whole buffer again,
+  about 0.4 ms on the 10k file. It needs no change at this size.
+
+How it was measured:
+- `kiln-app --bench-editor <file>` (new) runs the editor's own code without a window: open,
+  parse, 500 keystrokes mid-file with a newline every 25, scrolling page by page, find,
+  Replace All, undo, redo, and save to a temp file beside it.
+- `GPUI_MEASUREMENTS=1 KILN_MOCK_LOGCAT_RATE=10000 kiln-app --project <dir> --mock ok --run
+  --bench-type <file>` (new) uses the real window. A mock build reaches the logcat console, which
+  then takes 10,000 lines/s (the spec's "child-output flood"). It types 300 keys through the
+  editor's input handler, then makes 300 page jumps, 50 ms apart. It prints each handler's time,
+  and gpui prints each frame's draw and present time. Each step is paired with the frame after it.
+- The pairing script and the file generator are short Python scripts, kept outside the repo.
+
+Not measured:
+- **Input timestamp to the Metal present time.** gpui's `profiler` feature measures it, but it
+  needs `hdrhistogram`, which is not in the offline registry. The vsync wait is therefore not in
+  the figures above.
+- Real key events (no permission for synthetic events); the keys enter through the editor's
+  input handler.
+- gpui churn per month.
+
+**G5 cannot be measured: Kiln has no index yet.** The spec's G5 covers the Rust Kotlin and Java
+symbol index (SQLite stores, class files and Kotlin metadata, the "approximate" fallback for
+kotlin-lsp). Its targets:
+- about 32 MB resident per 10k files, and over 64 MB per project fails;
+- a cold index of 10k files in ≤ 20 s, and android.jar in ≤ 3 s;
+- completion over 1M symbols at p99 ≤ 30 ms;
+- definition answers agreeing with kotlin-lsp ≥ 90% on the large app.
+
+No branch has that index; the report's M3 gap already lists it. What exists near it:
+- project search, which scans files with no index (`kiln-app --project <dir> --search
+  needleUnique`):
+  - 5–8 ms on `fixtures/multi` and `fixtures/convention`;
+  - 225–247 ms over a generated 50-module tree of 10,000 Kotlin files (39 MB), with the page cache
+    warm and about 11 MB max RSS;
+- the `res/values` index for XML;
+- the language servers' own indexing, which G1 measured above.
+
+None of these is G5.
+
 ## Gaps against the spec's v1
 
 - **Built:** the supervisor and ledger (M1); the headless build, run and logcat through the CLI and
   MCP (M1); tracing; a thin editor shell (M2: rope buffer, atomic save, tree-sitter Kotlin
   highlighting, file tree, console).
 - **Not built, by milestone:**
-  - **M0 gates.** None run: G0 editor spike, G1 kotlin-lsp, G2 vs Studio, G5 index, G6 AGP 9.
+  - **M0 gates.** G0 measured (above; the frame's draw and gpui churn are open). G1 and G2 have
+    early figures. G5 cannot run until the Rust symbol index exists. G6 (AGP 9) is not run here.
   - **M1.**
     - The fake adb, fake gradlew and scripted LSP used for testing.
     - Emulator gRPC (see Q1).
