@@ -7,6 +7,7 @@ mod highlight;
 mod icons;
 mod input;
 mod logring;
+mod recent;
 mod script;
 mod search;
 mod services;
@@ -99,6 +100,16 @@ fn main() {
             "--edit-script" => edit_script = Some((PathBuf::from(value()), value())),
             "--complete" => auto.complete = Some(parse_pos(&value()).unwrap_or_else(|| usage())),
             "--expect-log" => expect = Some(value()),
+            "--new-project-sheet" => auto.new_sheet = true,
+            "--create-project" => {
+                auto.create_project = Some(std::path::absolute(value()).unwrap_or_else(|_| usage()));
+                auto.quit_when_done = true;
+            }
+            "--template" => auto.template = Some(kiln_android::newproject::Template::parse(&value()).unwrap_or_else(|| usage())),
+            "--recent" => {
+                recent::print(&recent::path());
+                return;
+            }
             "--mock" => {
                 mock = Mock::parse(&value());
                 if mock.is_none() {
@@ -118,6 +129,7 @@ fn main() {
              \x20      [--debug --break <File.kt>:<line> [--step over|into|out] --expect-hit]\n\
              \x20      [--sdk-list | --sdk-install <package> | --sdk-uninstall <package>] [--sdk-root <dir>]\n\
              \x20      [--find <file> <text> [--case] [--regex] | --search <text> | --edit-script <file> <script>]\n\
+             \x20      [--new-project-sheet | --create-project <dir>] [--template compose|views|none] [--recent]\n\
              --build, --build-aab, --test, --lint, --sync, --avds and --frames quit when done, with 0 on success.\n\
              --expect-hit quits after the first hit (and the step), printing frames and locals; 1 if none.\n\
              --sdk-list prints the SDK Manager's rows. --sdk-install/--sdk-uninstall run the command the panel\n\
@@ -125,7 +137,10 @@ fn main() {
              --appearance forces the window's light or dark appearance and palette, whatever the system's.\n\
              --find prints each match's line:col; --search searches --project (or .) and prints the results\n\
              by file and the time; --edit-script runs editor commands on a copy in memory and prints the\n\
-             text (ops in src/script.rs). None of the three opens a window."
+             text (ops in src/script.rs). None of the three opens a window.\n\
+             --new-project-sheet opens the New Project sheet and prints its state; --create-project fills it\n\
+             for <dir>, presses Create, then opens and syncs the project and quits (0 on success).\n\
+             --recent prints the start screen's recent projects and exits."
         );
         std::process::exit(2);
     }
