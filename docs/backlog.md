@@ -73,8 +73,9 @@ holds the open items in detail.
   gpui's surface size for hidden windows.
 - Reopen (49–55 ms) was timed for model and tree only, not window creation, the first frame or
   services coming up.
-- Not seen on screen: switching windows, the per-window chips, closing one window while others
-  stay open, and a restored background window starting its server once focused.
+- Not seen on screen: windows restored on relaunch (and a restored background window starting
+  its server once focused), the quit prompt for unsaved files across windows, an MCP call
+  forwarded to the right window, and the live cap stopping a third window's server.
 - jdtls with several workspace folders is unverified (diagnostics arrived for a second folder,
   but not confirmed as a full import).
 - Logcat processes can't be attributed to a window: ledger entries carry no project. Add an

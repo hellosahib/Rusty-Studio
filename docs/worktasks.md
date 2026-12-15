@@ -36,8 +36,8 @@ Each line: what, the merge commit, how it was verified. Android features by ID a
 | Rust symbol index (`kiln-index`, `rusty index serve` child), G5 | b5d7276 | measured, all five targets met on fixtures (report "G5") |
 | Index in the editor: completion before a server is ready, definition fallback, ⇧⌘O, ⌘T, chip | c2db8ab, a10bb1f, eaa49f6 | tests (real child); seen on screen |
 | Running Devices over emulator gRPC (`kiln-emu`), screencap fallback | 7f46edf, 1605d48, 6e9b01c | tests; live emulator test; seen on screen except a real drag |
-| Rename: the app is Rusty Studio, the CLI and MCP server `rusty` (D11) | 3217a4a, b96ee07, 7bea12e | tests; menus, window title and CLI seen on screen; start screen, About, Dock and Running Devices not yet |
-| Many projects open at once: one window per project, routing, per-window shutdown, restore, live language-server cap (D12) | 2f6abaa (branch 198ed3c–3ebc7b4) | 390 tests; live run with 2 and 5 copies; budgets in report "Many projects"; not yet seen on screen |
+| Rename: the app is Rusty Studio, the CLI and MCP server `rusty` (D11) | 3217a4a, b96ee07, 7bea12e | tests; seen on screen (menus, window title, start screen, About, Dock, Running Devices, CLI) |
+| Many projects open at once: one window per project, routing, per-window shutdown, restore, live language-server cap (D12) | 2f6abaa (branch 198ed3c–3ebc7b4) | 390 tests; live run with 2 and 5 copies; budgets in report "Many projects"; seen on screen (second window, focus instead of duplicate, Window menu, per-window index, close stops only its children) |
 | Release workflow: manual run creates the tag and release with the DMG | 0822305 | YAML and scripts checked locally; never run on GitHub (not pushed) |
 
 Gate status: G0 measured (2 ms key budget missed), G1 measured, G5 met on fixtures, G6 passed,

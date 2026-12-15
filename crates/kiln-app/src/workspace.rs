@@ -1755,23 +1755,6 @@ impl Workspace {
                 Nav::Devices => self.device_manager(p, cx).into_any_element(),
                 Nav::Git => self.git_panel(p, cx).into_any_element(),
             })
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(2.))
-                    .px(px(6.))
-                    .child(div().text_size(px(12.)).font_weight(FontWeight::SEMIBOLD).text_color(p.muted).py(px(6.)).child("Open Projects"))
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .h(px(28.))
-                            .text_size(px(13.))
-                            .child(self.name.clone())
-                            .child(div().ml_auto().text_color(p.muted).child("Active")),
-                    ),
-            )
     }
 
     fn tree_rows(&mut self, range: std::ops::Range<usize>, cx: &mut Context<Self>) -> Vec<AnyElement> {
