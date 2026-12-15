@@ -57,11 +57,12 @@ pub fn lsp_item(c: &CompletionItem, raw: &Value) -> Item {
     }
     // kotlin-lsp (ILS-271) sends no `kind`: a signature starting with "(" is a function, anything
     // else with a type is a value.
+    // A kind with no marker of its own falls through to the signature guess.
     let kind = match c.kind {
-        Some(k) => kind_mark(Some(k)),
-        None if sig.or(c.detail.as_deref()).is_some_and(|s| s.starts_with('(')) => "f",
-        None if desc.is_some() || !detail.is_empty() => "v",
-        None => kind_mark(None),
+        Some(k) if kind_mark(Some(k)) != "·" => kind_mark(Some(k)),
+        _ if sig.or(c.detail.as_deref()).is_some_and(|s| s.starts_with('(')) => "f",
+        _ if desc.is_some() || !detail.is_empty() => "v",
+        _ => kind_mark(None),
     };
     Item { detail: shown.strip_prefix(&c.label).unwrap_or("").to_string(), label: c.label.clone(), insert: crate::lsp::insert_of(c), kind }
 }
@@ -69,7 +70,7 @@ pub fn lsp_item(c: &CompletionItem, raw: &Value) -> Item {
 /// A one-letter marker for an LSP CompletionItemKind.
 pub fn kind_mark(kind: Option<u8>) -> &'static str {
     match kind {
-        Some(2..=4) => "f",
+        Some(2..=4 | 24) => "f",
         Some(5 | 6 | 10) => "v",
         Some(7 | 8 | 13 | 22 | 25) => "C",
         Some(20 | 21) => "c",
@@ -582,6 +583,10 @@ mod tests {
         let f = lsp_item(&bare, &json!({"labelDetails": {"detail": "(tag: String?, msg: String)", "description": "Int"}}));
         let v = lsp_item(&item("ASSERT", None, None), &json!({"labelDetails": {"description": "Int"}}));
         assert_eq!((f.kind, v.kind, lsp_item(&bare, &Value::Null).kind), ("f", "v", "·"));
+        // Operator (24) is a function; an unmapped kind (1, Text) uses the signature.
+        assert_eq!(kind_mark(Some(24)), "f");
+        let text = lsp_item(&item("x", Some(1), None), &json!({"labelDetails": {"detail": "(i: Int)"}}));
+        assert_eq!(text.kind, "f");
         assert_eq!(clip("abcdef", 4), "abc…");
     }
 
