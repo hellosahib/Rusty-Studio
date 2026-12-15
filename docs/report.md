@@ -313,6 +313,33 @@ Read with care:
   last server (checked live: none left after quit).
 
 
+### D13 feasibility, light Compose previews (first pass, stopped before any render)
+
+2026-12-15. Android CLI 1.1.17205650 (Homebrew cask), `android --no-metrics preview`.
+
+- **It exists:** `preview list`, `preview render` and `preview release`. `render` "builds a
+  target and renders its Jetpack Compose @Preview functions to PNG images", with `--fqn` per
+  preview (repeatable, one build for several), `-o` for the output folder, `--format json`, and
+  optional `--component-tree` JSON. The renderer runs once per call unless `--daemon` is passed
+  (a background renderer that stops after 10 minutes idle); `release` frees it.
+- **The renderer is not installed yet.** The CLI's cache (`~/.android/cli`) holds only its own
+  JRE and a partial "device-hub" pack, and the CLI fetches packs on demand. The docs don't say
+  what `render` downloads; a third-party layoutlib renderer fetches about 300 MB from Google
+  Maven on first use. Not run, because that download goes to the owner first.
+- **Project setup is unclear.** The CLI pages list no prerequisites. Google's screenshot-testing
+  pages, which this command comes from, render previews from a `screenshotTest` source set marked
+  `@PreviewTest`, with the `com.android.compose.screenshot` plugin (0.0.1-alpha16, AGP 8.5+,
+  now "no longer maintained") or AGP 9.5 test suites, and gradle.properties flags. If `render`
+  needs that, previews would only work in projects set up for it, and Rusty Studio would have to
+  add the plugin through an init script, never by editing the project.
+- **The sample builds:** `rusty new --template compose` (AGP 8.13, Kotlin 2.2.20) built in 55 s
+  online on first build (Compose dependencies fetched from Google Maven: sample-build downloads);
+  it does not build offline from a clean cache.
+
+Next, once the owner allows the renderer download: run `preview list` and `render` on the sample
+(plain `@Preview` in `main`), record what was downloaded and its size, cold and warm render time
+and peak memory of the process family, and whether a second render works offline.
+
 ### G6, AGP 8 and 9
 
 **Passed.** The sync init script, the trace init script and `android describe` all work on AGP
