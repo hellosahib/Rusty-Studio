@@ -32,6 +32,17 @@ const SETTLE: Duration = Duration::from_millis(500);
 const HOVER_TIMEOUT: Duration = Duration::from_secs(5);
 const COMPLETION_TIMEOUT: Duration = Duration::from_secs(2);
 const DEFINITION_TIMEOUT: Duration = Duration::from_secs(5);
+/// A background window's servers stop after this long unused (D12), not `lsp_idle_minutes`.
+pub const BACKGROUND_IDLE: Duration = Duration::from_secs(120);
+/// Windows whose servers may run at once: the focused one and one more (D12).
+pub const LIVE_CAP: usize = 2;
+
+/// D12's live cap: of the other windows with servers running, by when each was last focused,
+/// those past the most recent `LIVE_CAP - 1` (the focused window takes a place).
+pub fn evict<T>(mut others: Vec<(T, Instant)>) -> Vec<T> {
+    others.sort_by_key(|(_, t)| std::cmp::Reverse(*t));
+    others.into_iter().skip(LIVE_CAP - 1).map(|(w, _)| w).collect()
+}
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum State {
@@ -136,6 +147,9 @@ pub struct Lsp {
     pub idle: Duration,
     /// kotlin-lsp's -Xmx (settings.json `kotlin_lsp_heap_mb`), read when it starts.
     pub kotlin_heap_mb: u32,
+    /// The window is in the background: no server starts, and running ones stop after
+    /// [`BACKGROUND_IDLE`] unused.
+    pub background: bool,
 }
 
 fn ix(s: Server) -> usize {
@@ -202,6 +216,7 @@ impl Lsp {
             mem_at: None,
             idle: Duration::ZERO,
             kotlin_heap_mb: 0,
+            background: false,
         };
         lsp.apply_settings(&crate::settings::Settings::default());
         lsp
@@ -290,6 +305,11 @@ impl Lsp {
                 Some(State::Missing(_) | State::Failed(_)) => wanted,
                 _ => wanted || edited,
             };
+            if retry && !self.running(server) && self.background {
+                // D12: only the focused window starts servers; this one waits for its focus.
+                self.wanted.insert(b.path.clone());
+                continue;
+            }
             if !retry || (!self.running(server) && !self.start(server, &b.path)) {
                 continue;
             }
@@ -453,14 +473,15 @@ impl Lsp {
         if mem {
             self.mem_at = Some(now);
         }
+        let idle = if self.background { self.idle.min(BACKGROUND_IDLE) } else { self.idle };
         for s in Server::ALL {
             let slot = &mut self.slots[ix(s)];
             if slot.state == Some(State::Indexing) && slot.progress.is_empty() && slot.progress_at.is_some_and(|t| now.saturating_duration_since(t) >= SETTLE) {
                 slot.state = Some(State::Ready);
                 changed = true;
             }
-            if slot.tx.is_some() && slot.used.is_some_and(|u| now.saturating_duration_since(u) >= self.idle) {
-                eprintln!("kiln-app: {} idle for {} s: stopping pid {:?}", s.name(), self.idle.as_secs(), slot.pid);
+            if slot.tx.is_some() && slot.used.is_some_and(|u| now.saturating_duration_since(u) >= idle) {
+                eprintln!("kiln-app: {} idle for {} s: stopping pid {:?}", s.name(), idle.as_secs(), slot.pid);
                 self.stop(s, State::Idle);
                 changed = true;
             } else if mem {
@@ -481,16 +502,30 @@ impl Lsp {
         self.forget(s);
     }
 
-    /// Quit: stop every server and wait for them (each stop ladder ends within 8 s).
+    /// Any server running (or starting)?
+    pub fn live(&self) -> bool {
+        Server::ALL.into_iter().any(|s| self.running(s))
+    }
+
+    /// Stop every server (D12's cap evicted this window); the next open or edit restarts them.
+    pub fn stop_all(&mut self) {
+        for s in Server::ALL {
+            if !self.running(s) {
+                continue;
+            }
+            eprintln!("kiln-app: {} stopped by the live cap (pid {:?})", s.name(), self.pid(s));
+            self.stop(s, State::Idle);
+        }
+    }
+
+    /// Quit: stop every server and wait for them (each stop ladder ends within 8 s). Only these
+    /// pids: the supervisor is shared with the process's other windows.
     pub fn shutdown(&mut self) {
         for s in Server::ALL {
             self.stop(s, State::Idle);
         }
         for w in self.workers.drain(..) {
             let _ = w.join();
-        }
-        if let Some(sup) = self.sup.take() {
-            sup.shutdown(Duration::from_secs(3));
         }
     }
 
@@ -809,6 +844,16 @@ mod tests {
         Model { modules: vec![m], ..Default::default() }
     }
 
+    /// The focused window plus the most recently focused other one keep their servers.
+    #[test]
+    fn live_cap_evicts_the_least_recent() {
+        let t = Instant::now();
+        let at = |s| t + Duration::from_secs(s);
+        assert_eq!(evict(vec![("a", at(1)), ("b", at(3)), ("c", at(2))]), ["c", "a"]);
+        assert_eq!(evict(vec![("a", at(1))]), Vec::<&str>::new());
+        assert_eq!(evict(Vec::<(u8, Instant)>::new()), Vec::<u8>::new());
+    }
+
     #[test]
     fn which_server() {
         let model = model_with(Path::new("/p"));
@@ -823,6 +868,29 @@ mod tests {
         let item = |label: &str, insert: &str| kiln_lsp::CompletionItem { label: label.into(), insert_text: insert.into(), kind: None, detail: None };
         assert_eq!(insert_of(&item("ASSERT", "")), "ASSERT", "kotlin-lsp's empty edit");
         assert_eq!(insert_of(&item("run() : void", "run()")), "run()");
+    }
+
+    /// A background window's wanted file waits: its server starts once the window is focused.
+    #[test]
+    fn background_windows_start_no_server() {
+        let dir = std::env::temp_dir().join(format!("kiln-app-lsp-bg-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("A.kt");
+        std::fs::write(dir.join("script.json"), json!({"steps": [{"on": "initialize", "reply": {"capabilities": {}}}, {"on": "shutdown", "reply": null}]}).to_string()).unwrap();
+        let (tx, _rx) = channel();
+        let mut lsp = Lsp::new(tx);
+        lsp.configure(&dir, fake_spec(app(), dir.join("script.json")));
+        let mut b = Buffer::from_str(&file, "val x = 1\n");
+        lsp.background = true;
+        lsp.want(&file);
+        lsp.sync(std::iter::once(&mut b));
+        lsp.sync(std::iter::once(&mut b));
+        assert_eq!(lsp.state(Server::KotlinLsp), None);
+        lsp.background = false;
+        lsp.sync(std::iter::once(&mut b));
+        assert_eq!(lsp.state(Server::KotlinLsp), Some(&State::Starting), "still wanted");
+        lsp.shutdown();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// With the fake server: a passive open starts nothing and an explicit one does;

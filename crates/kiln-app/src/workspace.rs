@@ -218,6 +218,8 @@ pub struct Workspace {
     branch: Option<String>,
     git: git::GitUi,
     nav_open: bool,
+    /// When this window was last focused: D12's live cap keeps the most recent windows' servers.
+    focused_at: Instant,
     /// Holds focus when no editor or field does, so menu actions still reach the workspace.
     focus: gpui::FocusHandle,
     /// The right-hand panel (Running Devices); frames flow only while it is open.
@@ -301,24 +303,38 @@ impl Workspace {
                 w.apply_prefs(cx);
             }),
             cx.on_app_quit(|w, cx| {
-                // SIGHUP the shell first: the supervisor's shutdown (the language servers' too,
-                // which stops every non-daemon entry of this process) sends SIGTERM, which a
-                // login shell ignores, and waits about 3 s for SIGKILL.
+                // Every window runs this before any returned future is polled: each stops its own
+                // children here, by pid, and the supervisor's sweep (shared by all windows) waits
+                // for the future, so it can't SIGTERM an index that is still saving its cache.
+                // SIGHUP the shell first: a login shell ignores the sweep's SIGTERM.
                 if let Some(t) = &w.terminal {
                     t.update(cx, |t, _| t.hang_up());
                 }
                 if let Some(e) = &w.editor {
-                    // The index first: it saves its cache on `shutdown`, and the hub's
-                    // supervisor shutdown would SIGTERM it.
                     e.update(cx, |ed, _| ed.index.as_mut().map(|i| i.shutdown(Duration::from_secs(4))));
                     e.update(cx, |ed, _| ed.lsp.as_mut().map(crate::lsp::Lsp::shutdown));
                 }
-                w.persist_close(cx);
-                w.shutdown();
-                async {}
+                if TERM.load(Ordering::Relaxed) {
+                    w.persist_term(cx);
+                } else {
+                    w.persist_close(cx);
+                }
+                w.stop_project();
+                let sup = w.services.ctx.as_ref().map(|c| c.sup.clone());
+                async move {
+                    if let Some(sup) = sup {
+                        sup.shutdown(Duration::from_secs(3));
+                    }
+                    let code = EXIT_CODE.load(Ordering::Relaxed);
+                    if code != 0 {
+                        std::process::exit(code);
+                    }
+                }
             }),
             cx.observe_window_activation(window, |w, window, cx| {
-                if window.is_window_active() {
+                let active = window.is_window_active();
+                w.lsp_focus(active, window, cx);
+                if active {
                     // Build files or settings.json may have changed in another editor.
                     w.services.sync_state();
                     w.reload_prefs(cx);
@@ -418,6 +434,7 @@ impl Workspace {
             git: git::GitUi::new(cx),
             nav_open: true,
             focus: cx.focus_handle(),
+            focused_at: Instant::now(),
             right_open: false,
             quit_armed: false,
             asking: false,
@@ -461,6 +478,7 @@ impl Workspace {
     }
 
     fn open_project(&mut self, root: &Path, window: &mut Window, cx: &mut Context<Self>) {
+        let t0 = Instant::now();
         let root = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
         if !root.is_dir() {
             self.note = Some(format!("Not a folder: {}", root.display()));
@@ -489,7 +507,9 @@ impl Workspace {
             // The old project's MCP side goes with it: waiting calls are refused, and its server
             // stops so no card of its can show over the new project.
             self.drop_approvals();
-            *crate::instance::FORWARD.lock().unwrap_or_else(|e| e.into_inner()) = None;
+            if let Some(old) = &self.root {
+                crate::instance::set_forward(old, None);
+            }
             if let Some(m) = self.mcp.take() {
                 m.stop();
             }
@@ -497,6 +517,8 @@ impl Workspace {
             (self.recovered, self.session_saved) = (Vec::new(), None);
         }
         self.name = root.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        // The Window menu lists windows by title.
+        window.set_window_title(&self.name);
         self.saved_filters = logcat::saved_filters(&root);
         self.branch = git_branch(&root);
         self.git.reset();
@@ -532,7 +554,7 @@ impl Workspace {
             node.reveal(path);
         }
         self.rows = self.tree.as_ref().map(tree::Node::rows).unwrap_or_default();
-        eprintln!("kiln-app: opened {} ({} tree rows)", root.display(), self.rows.len());
+        eprintln!("kiln-app: opened {} ({} tree rows, {} ms)", root.display(), self.rows.len(), t0.elapsed().as_millis());
         self.status = Status::Opening;
         self.services.open(&root);
         if self.services.mock.is_some() {
@@ -548,7 +570,7 @@ impl Workspace {
             if let Ok(Ok(Some(paths))) = rx.await
                 && let Some(p) = paths.into_iter().next()
             {
-                let _ = this.update_in(cx, |w, window, cx| w.open_project(&p, window, cx));
+                let _ = this.update_in(cx, |w, window, cx| w.open_or_focus(&p, Auto::default(), window, cx));
             }
         })
         .detach();
@@ -876,8 +898,10 @@ impl Workspace {
         if let Some(m) = self.mcp.take() {
             m.stop();
         }
-        // Forwarded calls now run in `rusty mcp` itself; waiting ones are refused.
-        *crate::instance::FORWARD.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        // Forwarded calls for it now run in `rusty mcp` itself; waiting ones are refused.
+        if let Some(root) = &self.root {
+            crate::instance::set_forward(root, None);
+        }
         self.drop_approvals();
         // Its Drop hangs up the shell (SIGHUP, then SIGKILL after 3 s).
         self.terminal = None;
@@ -897,27 +921,6 @@ impl Workspace {
         }
         if let Some(t) = &self.terminal {
             window.focus(&t.focus_handle(cx), cx);
-        }
-    }
-
-    /// `rusty <path>` or a second launch: open that project here and come to the front.
-    pub(super) fn open_request(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
-        eprintln!("kiln-app: asked to open {}", path.display());
-        cx.activate(true);
-        window.activate_window();
-        if self.root.as_deref() != Some(path) {
-            self.open_project(path, window, cx);
-        }
-    }
-
-    fn shutdown(&mut self) {
-        self.stop_project();
-        if let Some(ctx) = &self.services.ctx {
-            ctx.sup.shutdown(Duration::from_secs(3));
-        }
-        let code = EXIT_CODE.load(Ordering::Relaxed);
-        if code != 0 {
-            std::process::exit(code);
         }
     }
 
@@ -960,12 +963,14 @@ impl Workspace {
                         lsp.configure(&root, crate::lsp::real_spec(root.clone(), (o.ctx.env.java_home.clone(), o.ctx.env.java_version)));
                         lsp.model = self.model.clone();
                         lsp.apply_settings(cx.global::<crate::settings::Settings>());
+                        // Restored and handed-off windows open behind the focused one: no servers yet.
+                        lsp.background = !window.is_window_active();
                         if let Some(p) = self.restored_tab.take() {
                             lsp.restored(&p);
                         }
                         e.update(cx, |ed, _| ed.lsp = Some(lsp));
                     }
-                    *crate::instance::FORWARD.lock().unwrap_or_else(|e| e.into_inner()) = Some(o.forward);
+                    crate::instance::set_forward(&o.ctx.project.root, Some(o.forward));
                     self.services.ctx = Some(o.ctx);
                     self.sync_index(cx);
                     self.mcp = o.mcp;
@@ -1133,10 +1138,12 @@ impl Workspace {
                 }
             }
         }
+        // `rusty <path>` and second launches: whichever window pumps first opens or focuses one
+        // window per project.
         let asked: Vec<PathBuf> = std::mem::take(&mut *crate::instance::OPEN.lock().unwrap_or_else(|e| e.into_inner()));
-        if let Some(last) = asked.last() {
-            // Several at once: the newest wins, as each would replace the one before.
-            self.open_request(last, window, cx);
+        for p in asked {
+            eprintln!("kiln-app: asked to open {}", p.display());
+            self.open_or_focus(&p, Auto::default(), window, cx);
         }
         if !self.approvals_empty() {
             self.expire_approvals(window, cx);
@@ -2135,6 +2142,10 @@ impl Workspace {
         let errors = self.all_problems(cx).iter().filter(|p| p.severity == Severity::Error).count();
         let mut lsp = self.editor.as_ref().and_then(|e| e.read(cx).lsp.as_ref().map(|l| l.chips())).unwrap_or_default();
         lsp.extend(self.editor.as_ref().and_then(|e| e.read(cx).index.as_ref().map(|i| i.chip())));
+        // This window's own children: its servers and index (above) and its Gradle daemon. Emulators
+        // and logcat streams are the machine's, the same in every window, so marked shared.
+        // ponytail: logcat is per window but the ledger can't tell whose; a project tag on ledger
+        // entries (kiln-proc) would split it.
         let mut mem: Vec<(&str, &'static str, u64)> = Vec::new();
         for (kind, label, ic) in [(Kind::Emulator, "Emulator", "phone"), (Kind::Logcat, "logcat", "")] {
             let sum: u64 = self.mem.iter().filter(|(k, _)| *k == kind).map(|(_, b)| b).sum();
@@ -2182,7 +2193,7 @@ impl Workspace {
             .children(lsp.into_iter().enumerate().map(|(i, (text, bad))| chip("", truncate(&text, 60), if bad { p.err } else { p.muted }).id(("lsp-chip", i)).tooltip(mem_tip)))
             .when_some(self.launch_ms, |d, ms| d.child(chip("", format!("Launched in {ms} ms"), p.muted)))
             .children(gradle)
-            .children(mem.into_iter().enumerate().map(|(i, (label, ic, bytes))| chip(ic, format!("{label} {}", human(bytes)), p.muted).id(("mem", i)).tooltip(mem_tip)))
+            .children(mem.into_iter().enumerate().map(|(i, (label, ic, bytes))| chip(ic, format!("{label} {} · shared", human(bytes)), p.muted).id(("mem", i)).tooltip(mem_tip)))
     }
 
     // ---------------------------------------------------------------- welcome
@@ -2297,7 +2308,7 @@ impl Workspace {
             .rounded(px(8.))
             .when(missing, |d| d.opacity(0.45))
             .when(!missing, |d| {
-                d.cursor_pointer().hover(|d| d.bg(p.hov)).on_click(cx.listener(move |w, _, window, cx| w.open_project(&open, window, cx)))
+                d.cursor_pointer().hover(|d| d.bg(p.hov)).on_click(cx.listener(move |w, _, window, cx| w.open_or_focus(&open, Auto::default(), window, cx)))
             })
             .child(icon("folder", 16., p.muted))
             .child(
@@ -2381,7 +2392,7 @@ impl Render for Workspace {
                 }
             }))
             .on_action(cx.listener(|w, _: &NewProject, window, cx| w.open_new_sheet(None, window, cx)))
-            .on_action(cx.listener(|w, a: &OpenRecent, window, cx| w.open_project(&a.0, window, cx)))
+            .on_action(cx.listener(|w, a: &OpenRecent, window, cx| w.open_or_focus(&a.0, Auto::default(), window, cx)))
             .on_action(cx.listener(|_, _: &Minimize, window, _| window.minimize_window()))
             .on_action(cx.listener(|_, _: &Zoom, window, _| window.zoom_window()))
             .on_action(cx.listener(|w, _: &ToggleSidebar, _, cx| w.toggle_sidebar(cx)))
@@ -2410,11 +2421,7 @@ impl Render for Workspace {
             .on_mouse_move(cx.listener(|w, e, _, cx| w.drag_move(e, cx)))
             .on_mouse_up(MouseButton::Left, cx.listener(|w, _, _, cx| w.drag_end(cx)))
             .on_action(cx.listener(|w, _: &ToggleRightPanel, window, cx| w.toggle_right(window, cx)))
-            .on_action(cx.listener(|w, _: &Quit, window, cx| {
-                if w.confirm_unsaved(window, cx, |_, _, cx| cx.quit()) {
-                    cx.quit();
-                }
-            }));
+            .on_action(cx.listener(|_, _: &Quit, _, cx| cx.defer(lifecycle::quit_all)));
         if self.root.is_none() {
             return root.relative().child(self.welcome(&p, cx)).children(self.new_project_sheet(&p, cx));
         }

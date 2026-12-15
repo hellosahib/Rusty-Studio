@@ -473,6 +473,109 @@ both paths. Latency is 20 volume-key presses, each timed to the first frame that
 - **Warm no-op vs the spec.** The spec measured 0.38–0.42 s with plain gradlew. Rusty Studio's figure adds
   the init script and output parsing.
 
+### Many projects: kotlin-lsp, one server or several
+
+Phase 1 of "many projects open at once", measured on 2026-12-15 with kotlin-lsp 271.3588.0 and
+`crates/kiln-lsp/examples/multiroot.rs`. Scratch copies: `ha`, `hb`, `he` and `hx` of
+fixtures/hello (same package and class names), `mc` of fixtures/multi, `nd` from `rusty new`
+(Views). `he` runs the Gradle 8.14.3 wrapper instead of 9.0.0. Only AGP 8.13.0 and Kotlin 2.2.20
+are in the Gradle cache, so no project uses another Kotlin or AGP. `hx` has a syntax error in
+app/build.gradle.kts. Every server ran with Rusty Studio's `-Xmx1536m` (IJ_JAVA_OPTIONS) and the project
+JDK (Studio JBR 21). Memory was read after `jcmd GC.run` and 3 s. A folder counts as ready once
+go-to-definition of `MainActivity`, from a second file in its package, lands in its own project.
+
+**Folders added after `initialize` are ignored.** kotlin-lsp advertises
+`workspace.workspaceFolders {supported, changeNotifications}`, but its log says "Notification
+handler for workspace/didChangeWorkspaceFolders is not found". Folders added that way never ran
+a Gradle import, and definition never resolved in 300 s. Removing folders the same way changed
+nothing (footprint 731 MB before, 764 MB after). Folders listed in `initialize` all import, one
+after another. So "add a folder when a window opens" is not possible with this server; sharing
+means restarting the server with the new folder list.
+
+| One server, folders in `initialize` | Folders ready | RSS | Footprint | Heap used |
+|---|---|---|---|---|
+| 1 (`ha`), cold | 9.5 s | 1,288 MB | 580 MB | 155 MB |
+| 2 (`ha hb`), cold | 11.4, 15.6 s | 1,264 MB | 610 MB | 116 MB |
+| 5 (`ha hb mc he hx`), cold | 4.7, 16.8, 21.9, 34.1 s; `hx` never | 658 MB | 772 MB | 106 MB |
+| 4 (`ha hb mc he`), warm restart | 19.0, 19.0, 28.2, 28.2 s | 1,397 MB | 706 MB | 99 MB |
+| 3 (`ha hb mc`), warm restart | 28.8, 41.4, 41.4 s | 1,266 MB | 624 MB | 122 MB |
+| 1 (`ha`), warm restart | 1.1 s | 682 MB | 468 MB | 141 MB |
+
+| Two servers, one project each, cold | Ready | RSS | Footprint | Heap used |
+|---|---|---|---|---|
+| `ha` | 1.0 s (import settled 14.1 s) | 691 MB | 581 MB | 95 MB |
+| `nd` | 2.1 s (import settled 37.9 s) | 994 MB | 730 MB | 148 MB |
+| Both | | 1,685 MB | 1,311 MB | |
+
+- **Memory.** Each extra folder in one server added about 30–50 MB of footprint (580 → 610 → 772
+  MB for 1, 2 and 5 folders). A second server costs a whole server (581 + 730 MB). RSS after a
+  GC swings by hundreds of MB between runs of the same setup (the JVM returns pages lazily), so
+  footprint is the figure to compare. Heap used stayed at 100–160 MB in every run, far under the
+  1.5 GB cap.
+- **Isolation held for folders given at `initialize`.** In every project, completion of `Only`
+  offered only its own `Only<TAG>`, and definition of `MainActivity` (the same class name in `ha`,
+  `hb` and `he`) landed in its own project.
+- **A broken import did not poison the others.** `hx` never resolved and got no diagnostics; the
+  four other projects in the same server resolved and stayed isolated.
+- **Dropping a folder frees memory only by restarting.** A warm restart with 4 folders: 706 MB
+  footprint; with 3: 624 MB. There is no runtime removal (see above).
+- **Switching versus restarting.** Swapping one folder for another in a running server is not
+  possible (added folders are ignored). A warm restart of one project's own server answered
+  definition in 1.1 s. A warm restart with every folder re-imports all of them: 19–28 s for 4
+  folders and 29–41 s for 3, before the last one answers.
+- **Gradle daemons.** A server imports its folders one at a time, so one server started one daemon
+  per Gradle version (two for `ha hb mc he hx`: 9.0.0 and 8.14.3). Two servers on the same Gradle
+  version shared one daemon. Every daemon the probe caused was stopped by pid (pids.txt in the
+  branch's worktree).
+- **jdtls, quick check.** One server, two plain Java folders: footprint 611 MB with one, 624 MB with
+  two (RSS 694 and 418 MB). Diagnostics arrived for a file in each folder. Whether jdtls imported
+  the second folder as a full project, rather than only opening the file, was not checked.
+- Not measured: first-diagnostics times for the `initialize` runs (the probe timed definition),
+  and RSS figures stable enough to compare.
+- The decision is the owner's: D12, awaiting the owner. Until then the branch runs one server per
+  project with a live cap (the focused window and one more; a background window's servers stop
+  after 2 unused minutes).
+
+### Many projects: windows, budgets and a live run
+
+One window per project in one process (architecture.md, App). Live on 2026-12-15, a debug build
+with its own support folder (`KILN_SUPPORT_DIR`), on synced scratch copies of the fixtures
+(`ha`, `hb`, `he` hello, `mc` multi, `nd` from `rusty new`). Each project after the first was
+handed over by a second launch of the app (single instance), 15 s apart:
+
+| Windows | Rusty Studio RSS | Rusty Studio footprint |
+|---|---|---|
+| 1 | 109 MB | 47 MB |
+| 2 | 108 MB | 73 MB |
+| 3 | 113 MB | 104 MB |
+| 4 | 116 MB | 129 MB |
+| 5 | 119 MB | 155 MB |
+
+- **Idle project budget (≤ 20 MB of Rusty Studio's own memory): met on RSS, missed on footprint.** RSS
+  grows 2–3 MB per window. Footprint grows about 26 MB per window, and most of it is the
+  window's drawing surfaces: with five windows, `footprint` lists 99 MB of IOSurface and 29 MB of
+  graphics memory. A debug build; a release build was not measured. The surfaces scale with
+  the window's size and the display's scale, not the project.
+- **Reopening a synced project: 49–55 ms** in `open_project` (model read, file tree built), for
+  each of the five windows restored at launch (budget 300 ms). Not included: creating the
+  window, the first frame, and the services (environment, MCP server, index) coming up after.
+- **No JVM at open.** Opening the five projects started five index children (Rust) and no JVM. On
+  the restore run before the fix below, every restored window's visible tab started its own
+  kotlin-lsp (five at once, for about 20 s, all stopped at quit). Since that fix only the focused
+  window starts servers. The rerun (launched the same way, from a shell) started none; why no
+  window counted as focused was not checked, and a server starting once a window is focused
+  was not seen live (a unit test covers the wait in `Lsp`, not the window's focus state).
+- **Hand-off and focus:** a second launch with an open project's path brought its window forward;
+  five projects made five windows, never a replacement.
+- **MCP routing:** a forwarded read (`diagnostics`) over the app's kiln.sock reached the right
+  window for each of the five projects; a sixth project, not open, got "… is not open in Rusty Studio".
+- **Quit:** each window stopped its own index child and servers by pid. Afterwards the ledger
+  held only persistent entries (the emulator, Gradle daemons), and `windows.json` listed the
+  five projects. The next plain launch reopened all five.
+- Not seen on screen: switching windows, per-window servers, index and console, closing one
+  window while another stays, servers and daemons stopping per window. A gpui test covers the
+  last three (three windows, a fake language server each, one ledger).
+
 ### G0, the editor at scale, and G5, the index (P6a)
 
 Release build, Apple-silicon Mac. The window was on a 75 Hz external display. Another agent's
@@ -708,9 +811,6 @@ Updated 2026-12-15 against main.
     pixels not measured); G1 measured; G5 measured and met on fixtures; G6 passed on AGP 8 and 9;
     a clean G2 runs last.
 - **Not built:**
-  - Many projects open at once (spec summary and "Many projects open at once"): Rusty Studio holds one
-    project per process, single instance hands a second project to the running window, which
-    replaces the first. G2's 2- and 5-project rows cannot be measured for Rusty Studio until this exists.
   - NDK and C++ (Q2).
   - Notarisation and Sparkle (needs a Developer ID certificate).
   - Kotlin metadata in the index; members of Kotlin built-ins; call-chain inference.

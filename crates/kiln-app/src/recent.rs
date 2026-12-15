@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 pub const MAX: usize = 10;
 
 pub fn path() -> PathBuf {
-    PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join("Library/Application Support/Kiln/recent.json")
+    crate::settings::support_dir().join("recent.json")
 }
 
 /// A missing or unreadable file is an empty list.
@@ -31,7 +31,7 @@ pub fn remove(file: &Path, root: &Path) -> io::Result<()> {
     save(file, &list)
 }
 
-fn save(file: &Path, list: &[PathBuf]) -> io::Result<()> {
+pub fn save(file: &Path, list: &[PathBuf]) -> io::Result<()> {
     if let Some(dir) = file.parent() {
         fs::create_dir_all(dir)?;
     }
