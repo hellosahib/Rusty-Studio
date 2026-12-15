@@ -46,6 +46,8 @@ impl Mock {
 pub struct Opened {
     pub ctx: Arc<Ctx>,
     pub mcp: Option<HttpServer>,
+    /// The same window hook and approval card, for calls `kiln mcp` forwards over kiln.sock.
+    pub forward: crate::instance::Forward,
 }
 
 pub struct RunSummary {
@@ -122,6 +124,8 @@ pub enum Ev {
     Lsp(crate::lsp::LspEv),
     /// MCP open_file and show_diff, for the editor.
     Mcp(crate::editor::diff::McpUi),
+    /// An MCP call waits for the user's answer on the approval card.
+    Approve(kiln_mcp::Ask, Sender<kiln_mcp::Answer>),
 }
 
 /// An AVD for the Device Manager, with its emulator if one runs.
@@ -174,7 +178,15 @@ impl Services {
                     let (root, tx) = (ctx.project.root.clone(), tx.clone());
                     Arc::new(move |c| crate::editor::diff::mcp_call(&root, &tx, c))
                 };
-                let mcp = match HttpServer::start_with_ui(ctx.clone(), kiln_mcp::Allow::default(), ui) {
+                let approver = {
+                    let tx = tx.clone();
+                    Arc::new(kiln_mcp::Approver::new(kiln_mcp::Approver::TIMEOUT, move |ask, reply| {
+                        // A window that is gone drops `reply` with the event: the call is refused.
+                        let _ = tx.send(Ev::Approve(ask, reply));
+                    }))
+                };
+                let forward = crate::instance::Forward { ctx: ctx.clone(), ui: ui.clone(), approver: approver.clone() };
+                let mcp = match HttpServer::start_with_ui(ctx.clone(), kiln_mcp::Allow::default(), ui, approver) {
                     Ok(s) => {
                         eprintln!("kiln-app: MCP server on http://{}", s.addr);
                         Some(s)
@@ -184,7 +196,7 @@ impl Services {
                         None
                     }
                 };
-                Ok(Opened { ctx, mcp })
+                Ok(Opened { ctx, mcp, forward })
             })();
             let last = kiln_android::build::last(&root);
             let total = last.as_ref().map(|b| b.tasks.len()).filter(|n| *n > 0);

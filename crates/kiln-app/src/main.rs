@@ -6,6 +6,7 @@ mod editor;
 mod highlight;
 mod icons;
 mod input;
+mod instance;
 mod journal;
 mod jsonc;
 mod logring;
@@ -58,7 +59,10 @@ fn main() {
         auto.job = Some(j);
         auto.quit_when_done = quit;
     };
+    // Any flag but these makes a scripted run, which stays out of single instance.
+    let mut scripted = false;
     while let Some(a) = args.next() {
+        scripted |= !matches!(a.as_str(), "--project" | "--appearance" | "--nav");
         let mut value = || args.next().unwrap_or_else(|| usage());
         match a.as_str() {
             "--project" => project = Some(PathBuf::from(value())),
@@ -177,7 +181,10 @@ fn main() {
              --settings prints the values Kiln would use from <file> (1 and the error if it doesn't parse).\n\
              --import-theme converts a VS Code colour theme, saves it under themes/ and selects it.\n\
              --journal-check lists the crash journal's unsaved files for a project; --session prints the\n\
-             project's saved session (.kiln/session.json). None of these opens a window."
+             project's saved session (.kiln/session.json). None of these opens a window.\n\
+             One Kiln runs per user: a plain launch (only --project, --nav, --appearance) while one runs\n\
+             hands it the project (or just pings it) and exits 0. Scripted runs (any other flag) run on\n\
+             their own beside it."
         );
         std::process::exit(2);
     }
@@ -227,6 +234,18 @@ fn main() {
         return;
     }
 
+    if !scripted {
+        let abs = project.as_deref().map(|p| std::path::absolute(p).map(|a| a.canonicalize().unwrap_or(a)).unwrap_or_else(|_| p.to_path_buf()));
+        match instance::start(&kiln_proc::instance::default_dir(), abs.as_deref()) {
+            instance::Role::Run => {}
+            instance::Role::HandedOff => return,
+            instance::Role::Failed(e) => {
+                eprintln!("kiln-app: {e}");
+                std::process::exit(1);
+            }
+        }
+    }
+
     extern "C" fn on_term(_: libc::c_int) {
         workspace::TERM.store(true, std::sync::atomic::Ordering::Relaxed);
     }
@@ -240,6 +259,7 @@ fn main() {
         cx.bind_keys(editor::bindings());
         cx.bind_keys(input::bindings());
         cx.bind_keys(workspace::sheet_bindings());
+        cx.bind_keys(workspace::approval_bindings());
         cx.bind_keys([
             KeyBinding::new("cmd-r", Run, None),
             KeyBinding::new("cmd-.", Stop, None),

@@ -203,6 +203,47 @@ mod tests {
         let _ = std::fs::remove_dir_all(&base);
     }
 
+    /// `kiln <path>` (kiln.sock's open) goes through the unsaved-changes dialog like Open Recent.
+    #[gpui::test]
+    fn open_request_asks_about_unsaved_files(cx: &mut gpui::TestAppContext) {
+        let base = std::env::temp_dir().join(format!("kiln-app-openreq-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        for p in ["one", "two"] {
+            std::fs::create_dir_all(base.join(p)).unwrap();
+            std::fs::write(base.join(p).join("settings.gradle.kts"), "rootProject.name = \"r\"\n").unwrap();
+        }
+        let base = base.canonicalize().unwrap();
+        std::fs::write(base.join("one/A.kt"), "// A\n").unwrap();
+        cx.update(|cx| cx.set_global(Theme(Palette::light())));
+        let (w, vcx) = cx.add_window_view(|window, cx| Workspace::new(Some(base.join("one")), Auto::default(), Some(Mock::Ok), None, window, cx));
+        vcx.run_until_parked();
+        let ed = w.read_with(vcx, |w, _| w.editor.clone().unwrap());
+        ed.update_in(vcx, |ed, window, cx| ed.open(&base.join("one/A.kt"), Some((0, 0)), window, cx));
+        vcx.simulate_input("x");
+        // A call waiting on the approval card when the project goes.
+        let (tx, waiting) = std::sync::mpsc::channel();
+        let ask = kiln_mcp::Ask {
+            tool: "tap".into(),
+            what: "tap at 1, 2".into(),
+            device: None,
+            first_build: false,
+            client: None,
+            session_ok: true,
+            deadline: std::time::Instant::now() + std::time::Duration::from_secs(60),
+        };
+        w.update_in(vcx, |w, window, cx| w.on_approve(ask, tx, window, cx));
+        // The same project: nothing to ask, it stays.
+        w.update_in(vcx, |w, window, cx| w.open_request(&base.join("one"), window, cx));
+        assert!(!vcx.has_pending_prompt());
+        w.update_in(vcx, |w, window, cx| w.open_request(&base.join("two"), window, cx));
+        assert_eq!(vcx.pending_prompt().map(|p| p.0), Some("Do you want to save the changes to 1 file?".into()));
+        vcx.simulate_prompt_answer("Don't Save");
+        vcx.run_until_parked();
+        assert_eq!(w.read_with(vcx, |w, _| w.root.clone()), Some(base.join("two")));
+        assert!(matches!(waiting.try_recv(), Err(std::sync::mpsc::TryRecvError::Disconnected)), "refused with the old project");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
     /// Don't Save discards: the next check passes without asking again.
     #[gpui::test]
     fn dont_save_discards(cx: &mut gpui::TestAppContext) {

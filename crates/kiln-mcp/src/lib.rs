@@ -11,10 +11,11 @@
 //! ≤ 300 nodes; screenshots JPEG q70 ≤ 1280 px; test failures ≤ 20. Device and app text is
 //! untrusted, and the tool descriptions say so.
 //!
-//! Safety: every tool carries readOnly/destructive/idempotent hints. Until Kiln can ask the user
-//! per call, UI input and arbitrary Gradle tasks need an opt-in flag, and so does any
-//! side-effecting call on a project Kiln never built (see [`Allow`], [`gate`]). Every call is
-//! appended to `<root>/.kiln/command-log.jsonl`.
+//! Safety: every tool carries readOnly/destructive/idempotent hints. UI input, arbitrary Gradle
+//! tasks, create_project and any side-effecting call on a project Kiln never built need an opt-in
+//! flag ([`Allow`], [`gate`]); in the app, the user's click on an approval card stands in for the
+//! flags the app lacks ([`Approver`], whose module doc has the rule per transport). Every call and
+//! every approval decision is appended to `<root>/.kiln/command-log.jsonl`.
 
 use std::fs::{self, OpenOptions};
 use std::io::{self, BufRead, Write};
@@ -25,8 +26,11 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use kiln_android::Ctx;
 use serde_json::{Map, Value, json};
 
+mod approve;
 mod http;
 mod tools;
+pub use approve::{Answer, Approver, Ask, SESSION_TOOLS};
+use approve::{Decision, Policy};
 pub use http::{Handler, HttpServer, check_request, mcp_json_path, serve_http_with};
 pub use tools::{
     Allow, BadCall, Call, DIAGNOSTICS_MAX, Done, LOGCAT_MAX_LINES, NEEDS_APP, Outcome, Ran, SHOW_DIFF_MAX, TEST_FAILURES_MAX,
@@ -47,29 +51,52 @@ pub fn handle(ctx: &Ctx, msg: &Value) -> Option<Value> {
 
 /// Handle one JSON-RPC message. Every tools/call lands in `<root>/.kiln/command-log.jsonl`.
 pub fn handle_with(ctx: &Ctx, allow: Allow, msg: &Value) -> Option<Value> {
-    handle_at(&ctx.project.root, allow, msg, &|c| exec(ctx, c))
+    handle_at(&ctx.project.root, &Policy::flags(allow), msg, &|c| exec(ctx, c))
 }
 
-/// The primary's side of a message `kiln mcp` forwarded over kiln.sock (`kiln_proc::instance`):
-/// handled on `ctx` with the client's opt-ins (`client`, as sent) ANDed with the primary's own
-/// (`own`), so forwarding never relaxes a gate. Err when `project` is not `ctx`'s project; the
-/// client then runs the message itself.
-pub fn handle_forwarded(ctx: &Ctx, own: Allow, project: &Path, client: &Value, msg: &Value) -> Result<Option<Value>, String> {
+/// Where `kiln mcp` puts its client's `clientInfo.name` in a forwarded tools/call
+/// (`params._meta`), so the app's card can say who asks. Display only, like the name itself.
+pub const CLIENT_META: &str = "dev.kiln/client";
+
+/// The primary's side of a message `kiln mcp` forwarded over kiln.sock (`kiln_proc::instance`),
+/// handled on `ctx`, with `ui` running the calls that need the window. The client's opt-ins
+/// (`client`, as sent) must allow a call first, and a refusal there stays a refusal; then the
+/// app's own flags (`own`) or, failing them, the user's click on `approver`'s card. So
+/// forwarding never relaxes a gate. Err when `project` is not `ctx`'s project; the client then
+/// runs the message itself.
+pub fn handle_forwarded(
+    ctx: &Ctx,
+    own: Allow,
+    approver: Option<&Approver>,
+    project: &Path,
+    client: &Value,
+    msg: &Value,
+    ui: &Ui,
+) -> Result<Option<Value>, String> {
     if project.canonicalize().ok().as_deref() != Some(ctx.project.root.as_path()) {
         return Err(format!("Kiln has {} open, not {}", ctx.project.root.display(), project.display()));
     }
-    Ok(handle_with(ctx, own.and(Allow::from_json(client)), msg))
+    let name = msg["params"]["_meta"][CLIENT_META].as_str().map(|n| n.chars().take(60).collect());
+    let policy = Policy { client_flags: Some(Allow::from_json(client)), allow: own, approver, client: name };
+    Ok(handle_at(&ctx.project.root, &policy, msg, &|c| if c.needs_app() { ui(c) } else { exec(ctx, c) }))
 }
 
-/// [`handle_with`], with `ui` running the calls that need the app's window.
-pub fn handle_ui(ctx: &Ctx, allow: Allow, msg: &Value, ui: &Ui) -> Option<Value> {
-    handle_at(&ctx.project.root, allow, msg, &|c| if c.needs_app() { ui(c) } else { exec(ctx, c) })
+/// The app's HTTP server: `ui` runs the calls that need the app's window, and `approver` asks
+/// the user about calls `allow` doesn't cover.
+pub fn handle_ui(ctx: &Ctx, allow: Allow, msg: &Value, ui: &Ui, approver: Option<&Approver>) -> Option<Value> {
+    if let (Some(a), Some("initialize")) = (approver, msg["method"].as_str())
+        && let Some(n) = msg["params"]["clientInfo"]["name"].as_str()
+    {
+        a.saw_http_client(n);
+    }
+    let policy = Policy { client_flags: None, allow, approver, client: approver.and_then(Approver::http_client) };
+    handle_at(&ctx.project.root, &policy, msg, &|c| if c.needs_app() { ui(c) } else { exec(ctx, c) })
 }
 
-fn handle_at(root: &Path, allow: Allow, msg: &Value, exec: &dyn Fn(Call) -> Outcome) -> Option<Value> {
+fn handle_at(root: &Path, policy: &Policy, msg: &Value, exec: &dyn Fn(Call) -> Outcome) -> Option<Value> {
     dispatch(msg, &|name, args| {
         let built = root.join(".kiln/last-build.json").exists();
-        let (result, record) = call_tool(name, args, allow, built, exec)?;
+        let (result, record) = call_checked(name, args, exec, &|c| policy.check(name, c, built), policy.client.as_deref())?;
         // A log we cannot write never fails the call; stderr is free in both transports.
         if let Err(e) = append_log(root, record) {
             eprintln!("kiln mcp: command log: {e}");
@@ -87,10 +114,27 @@ pub fn call_tool(
     built: bool,
     exec: &dyn Fn(Call) -> Outcome,
 ) -> Option<(Value, Value)> {
+    call_checked(name, args, exec, &|_| (None, gate(name, allow, built)), None)
+}
+
+/// [`call_tool`] with the gate as `check`, which sees the parsed call. An approval decision and
+/// the client it was asked for land in the record too.
+fn call_checked(
+    name: &str,
+    args: &Map<String, Value>,
+    exec: &dyn Fn(Call) -> Outcome,
+    check: &dyn Fn(&Call) -> Decision,
+    client: Option<&str>,
+) -> Option<(Value, Value)> {
+    let mut approval = None;
     let call = match parse_call(name, args) {
         Err(BadCall::UnknownTool) => return None,
         Err(BadCall::Args(m)) => Err(m),
-        Ok(c) => gate(name, allow, built).map(|()| c),
+        Ok(c) => {
+            let (a, r) = check(&c);
+            approval = a;
+            r.map(|()| c)
+        }
     };
     let ran = call.map_err(|m| (m, None)).and_then(|c| {
         exec(c).map_err(|e| (format!("{e:#}"), e.downcast_ref::<Ran>().map(|r| r.0.clone())))
@@ -99,7 +143,11 @@ pub fn call_tool(
         Ok(d) => (tool_result(&d), d.command, !d.failed, None),
         Err((m, command)) => (text_error(&m), command, false, Some(m)),
     };
-    let record = json!({"tool": name, "args": args, "command": command, "ok": ok, "error": err});
+    let mut record = json!({"tool": name, "args": args, "command": command, "ok": ok, "error": err});
+    if let Some(a) = approval {
+        record["approval"] = json!(a);
+        record["client"] = json!(client);
+    }
     Some((result, record))
 }
 
@@ -225,6 +273,7 @@ pub fn serve_stdio_with(ctx: Arc<Ctx>, allow: Allow) -> anyhow::Result<()> {
 /// whose reply was lost is an error: it is never run twice.
 pub fn serve_stdio_forwarding(dir: &Path, root: &Path, allow: Allow, local: &dyn Fn() -> anyhow::Result<Arc<Ctx>>) -> anyhow::Result<()> {
     let ctx = std::cell::OnceCell::new();
+    let client = std::cell::RefCell::new(None::<String>);
     let here = |msg: &Value| -> Option<Value> {
         if ctx.get().is_none() {
             match local() {
@@ -234,10 +283,15 @@ pub fn serve_stdio_forwarding(dir: &Path, root: &Path, allow: Allow, local: &dyn
         }
         handle_with(ctx.get()?, allow, msg)
     };
-    serve_lines(io::stdin().lock(), &mut io::stdout(), &|m| forward(dir, root, allow, m, &here))
+    serve_lines(io::stdin().lock(), &mut io::stdout(), &|m| {
+        if let Some(n) = (m["method"] == "initialize").then(|| m["params"]["clientInfo"]["name"].as_str()).flatten() {
+            *client.borrow_mut() = Some(n.to_string());
+        }
+        forward(dir, root, allow, client.borrow().as_deref(), m, &here)
+    })
 }
 
-fn forward(dir: &Path, root: &Path, allow: Allow, msg: &Value, here: &dyn Fn(&Value) -> Option<Value>) -> Option<Value> {
+fn forward(dir: &Path, root: &Path, allow: Allow, client: Option<&str>, msg: &Value, here: &dyn Fn(&Value) -> Option<Value>) -> Option<Value> {
     let tool = (msg.get("method").and_then(Value::as_str) == Some("tools/call"))
         .then(|| msg["params"]["name"].as_str())
         .flatten();
@@ -245,10 +299,17 @@ fn forward(dir: &Path, root: &Path, allow: Allow, msg: &Value, here: &dyn Fn(&Va
         && gate(name, allow, root.join(".kiln/last-build.json").exists()).is_err()
     {
         // Refused before exec, so exec never runs.
-        return handle_at(root, allow, msg, &|_| Err(anyhow::anyhow!("refused")));
+        return handle_at(root, &Policy::flags(allow), msg, &|_| Err(anyhow::anyhow!("refused")));
     }
     let Ok(Some(mut c)) = kiln_proc::instance::Client::connect_in(dir) else { return here(msg) };
-    if c.send(&json!({"mcp": msg, "project": root, "allow": allow.to_json()})).is_err() {
+    let mut sent = msg.clone();
+    if let (Some(_), Some(n), Some(params)) = (tool, client, sent.get_mut("params").and_then(Value::as_object_mut)) {
+        let meta = params.entry("_meta").or_insert_with(|| json!({}));
+        if let Some(m) = meta.as_object_mut() {
+            m.insert(CLIENT_META.into(), json!(n));
+        }
+    }
+    if c.send(&json!({"mcp": sent, "project": root, "allow": allow.to_json()})).is_err() {
         return here(msg);
     }
     match c.recv() {
@@ -448,20 +509,21 @@ mod tests {
             s.lock().unwrap().push(format!("{c:?}"));
             Ok(Done { value: json!({"shown": true}), ..Default::default() })
         });
-        let r = handle_ui(&ctx, Allow::default(), &diff, &ui).unwrap();
+        let r = handle_ui(&ctx, Allow::default(), &diff, &ui, None).unwrap();
         assert_eq!(r["result"]["structuredContent"], json!({"shown": true}));
-        assert_eq!(handle_ui(&ctx, Allow::default(), &open, &ui).unwrap()["result"]["isError"], false);
+        assert_eq!(handle_ui(&ctx, Allow::default(), &open, &ui, None).unwrap()["result"]["isError"], false);
         // get_trace is not the app's: exec answers (there are no traces here).
-        let r = handle_ui(&ctx, Allow::default(), &msg("get_trace", json!({})), &ui).unwrap();
+        let r = handle_ui(&ctx, Allow::default(), &msg("get_trace", json!({})), &ui, None).unwrap();
         assert_eq!(r["result"]["isError"], true);
         assert_eq!(seen.lock().unwrap().len(), 2);
         let _ = fs::remove_dir_all(&ctx.project.root);
     }
 
-    /// A primary that serves `ctx` with `own` opt-ins and counts what reaches it.
+    /// A primary that serves `ctx` with `own` opt-ins, asks `approver`, and counts what reaches it.
     struct App {
         ctx: Arc<Ctx>,
         own: Allow,
+        approver: Option<Approver>,
         seen: std::sync::Mutex<Vec<Value>>,
     }
     impl kiln_proc::instance::Handler for App {
@@ -470,7 +532,8 @@ mod tests {
         }
         fn mcp(&self, project: &Path, allow: &Value, msg: &Value) -> Result<Option<Value>, String> {
             self.seen.lock().unwrap().push(msg.clone());
-            handle_forwarded(&self.ctx, self.own, project, allow, msg)
+            let ui: Ui = Arc::new(|_| Ok(Done { value: json!({"shown": true}), ..Default::default() }));
+            handle_forwarded(&self.ctx, self.own, self.approver.as_ref(), project, allow, msg, &ui)
         }
     }
 
@@ -486,34 +549,99 @@ mod tests {
 
         // No app: in-process.
         let ping = json!({"jsonrpc": "2.0", "id": 1, "method": "ping"});
-        assert_eq!(forward(&dir, &root, Allow::default(), &ping, &here), Some(json!({"here": 1})));
+        assert_eq!(forward(&dir, &root, Allow::default(), None, &ping, &here), Some(json!({"here": 1})));
 
         let Instance::Primary(l) = Instance::acquire_in(&dir).unwrap() else { panic!() };
-        let app = Arc::new(App { ctx: ctx.clone(), own: Allow::default(), seen: Default::default() });
+        let app = Arc::new(App { ctx: ctx.clone(), own: Allow::default(), approver: None, seen: Default::default() });
         let handler: Arc<dyn kiln_proc::instance::Handler> = app.clone();
         std::thread::spawn(move || serve(l, handler));
 
-        assert_eq!(forward(&dir, &root, Allow::default(), &ping, &here), Some(json!({"jsonrpc": "2.0", "id": 1, "result": {}})));
+        assert_eq!(forward(&dir, &root, Allow::default(), None, &ping, &here), Some(json!({"jsonrpc": "2.0", "id": 1, "result": {}})));
         let note = json!({"jsonrpc": "2.0", "method": "notifications/initialized"});
-        assert_eq!(forward(&dir, &root, Allow::default(), &note, &here), None);
+        assert_eq!(forward(&dir, &root, Allow::default(), None, &note, &here), None);
         assert_eq!(app.seen.lock().unwrap().len(), 2);
 
         // Refused by the client's own flags: answered here, never sent.
-        assert!(text(forward(&dir, &root, Allow::default(), &tap(2), &here)).contains("--allow-device-input"));
+        assert!(text(forward(&dir, &root, Allow::default(), None, &tap(2), &here)).contains("--allow-device-input"));
         assert_eq!(app.seen.lock().unwrap().len(), 2);
         // Allowed by the client, but the app does not allow it: the app refuses.
         let client = Allow { device_input: true, gradle_tasks: true, first_build: true, create_project: true };
-        assert!(text(forward(&dir, &root, client, &tap(3), &here)).contains("--allow-device-input"));
+        assert!(text(forward(&dir, &root, client, None, &tap(3), &here)).contains("--allow-device-input"));
         assert_eq!(app.seen.lock().unwrap().len(), 3);
         let log = fs::read_to_string(root.join(".kiln/command-log.jsonl")).unwrap();
         assert_eq!(log.lines().filter(|l| l.contains("\"tap\"")).count(), 2, "both refusals logged");
 
         // Another project: the app declines and it runs here.
         let other = temp_ctx("fwd-other").project.root.clone();
-        assert_eq!(forward(&dir, &other, Allow::default(), &ping, &here), Some(json!({"here": 1})));
+        assert_eq!(forward(&dir, &other, Allow::default(), None, &ping, &here), Some(json!({"here": 1})));
         assert_eq!(app.seen.lock().unwrap().len(), 4);
         let _ = fs::remove_dir_all(other);
         let _ = fs::remove_dir_all(root);
+    }
+
+    /// Over kiln.sock to an app with an approval card: the client's flags first, then the click;
+    /// the decision and the client's name land in the command log. create_project is the probe
+    /// because running it touches only a temp folder (never a device or Gradle).
+    #[test]
+    fn forwarded_calls_ask_the_app_user() {
+        use kiln_proc::instance::{Instance, serve};
+        let ctx = temp_ctx("fwd-ask");
+        let root = ctx.project.root.clone();
+        let dir = root.join("i");
+        let answer = Arc::new(std::sync::Mutex::new(Answer::Deny));
+        let asked = Arc::new(std::sync::Mutex::new(Vec::<Ask>::new()));
+        let (a, q) = (answer.clone(), asked.clone());
+        let approver = Approver::new(std::time::Duration::from_secs(5), move |ask, reply| {
+            q.lock().unwrap().push(ask);
+            let _ = reply.send(*a.lock().unwrap());
+        });
+        let Instance::Primary(l) = Instance::acquire_in(&dir).unwrap() else { panic!() };
+        let app = Arc::new(App { ctx: ctx.clone(), own: Allow::default(), approver: Some(approver), seen: Default::default() });
+        let handler: Arc<dyn kiln_proc::instance::Handler> = app.clone();
+        std::thread::spawn(move || serve(l, handler));
+        let here = |_: &Value| -> Option<Value> { panic!("must run in the app") };
+        let target = root.join("made");
+        let create = json!({"jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": {"name": "create_project",
+            "arguments": {"template": "none", "name": "Made", "min_sdk": 24, "dir": target}}});
+        let text = |r: Option<Value>| r.unwrap()["result"]["content"][0]["text"].as_str().unwrap_or_default().to_string();
+        let all = Allow { device_input: true, gradle_tasks: true, first_build: true, create_project: true };
+
+        // No client flag: refused by the client, never sent, nobody asked.
+        let only_fb = Allow { first_build: true, ..Default::default() };
+        assert!(text(forward(&dir, &root, only_fb, Some("cc"), &create, &here)).contains("--allow-create-project"));
+        assert!(asked.lock().unwrap().is_empty() && app.seen.lock().unwrap().is_empty());
+        // Client allows, user denies.
+        assert!(text(forward(&dir, &root, all, Some("cc"), &create, &here)).contains("not approved in Kiln"));
+        assert!(!target.exists());
+        // Read-only and the app's: open_file reaches the window's hook over the socket.
+        let open = json!({"jsonrpc": "2.0", "id": 6, "method": "tools/call", "params": {"name": "open_file", "arguments": {"path": "settings.gradle.kts"}}});
+        let r = forward(&dir, &root, Allow::default(), None, &open, &here).unwrap();
+        assert_eq!(r["result"]["structuredContent"], json!({"shown": true}));
+        // Client allows, user allows once: it runs (whatever create_project itself then says).
+        *answer.lock().unwrap() = Answer::Once;
+        assert!(!text(forward(&dir, &root, all, Some("cc"), &create, &here)).contains("not approved"));
+        let ask = asked.lock().unwrap()[0].clone();
+        assert_eq!((ask.tool.as_str(), ask.client.as_deref(), ask.first_build), ("create_project", Some("cc"), true));
+        let log = fs::read_to_string(root.join(".kiln/command-log.jsonl")).unwrap();
+        let recs: Vec<Value> = log.lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+        let decided: Vec<_> = recs.iter().filter_map(|r| Some((r["approval"].as_str()?, r["client"].as_str()?))).collect();
+        assert_eq!(decided, [("denied", "cc"), ("once", "cc")]);
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn http_side_asks_and_learns_the_client() {
+        let ctx = temp_ctx("http-ask");
+        let ui: Ui = Arc::new(|_| unreachable!());
+        let approver = Approver::new(std::time::Duration::from_secs(5), |_, reply| _ = reply.send(Answer::Deny));
+        let init = json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"clientInfo": {"name": "claude-code"}}});
+        handle_ui(&ctx, Allow::default(), &init, &ui, Some(&approver)).unwrap();
+        let task = json!({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "run_gradle_task", "arguments": {"task": "clean"}}});
+        let r = handle_ui(&ctx, Allow::default(), &task, &ui, Some(&approver)).unwrap();
+        assert!(r["result"]["content"][0]["text"].as_str().unwrap().contains("not approved in Kiln"));
+        let log = fs::read_to_string(ctx.project.root.join(".kiln/command-log.jsonl")).unwrap();
+        assert!(log.contains(r#""approval":"denied""#) && log.contains(r#""client":"claude-code""#), "{log}");
+        let _ = fs::remove_dir_all(&ctx.project.root);
     }
 
     #[test]

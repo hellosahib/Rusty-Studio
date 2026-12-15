@@ -12,9 +12,10 @@
 //! | `{"mcp": <json-rpc>, "project": "<root>", "allow": {…}}` | `{"mcp": <reply or null>}` |
 //! | anything the primary cannot serve                | `{"error": "<why>"}`          |
 //!
-//! `allow` holds the client's `--allow-*` opt-ins; the primary enforces them (ANDed with its
-//! own), so forwarding never relaxes a gate. An `error` reply means the request was not carried
-//! out, so the client may run it itself.
+//! `allow` holds the client's `--allow-*` opt-ins. The primary enforces them first (a call they
+//! refuse stays refused), then its own gate, which in the app is its flags or the user's click on
+//! an approval card; so forwarding never relaxes a gate. An `error` reply means the request was
+//! not carried out, so the client may run it itself.
 //!
 //! Only the app calls [`Instance::acquire`]; the CLI and `kiln mcp` only ever [`Client::connect`],
 //! so a long-lived `kiln mcp` never holds the lock. The app, at startup:
@@ -30,8 +31,8 @@
 //!         std::process::exit(0);
 //!     }
 //! }
-//! // impl Handler for AppHandler: `mcp` is
-//! //     kiln_mcp::handle_forwarded(&ctx, app_allow, project, allow, msg)
+//! // impl Handler for AppHandler (kiln-app's instance.rs): `mcp` is
+//! //     kiln_mcp::handle_forwarded(&ctx, app_allow, Some(&approver), project, allow, msg, &ui)
 //! // for the window whose ctx.project.root is `project`, else Err("not open").
 //! ```
 

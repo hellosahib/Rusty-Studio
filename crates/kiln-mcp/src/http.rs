@@ -43,9 +43,10 @@ impl HttpServer {
         Self::start_handler(Arc::new(move |m| crate::handle_with(&ctx, allow, m)))
     }
 
-    /// The app's server: `ui` runs open_file and show_diff in its window.
-    pub fn start_with_ui(ctx: Arc<Ctx>, allow: crate::Allow, ui: crate::Ui) -> anyhow::Result<Self> {
-        Self::start_handler(Arc::new(move |m| crate::handle_ui(&ctx, allow, m, &ui)))
+    /// The app's server: `ui` runs open_file and show_diff in its window, and `approver` asks
+    /// the user about the calls `allow` doesn't cover.
+    pub fn start_with_ui(ctx: Arc<Ctx>, allow: crate::Allow, ui: crate::Ui, approver: Arc<crate::Approver>) -> anyhow::Result<Self> {
+        Self::start_handler(Arc::new(move |m| crate::handle_ui(&ctx, allow, m, &ui, Some(&approver))))
     }
 
     fn start_handler(handler: Handler) -> anyhow::Result<Self> {
