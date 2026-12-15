@@ -281,7 +281,36 @@ Found here:
   two-project run sampled no server at all in its "focused only" row; it is discarded.
 - Open (backlog, Leak): kotlin-lsp's import daemon outlives the app in every run.
 
-Android Studio's side, run by the review session the same way, and the verdict follow.
+Android Studio's side, run by the review session the same way: Android Studio Preview
+AI-253.32098.37, IDE heap `-Xmx4096m` (the owner's studio.vmoptions; the default is 2048m),
+each project in its own window, synced, `MainActivity.kt` open with analysis done (check mark
+seen in every window), then 120 s idle. One Gradle daemon (`-Xmx4g`) served all five projects;
+no Kotlin daemon (syncs only, no builds).
+
+| Projects | Studio family | Studio IDE only | Rusty Studio family (cap) | Saving, footprint | Saving, RSS |
+|---|---|---|---|---|---|
+| 1 | 3,273 / 4,085 | 2,193 / 3,081 | 1,446 / 1,929 | 56% | 53% |
+| 2 | 3,389 / 3,314 | 2,302 / 2,638 | 1,974 / 2,551 | 42% | 23% |
+| 5 | 4,037 / 4,315 | 2,946 / 3,342 | 2,665 / 4,040 | **34%** | 6% |
+
+**Verdict: G2 passes** on the headline fixed before measuring (5 projects, cap with two
+servers live, family footprint): Rusty Studio uses 34% less, against the 25% line. With only the
+focused project's server (after 2 minutes) the saving at 5 projects is 52% (1,953 MB).
+
+Read with care:
+- RSS gives a much smaller saving at 5 projects (6%). The JVMs' RSS moves with GC and memory
+  compression (Studio's family RSS fell from 4,085 to 3,314 MB between 1 and 2 projects while
+  its footprint rose), which is why footprint was chosen as the headline beforehand.
+- Per extra project Studio adds about 190 MB footprint, almost all in its one JVM; Rusty Studio
+  added about 230 MB per project from 2 to 5 (app window state, the shared import daemon, and
+  both live servers growing), so the gap narrows as projects are added. The cap bounds the
+  servers' count, not their size.
+- One sample per row. A later one-project run of Rusty Studio (5c8101b) measured 1,115 MB
+  against 1,446 here, so single samples move by a few hundred MB.
+- Both sides count one Gradle daemon while running. The difference after quitting: Studio's
+  exits with it; kotlin-lsp's import daemon did not until 5c8101b, which now stops it with the
+  last server (checked live: none left after quit).
+
 
 ### G6, AGP 8 and 9
 

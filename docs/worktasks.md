@@ -41,28 +41,11 @@ Each line: what, the merge commit, how it was verified. Android features by ID a
 | Release workflow: manual run creates the tag and release with the DMG | 0822305 | YAML and scripts checked locally; never run on GitHub (not pushed) |
 
 Gate status: G0 measured (2 ms key budget missed), G1 measured, G5 met on fixtures, G6 passed,
-G2 not yet run cleanly (early figures in report "G2, early"); its 2- and 5-project rows are now
-measurable.
+G2 passed (34% less family footprint at 5 projects with the cap; report "G2, many projects").
 
 ## In progress
 
-**G2, Rusty Studio against Android Studio** (lead measures Rusty Studio; the visual-check session
-drives Studio's GUI). Protocol, fixed before any numbers:
-
-- Projects: scratch copies in `/private/tmp/claude-502/s/693436545425/scratchpad/g2/`: hello,
-  multi, convention, hello2, multi2. Each synced once (warm caches), with
-  `app/src/main/.../MainActivity.kt` open (`.kiln/session.json` on Rusty Studio's side).
-- Rows: 1, 2 and 5 projects; for each, "cap, two live" (just after touching the last two
-  windows) and "focused only" (after the 2-minute background stop). Studio: all projects open,
-  indexed, the same file open.
-- Measure: footprint and RSS of the IDE process family: the app and its children, plus every
-  Gradle and Kotlin daemon started during the run (found by diffing a pid snapshot taken before
-  launch, since kotlin-lsp's import daemons are not in the ledger). The emulator is excluded.
-  Several samples, release build.
-- Verdict: headline row "cap, two live", family footprint, at the same daemon `-Xmx` (both read
-  `~/.gradle/gradle.properties`, `-Xmx4g`). Saving under 25% fails. IDE-only figures shown second.
-- Order: each side from zero daemons, one after the other; each stops its own daemons by pid.
-- Pids started for G2: `g2/pids.txt`. Before launch, servers must be seen Ready in stderr.
+Nothing is being built right now. The next slice is D13, light Compose previews (Pending).
 
 ### If a slice agent is gone
 
@@ -81,34 +64,27 @@ For whatever slice is in flight, with its worktree `<wt>` and agent id `<id>`:
    testing in `<wt>` with its own `CARGO_TARGET_DIR`.
 4. Processes outside the ledger (a probe's language server, the Gradle daemons its import
    starts): pids from `pids.txt` in `<wt>`, the probe's own output, or parentage. Stop those by
-   pid. Leave Android Studio's daemons and the emulator below alone.
+   pid. Leave Android Studio's daemons alone.
 
 ### Do not touch
 
-- The Rusty Studio-started emulator: qemu pid 41607, `emulator-5554`, gRPC on 8554, headless and
-  read-only. It stays up for checks and is stopped by the lead at the very end with
-  `rusty --project <dir> emulator stop emulator-5554`, where `<dir>` is any scratch project
-  (`rusty new` one if none exists; the command only needs a project to find the SDK).
-- Android Studio and its daemons (the visual-check session uses Studio for G2).
+- No Rusty Studio emulator is running (41607 was stopped before G2). A check that needs one
+  boots it headless (`rusty emulator start <avd> --headless`) and stops it when done.
+- Android Studio and its daemons.
 
 **Last good commit** means the newest main commit whose full checks passed (workspace tests,
-clippy, Rusty Studio.app build). Docs-only commits on top of it don't change that. Now: `d8e1cba` (window frames and log text; app
-tests and clippy passed, Rusty Studio.app built).
+clippy, Rusty Studio.app build). Docs-only commits on top of it don't change that. Now: `5c8101b` (import daemons stopped with the
+last server; 392 tests and clippy passed, Rusty Studio.app built, checked live).
 
 ## Pending, in order
 
-1. **G2, Rusty Studio against Android Studio** (lead runs Rusty Studio's side and the measurement; the
-   visual-check session drives Studio's GUI) at 1, 2 and 5 projects, same daemon `-Xmx`, on a quiet
-   machine with no agents running. Report footprint and RSS, Rusty Studio with a Kotlin file open and
-   kotlin-lsp ready, both "all servers live" and "focused project only". Under 25% saving fails.
-   Studio's side needs its GUI (the visual-check session ran it before). Small fixtures only.
-2. **Light Compose previews** (D13, owner: "Yes, light previews"): feasibility check of
+1. **Light Compose previews** (D13, owner: "Yes, light previews"): feasibility check of
    `android --no-metrics preview` first, reported before building. Full scope in
    [backlog.md](backlog.md), "Queued".
-3. **Waiting on the owner:** a Developer ID Application certificate and notary profile (the DMG
+2. **Waiting on the owner:** a Developer ID Application certificate and notary profile (the DMG
    is ad hoc signed until then); the "Allow for This Session" scope.
-4. **At the end:** update README, architecture.md, android-scope.md and report.md; stop the
-   emulator Rusty Studio started and any daemons by pid; remove adb forwards; a final `pgrep` sweep;
+3. **At the end:** update README, architecture.md, android-scope.md and report.md; stop any
+   emulator and daemons Rusty Studio started, by pid; remove adb forwards; a final `pgrep` sweep;
    rebuild the DMG.
 
 Everything else open is in [backlog.md](backlog.md).
