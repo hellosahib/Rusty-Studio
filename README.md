@@ -13,7 +13,7 @@ This repository holds a working vertical slice of v1:
   syntax highlighting, Run and Stop, a Logcat / Build / Problems console, and a memory chip for
   each child process.
 
-See [`docs/architecture.md`](docs/architecture.md) for how the crates fit together,
+Agents working on Kiln start with [`AGENTS.md`](AGENTS.md). See [`docs/architecture.md`](docs/architecture.md) for how the crates fit together,
 [`docs/decisions.md`](docs/decisions.md) for the choices made and the questions still open, and
 [`docs/backlog.md`](docs/backlog.md) for the open work to pick up next. [`docs/worktasks.md`](docs/worktasks.md)
 says what is built, in progress, queued and deferred, for resuming the work; [`docs/spec.md`](docs/spec.md)

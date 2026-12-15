@@ -1,6 +1,8 @@
 # Work tasks: where Kiln stands, and how to resume
 
-Read this first when picking the work up cold. It says what is built, what is in flight and its
+Read [AGENTS.md](../AGENTS.md) first: the rules, build commands and conventions are there.
+
+When picking the work up cold, read this next. It says what is built, what is in flight and its
 exact next step, what is queued, and what is deferred. It is updated in the same commit as each
 merge. Detail lives elsewhere and is linked, not repeated:
 
@@ -10,46 +12,6 @@ merge. Detail lives elsewhere and is linked, not repeated:
   B1–B4, C1–C9) with its status; [backlog.md](backlog.md): open bugs, gaps and unseen checks.
 
 Last updated: 2026-12-15, with this commit.
-
-## Standing rules for any agent
-
-- **Processes:** stop only processes you started, by pid. Never `gradlew --stop`, never
-  `adb kill-server`, never `pkill`/`killall` by name. Leave Android Studio and its Gradle
-  daemons alone (they run under Studio's JBR; a Kiln daemon has `-Dorg.gradle.daemon.idletimeout`).
-  Stop Gradle or Kotlin daemons you started before you finish.
-- **Emulator:** only a Kiln-started AVD, booted headless (`-no-window -read-only`, which Kiln adds
-  with `--headless`), and install only fixture or scratch apps on it.
-- **No pushing** to any remote until the user says so. No `git push --force`, `reset --hard`,
-  `--amend` of shared history, or `--no-verify`.
-- **No decompiling or disassembling** Google SDK or Android Studio jars, including any `javap`.
-  The symbol index reads class-file declarations only (D10).
-- **Downloads:** sample-build dependencies only. Anything else (new SDK packages, tools, large
-  artifacts) goes to the owner first. Tests and probes with made-up dependencies run Gradle offline.
-- **Installs:** Rust through Homebrew's rustup only; nothing else unrelated. Crates from crates.io.
-- **Projects:** scratch copies of `fixtures/` or `kiln new` projects; never the user's own projects.
-- **Privacy:** keep the user's AVD names, project names and home paths out of commits and web
-  queries. Pass `--no-metrics` to the Android CLI.
-- **Gradle config:** never edit `org.gradle.jvmargs` (project or `~/.gradle`).
-- **Process:** Conventional Commits on `main`; review every agent diff before merging; after a
-  merge run every check, delete the agent's worktree (`git worktree remove`, then
-  `git branch -d`), and update this file and backlog.md. Slice agents commit WIP checkpoints to
-  their own branch at each sub-step, so a dead agent loses nothing. An owner decision that changes the
-  spec edits docs/spec.md in the same commit.
-
-## Build and check
-
-```sh
-export PATH=/opt/homebrew/opt/rustup/bin:$PATH
-CARGO_TARGET_DIR=target-app cargo build -p kiln-cli          # the index child tests need it
-CARGO_TARGET_DIR=target-app cargo test --workspace
-CARGO_TARGET_DIR=target-app cargo clippy --workspace --all-targets -- -D warnings
-bash crates/kiln-app/bundle.sh                                # target/Kiln.app (release)
-scripts/dmg.sh                                                # target/Kiln-<version>-arm64.dmg
-```
-
-In a worktree, use that worktree's own target folders and delete them when done. Live checks
-of language servers use `~/Library/Caches/kiln/servers/` (JDK 25, jdtls 1.64.0, kotlin-lsp
-271.3588.0, downloaded on consent).
 
 ## Built
 
@@ -122,8 +84,7 @@ G2 not yet run cleanly (early figures in report "G2, early").
 3. Read the brief and this section. Rerun phase 1 if no D11 commit exists. Build and test in the
    worktree with its own `CARGO_TARGET_DIR`; pick up phase 2 from the last checkpoint.
 4. Check for processes the agent may have left: `pgrep -fl 'kotlin-lsp|jdtls|GradleDaemon'` and
-   compare with Kiln's ledger,
-   `~/Library/Application Support/Kiln/ledger.json` (pid, kind and project per child). Stop only ledger entries a Kiln run from that worktree
+   compare with `kiln daemons` (Kiln's ledger, with pids). Stop only ledger entries a Kiln run from that worktree
    started, by pid; leave Android Studio's daemons and the emulator below alone.
 
 ### Do not touch
