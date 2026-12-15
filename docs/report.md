@@ -23,7 +23,7 @@ and a new `fixtures/multi` (two modules, free and paid flavours, a JUnit test).
 | Device tools (A9, A11) | `kiln avds`, `screenshot` (590×1280 JPEG, 0.3 s), `ui` (found the GREET button), `tap` (the app logged `Hello, tap`), `swipe`, `type`, `key`. |
 | Logcat (A12, C2) | Studio-style queries (`package:mine` follows the flavour's app id), reconnect with `-T` and no duplicates after adb EOF, `--binary` missed 0 of 5,361 lines. |
 | SDK, AVD, signing (A10, A13, C5, C7) | `kiln sdk list` matched `sdkmanager --list_installed` (22 packages) with no JVM; licences shown one by one (decline path, real sdkmanager, temp roots); `kiln avd create` against a temp AVD home; `kiln signing init` produced a release APK that `apksigner` verifies, for Kotlin and Groovy DSL. |
-| MCP (A15) | 17 tools over stdio, each annotated; tap and Gradle tasks refused without their opt-in flag; build, install and run, ui_tree, tap then logcat, screenshot (image content), tests, lint, sync; every call in `.kiln/command-log.jsonl`. |
+| MCP (A15) | 20 tools over stdio, each annotated; tap and Gradle tasks refused without their opt-in flag; build, install and run, ui_tree, tap then logcat, screenshot (image content), tests, lint, sync; every call in `.kiln/command-log.jsonl`. |
 | App (A16, A17, C8) | Scripted flags drove: variant builds (APK and AAB), sync banner states, a problem opening the file at 10:54, tests and lint panes, debug launch and forward cleanup, XML completion (`@string/g` → `@string/greet`, `visibility` values, manifest attributes), logcat filter and a clickable stack frame, Running Devices at 3.9 fps. |
 | App SDK Manager and debugger (A16, B1) | `--debug --break MainActivity.kt:20 --step over --expect-hit`, then a tap: paused in `Counter.next` with `n = 1`, step to line 21 with `m = 2`, detached, forward removed. SDK install on a temp root opened the licence dialog for `android-sdk-license`, declined, nothing installed. Uninstall through the Android CLI unpacked a 265 MB embedded install into the (temp) Android home on first use; a user's first Uninstall will do the same in `~/.android`. |
 | Install on other Macs | `scripts/dmg.sh` builds `target/Kiln-0.1.0-arm64.dmg`; it mounted, `kiln env` and the app ran from it, no `/Users/` paths in the binaries. Not tried on a second Mac; Gatekeeper rejects the ad-hoc signature, as expected. |
@@ -82,6 +82,42 @@ the Gradle wrapper built into Kiln. Live, offline, on the emulator:
 - Compose needed one download for a sample build: `kotlin-compose-compiler-plugin-embeddable`
   2.2.20 (935 KB) was not in the Gradle cache. After that, new Compose projects build offline.
 - None of the sheet has been seen on screen yet.
+
+**Language servers in the app (P1 app).** Each server starts at the first open of a file of its
+language (jdtls only for a `.java` file in a model source set), stops by pid after 15 idle
+minutes and restarts on the next edit; a footer chip shows its state. Diagnostics are underlined
+and listed in Problems, with hover, completion (⌃Space or typing) and go-to-definition (F12 or
+⌘-click). Edits go out as incremental UTF-16 changes, multi-cursor included. MCP gained
+`open_file` and `show_diff` (shown in the app, never written). Live, headless `--lsp-check` on a
+copy of the multi fixture:
+
+| | jdtls (Java) | kotlin-lsp |
+|---|---|---|
+| first diagnostics | 3.2 s | 8.3 s (15.8 s on a cold Gradle import) |
+| hover | 210 ms (`android.util.Log.i`) | 344 ms |
+| completion | 96 ms, 24 items after `Log.` | 382 ms, 23 items |
+| diagnostics after an edit | 1.1 s, moved down a line | 0.6 s, moved down a line |
+
+- **jdtls is fed from Kiln's model.** Its Gradle import is off. Kiln writes an Eclipse `.project`
+  and `.classpath` (source roots, generated sources, `android.jar` of the compile SDK, R.jar) under
+  `~/Library/Caches/kiln/servers/jdtls-projects/`, never in the project. `sourcePaths` settings
+  do not work inside a Gradle project. Gaps: no AAR or Maven jars yet, so real projects show
+  false jdtls errors; only the default variant's sources.
+- **Heap caps:** jdtls `-Xmx1024m` (768 MB made indexing 3–4× slower and saved nothing; warm
+  RSS 400–470 MB). kotlin-lsp `IJ_JAVA_OPTIONS=-Xmx1536m`, confirmed with `jcmd`; no measurable
+  effect on this fixture (RSS 1.6–1.7 GB either way), because its heap never reaches the cap.
+- **kotlin-lsp has no documented way to take a model**, so it runs its own Gradle import. That
+  import uses Kiln's JDK (JAVA_HOME in the child) and reuses Kiln's Gradle daemon when it is free;
+  otherwise it starts one that outlives the server. Kiln does not stop that daemon yet. First
+  diagnostics follow daemon reuse: 11.5–14.4 s reused, 29–35 s with its own.
+- Completion inserts the bare name: kotlin-lsp applies imports and parentheses through a command
+  Kiln does not run yet.
+- None of the editor visuals (squiggles, popups, chips, diff view) has been seen on screen yet.
+
+**Editor basics (P2b).** A crash journal of unsaved buffers (2 s debounce, kept on SIGTERM,
+offered back on the next open), per-project session restore in `.kiln/session.json`,
+`settings.json` with fallback to the last good values, VS Code theme import (JSONC), and
+draggable docks. Checked by tests and headless flags; the visuals are not seen yet.
 
 **Visual review.** A second session captured the bundled app (rebuilt from `060139b`) and compared
 it with the Apple boards. The toolbar capsules, glass navigator, editor card, segmented console,

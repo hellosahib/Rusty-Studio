@@ -122,12 +122,14 @@ this slice needs (see `docs/decisions.md`).
 
 - JSON-RPC 2.0, protocol revision negotiated from `initialize` (Kiln offers 2025-06-18). Methods:
   `initialize`, `notifications/initialized`, `ping`, `tools/list`, `tools/call`.
-- Tools (18, `crates/kiln-mcp/src/tools.rs`): `list_devices` (devices and AVDs), `build {module,
+- Tools (20, `crates/kiln-mcp/src/tools.rs`): `list_devices` (devices and AVDs), `build {module,
   variant, kind}`, `install_and_run {module, variant, serial}`, `logcat {package|tag|query, level,
   since, max_lines≤200}`, `diagnostics {max≤50}`, `get_trace`, `start_emulator`, `stop_emulator`
   (ledger emulators only), `screenshot` (image content), `ui_tree` (≤300 nodes), `tap`, `swipe`,
   `type_text`, `sync_project`, `run_tests` (≤20 failures), `lint` (≤50 problems),
-  `run_gradle_task`, `create_project {dir, name, template, package, min_sdk}`. Each carries readOnly / destructive / idempotent / openWorld hints, and
+  `run_gradle_task`, `create_project {dir, name, template, package, min_sdk}`, `open_file {path, line, column}` and
+  `show_diff {path, new_text}` (both read-only; they need the app and answer so from `kiln mcp`).
+  Each carries readOnly / destructive / idempotent / openWorld hints, and
   descriptions say device and app text is untrusted.
 - Opt-ins until the app has a confirm click: `--allow-device-input` (tap, swipe, type_text),
   `--allow-gradle-tasks` (run_gradle_task), `--allow-create-project` (create_project),
