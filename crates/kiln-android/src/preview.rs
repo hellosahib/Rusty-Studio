@@ -98,9 +98,10 @@ pub fn latest_png(out: &Path, fqn: &str) -> Option<PathBuf> {
 
 /// Run `job` through the supervisor (`Kind::Preview`) and wait for it. `pid` holds the child's
 /// pid while it runs (0 otherwise), so its window can stop it; `daemons` gets the Gradle and
-/// Kotlin daemons it started (adopted into the ledger). Ok is the PNG; Err is the first compiler
-/// error line (`e: file:///…:line:col message`), else the CLI's error.
-pub fn run(env: &Env, sup: &Supervisor, job: &Job, pid: &AtomicU32, daemons: &mut Vec<u32>) -> Result<PathBuf, String> {
+/// Kotlin daemons it started (adopted into the ledger). Ok is the PNG and, for a preview that
+/// declares both themes, the dark one ([`parse`]); Err is the first compiler error line
+/// (`e: file:///…:line:col message`), else the CLI's error.
+pub fn run(env: &Env, sup: &Supervisor, job: &Job, pid: &AtomicU32, daemons: &mut Vec<u32>) -> Result<(PathBuf, Option<PathBuf>), String> {
     let (rx, mut child) = {
         // stdout and stderr share one pipe, as the feasibility run read them.
         let (r, w) = std::io::pipe().map_err(|e| e.to_string())?;
@@ -218,19 +219,27 @@ struct Output {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Rendered {
+    preview_id: Option<String>,
     image_path: Option<PathBuf>,
 }
 
 /// The CLI's output: progress and "Build log:" lines, then the JSON from the first line that is
-/// exactly `{`. Ok is the first result's image; Err the first `e: ` line, else `globalError`,
-/// else empty (the caller names the exit status).
-pub fn parse(text: &str) -> Result<PathBuf, String> {
+/// exactly `{`. Ok is the first result's image, and a dark one only when the preview declares
+/// both themes (`@PreviewLightDark`: one render returns `…_Light_…` and `…_Dark_…` previewIds;
+/// then the light one comes first). The owner: no dark variant of a plain `@Preview` ("Only
+/// declared ones"). Err is the first `e: ` line, else `globalError`, else empty (the caller
+/// names the exit status).
+pub fn parse(text: &str) -> Result<(PathBuf, Option<PathBuf>), String> {
     let json = text.find("\n{\n").map(|i| &text[i + 1..]).or(text.strip_prefix("{\n").map(|_| text));
     let out = json.and_then(|j| serde_json::Deserializer::from_str(j).into_iter::<Output>().next()?.ok());
     if let Some(o) = &out
         && o.success
     {
-        return o.results.iter().find_map(|r| r.image_path.clone()).ok_or_else(|| "no preview with this name was rendered".into());
+        let themed = |t: &str| o.results.iter().find(|r| r.preview_id.as_deref().is_some_and(|i| i.contains(t))).and_then(|r| r.image_path.clone());
+        if let (Some(light), Some(dark)) = (themed("_Light_"), themed("_Dark_")) {
+            return Ok((light, Some(dark)));
+        }
+        return o.results.iter().find_map(|r| r.image_path.clone()).map(|p| (p, None)).ok_or_else(|| "no preview with this name was rendered".into());
     }
     let first_error = text.lines().map(str::trim_start).find(|l| l.starts_with("e: "));
     Err(first_error
@@ -246,7 +255,14 @@ mod tests {
     #[test]
     fn parse_success_after_progress_lines() {
         let out = "Downloading preview pack [=====>   ] 50%\nBuild log: /tmp/b.log\n{\n  \"success\": true,\n  \"results\": [{\"previewId\": \"x\", \"methodFqn\": \"a.BKt.P\", \"imagePath\": \"/o/a/BKt/P_748aa731_0.png\"}]\n}\n";
-        assert_eq!(parse(out), Ok(PathBuf::from("/o/a/BKt/P_748aa731_0.png")));
+        assert_eq!(parse(out), Ok((PathBuf::from("/o/a/BKt/P_748aa731_0.png"), None)));
+        // @PreviewLightDark: both, light first, whatever the order.
+        let r = |id: &str, n: u8| format!("{{\"previewId\": \"a.BKt.P_{id}_x\", \"imagePath\": \"/o/P_{n}.png\"}}");
+        let out = format!("{{\n\"success\": true, \"results\": [{}, {}]}}\n", r("Dark", 1), r("Light", 0));
+        assert_eq!(parse(&out), Ok((PathBuf::from("/o/P_0.png"), Some(PathBuf::from("/o/P_1.png")))));
+        // Only one of them (no pair): no toggle.
+        let out = format!("{{\n\"success\": true, \"results\": [{}]}}\n", r("Dark", 1));
+        assert_eq!(parse(&out), Ok((PathBuf::from("/o/P_1.png"), None)));
     }
 
     #[test]
@@ -359,7 +375,7 @@ mod tests {
         sampler.join().unwrap();
         let (f, rss) = *peak.lock().unwrap();
         eprintln!("result: {r:?}\ntime: {secs:.1} s\npeak CLI tree: footprint {} MB, RSS {} MB", f >> 20, rss >> 20);
-        if let Ok(png) = &r {
+        if let Ok((png, _)) = &r {
             let img = std::fs::read(png).unwrap();
             // PNG IHDR: width and height, big-endian, at bytes 16..24.
             let (w, h) = (u32::from_be_bytes(img[16..20].try_into().unwrap()), u32::from_be_bytes(img[20..24].try_into().unwrap()));

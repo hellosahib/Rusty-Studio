@@ -180,6 +180,9 @@ user is editing. The renderer may be shared machine-wide, so Rusty Studio never 
 renderer in the ledger only when it is a descendant of its own render (the executable
 `.../preview/renderer`), counts the windows holding it, and stops it by pid when the last lets go;
 the app-quit sweep stops it too.
+Light and dark: the owner, asked whether to generate a dark version of a plain `@Preview` so a
+toggle works for it, answered "Only declared ones". A Light/Dark toggle shows only for a preview
+whose render returns both (`@PreviewLightDark`); nothing is generated for a plain `@Preview`.
 
 ## D14. kotlin-lsp heap: 1,536 MB
 

@@ -45,7 +45,7 @@ impl Fake {
         let cli = preview::cli(&self.env).expect("the fake CLI is on PATH");
         let job = preview::job(&self.root, &cli, &self.env.java_home, "com.example.MainKt.GreetingPreview", ":app", Some("debug"));
         let pid = AtomicU32::new(0);
-        let r = preview::run(&self.env, &self.sup, &job, &pid, &mut Vec::new());
+        let r = preview::run(&self.env, &self.sup, &job, &pid, &mut Vec::new()).map(|(png, _)| png);
         assert_eq!(pid.load(Ordering::Relaxed), 0);
         assert!(self.sup.entries().is_empty(), "left in the ledger: {:?}", self.sup.entries());
         (r, fs::read_to_string(self.dir.join("calls.log")).unwrap_or_default())

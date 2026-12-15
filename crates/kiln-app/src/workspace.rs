@@ -1037,7 +1037,7 @@ impl Workspace {
                     self.avds = rows;
                 }
                 Ev::Frame(image, w, h) => self.on_frame(image, w, h, window, cx),
-                Ev::Preview(key, res, done) => self.on_preview(key, res, done, window, cx),
+                Ev::Preview(key, res, dark, done) => self.on_preview(key, res, dark, done, window, cx),
                 Ev::Xml(intel) => {
                     if let Some(ed) = &self.editor {
                         ed.update(cx, |ed, _| ed.xml = Some(intel));

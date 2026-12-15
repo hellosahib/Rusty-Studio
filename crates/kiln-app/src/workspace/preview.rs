@@ -21,6 +21,11 @@ pub const PREVIEW_WIDTH: u32 = 628;
 /// instead of 4; this long after the last render the window lets it go, and the last window to
 /// do so stops it by pid. The owner: keeping it while the image is only being looked at "is waste
 /// of memory".
+/// Where a preview's dark image is cached, beside its light one.
+fn dark_key((file, fqn): &Key) -> Key {
+    (file.clone(), format!("{fqn} (dark)"))
+}
+
 pub const RENDERER_IDLE: std::time::Duration = std::time::Duration::from_secs(60);
 
 /// (Kotlin file, preview FQN).
@@ -48,6 +53,14 @@ fn bytes(i: &RenderImage) -> usize {
 impl Cache {
     pub fn peek(&self, k: &Key) -> Option<&Arc<RenderImage>> {
         self.items.iter().find(|(key, _)| key == k).map(|(_, i)| i)
+    }
+
+    /// Drop `k`; returns its image to release.
+    pub fn remove(&mut self, k: &Key) -> Option<Arc<RenderImage>> {
+        let ix = self.items.iter().position(|(key, _)| key == k)?;
+        let (_, old) = self.items.remove(ix);
+        self.bytes -= bytes(&old);
+        Some(old)
     }
 
     /// Mark `k` most recently used.
@@ -246,6 +259,8 @@ fn upper_first(s: &str) -> String {
 #[derive(Default)]
 pub struct PreviewUi {
     pub tab: RightTab,
+    /// Show the Dark image of previews that declare both themes.
+    pub dark: bool,
     /// The Kotlin file shown and its previews.
     pub file: Option<PathBuf>,
     pub fqns: Vec<String>,
@@ -420,7 +435,7 @@ impl Workspace {
     }
 
     /// A render ended (or a PNG from disk was decoded, `done` false).
-    pub(super) fn on_preview(&mut self, key: Key, res: Result<Arc<RenderImage>, String>, done: bool, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn on_preview(&mut self, key: Key, res: Result<Arc<RenderImage>, String>, dark: Option<Arc<RenderImage>>, done: bool, window: &mut Window, cx: &mut Context<Self>) {
         if done && self.preview.running.as_ref() == Some(&key) {
             self.preview.running = None;
             if !matches!(&res, Err(e) if e == "stopped") {
@@ -430,15 +445,23 @@ impl Workspace {
         match res {
             // A render's image wins over the disk's, which may arrive after it.
             Ok(image) if done || self.preview.cache.peek(&key).is_none() => {
+                let mut old = Vec::new();
                 if done {
                     self.preview.errors.remove(&key);
                     self.preview.renderer = Some(true);
+                    // A render says whether the preview still declares both themes.
+                    match dark {
+                        Some(d) => old.extend(self.preview.cache.put(dark_key(&key), d)),
+                        None => old.extend(self.preview.cache.remove(&dark_key(&key))),
+                    }
                 }
-                for old in self.preview.cache.put(key, image) {
-                    let _ = window.drop_image(old);
+                old.extend(self.preview.cache.put(key, image));
+                for i in old {
+                    let _ = window.drop_image(i);
                 }
-                // The shown one stays most recently used, so an eviction never takes it.
+                // The shown one (both themes) stays most recently used, so an eviction never takes it.
                 if let Some(k) = self.preview.key() {
+                    self.preview.cache.touch(&dark_key(&k));
                     self.preview.cache.touch(&k);
                 }
             }
@@ -499,7 +522,8 @@ impl Workspace {
             }
         }
         let tab = self.preview.tab;
-        self.preview = PreviewUi { tab, ..Default::default() };
+        let dark = self.preview.dark;
+        self.preview = PreviewUi { tab, dark, ..Default::default() };
     }
 
     pub(super) fn preview_panel(&self, p: &Palette, cx: &mut Context<Self>) -> impl IntoElement {
@@ -551,7 +575,29 @@ impl Workspace {
             }))
         });
         let error = ui.errors.get(&key);
-        let image = ui.cache.peek(&key).map(|i| {
+        let dark = ui.cache.peek(&dark_key(&key)).is_some();
+        // Light and Dark, only for a preview that declares both (owner: "Only declared ones").
+        let themes = dark.then(|| {
+            div().flex().gap(px(4.)).children([("Light", false), ("Dark", true)].map(|(label, d)| {
+                let on = ui.dark == d;
+                div()
+                    .id(label)
+                    .debug_selector(move || format!("preview-{}", label.to_lowercase()))
+                    .px(px(8.))
+                    .py(px(2.))
+                    .rounded(px(6.))
+                    .text_size(px(11.))
+                    .bg(if on { p.accent } else { p.ctl })
+                    .text_color(if on { p.on_accent } else { p.text })
+                    .child(label)
+                    .on_click(cx.listener(move |w, _, _, cx| {
+                        w.preview.dark = d;
+                        cx.notify();
+                    }))
+            }))
+        });
+        let shown = if dark && ui.dark { dark_key(&key) } else { key.clone() };
+        let image = ui.cache.peek(&shown).map(|i| {
             let s = i.size(0);
             let (w, h) = (s.width.0 as f32, s.height.0 as f32);
             // Drawn at 2× (PREVIEW_WIDTH is the view at 2×), never wider than the view.
@@ -581,6 +627,7 @@ impl Workspace {
             .gap(px(8.))
             .text_size(px(12.))
             .children(picker)
+            .children(themes)
             // Above the image, never over it: a short preview would vanish under it.
             .children(banner)
             .child(
@@ -710,7 +757,7 @@ mod tests {
         assert!(ban_b.bottom() <= img_b.top(), "the banner sits above the image, not over it: {ban_b:?} {img_b:?}");
 
         // The render ends: its image replaces the old one, and the banner goes.
-        w.update_in(vcx, |w, window, cx| w.on_preview(ka.clone(), Ok(new.clone()), true, window, cx));
+        w.update_in(vcx, |w, window, cx| w.on_preview(ka.clone(), Ok(new.clone()), None, true, window, cx));
         vcx.run_until_parked();
         assert!(shown(vcx, &ka).is_some_and(|i| Arc::ptr_eq(&i, &new)));
         assert!(vcx.debug_bounds("preview-updating").is_none());
@@ -719,7 +766,7 @@ mod tests {
         // A save re-renders; a failure keeps the image and shows the compiler's line.
         w.update(vcx, |w, cx| w.preview_saved(&a, cx));
         let err = "e: file:///p/A.kt:5:1 Unresolved reference 'nope'.";
-        w.update_in(vcx, |w, window, cx| w.on_preview(ka.clone(), Err(err.into()), true, window, cx));
+        w.update_in(vcx, |w, window, cx| w.on_preview(ka.clone(), Err(err.into()), None, true, window, cx));
         vcx.run_until_parked();
         assert_eq!(requested(vcx).len(), 2);
         assert!(shown(vcx, &ka).is_some_and(|i| Arc::ptr_eq(&i, &new)), "the last image stays");
@@ -731,20 +778,38 @@ mod tests {
         open(&b, vcx);
         open(&c, vcx);
         assert_eq!(requested(vcx), [ka.clone(), ka.clone(), ka.clone()], "nothing starts during a render");
-        w.update_in(vcx, |w, window, cx| w.on_preview(ka.clone(), Ok(image(40, 20)), true, window, cx));
+        w.update_in(vcx, |w, window, cx| w.on_preview(ka.clone(), Ok(image(40, 20)), None, true, window, cx));
         vcx.run_until_parked();
         assert_eq!(requested(vcx), [ka.clone(), ka.clone(), ka.clone(), kc.clone()], "B never renders");
         assert!(!requested(vcx).contains(&kb));
         assert!(w.read_with(vcx, |w, _| w.preview.running == Some(kc.clone()) && w.preview.queued.is_none()));
 
         // Back to A with nothing saved since its last render: its image, no render.
-        w.update_in(vcx, |w, window, cx| w.on_preview(kc.clone(), Ok(image(40, 20)), true, window, cx));
+        w.update_in(vcx, |w, window, cx| w.on_preview(kc.clone(), Ok(image(40, 20)), None, true, window, cx));
         open(&a, vcx);
         assert_eq!(requested(vcx).len(), 4, "an unchanged file does not re-render");
         assert!(vcx.debug_bounds("preview-image").is_some() && vcx.debug_bounds("preview-updating").is_none());
         // A save anywhere in the project (B) can change A's preview: it renders again.
         w.update(vcx, |w, cx| w.preview_saved(&b, cx));
         assert_eq!(requested(vcx).last(), Some(&ka));
+
+        // @PreviewLightDark: a Light/Dark toggle, Light first; a plain @Preview has none.
+        let theme = |vcx: &mut gpui::VisualTestContext| vcx.debug_bounds("preview-image").unwrap().size.height;
+        assert!(vcx.debug_bounds("preview-dark").is_none());
+        w.update(vcx, |w, cx| w.preview_saved(&a, cx));
+        w.update_in(vcx, |w, window, cx| w.on_preview(ka.clone(), Ok(image(40, 20)), Some(image(40, 40)), true, window, cx));
+        let light = theme(vcx);
+        let toggle = vcx.debug_bounds("preview-dark").expect("the toggle").center();
+        vcx.simulate_click(toggle, gpui::Modifiers::none());
+        assert_eq!(theme(vcx), light * 2., "the dark image");
+        open(&c, vcx);
+        assert!(vcx.debug_bounds("preview-dark").is_none(), "no toggle for a plain @Preview");
+        open(&a, vcx);
+        assert_eq!(theme(vcx), light * 2., "the choice stays");
+        w.update(vcx, |w, cx| w.preview_saved(&a, cx));
+        w.update_in(vcx, |w, window, cx| w.on_preview(ka.clone(), Ok(image(40, 20)), None, true, window, cx));
+        assert!(vcx.debug_bounds("preview-dark").is_none(), "gone once the preview no longer declares both");
+        assert_eq!(theme(vcx), light);
 
         // The renderer stays while renders keep coming, and is released RENDERER_IDLE after the
         // last one; hiding the tab releases it at once.
@@ -754,13 +819,13 @@ mod tests {
             vcx.run_until_parked();
         };
         let secs = std::time::Duration::from_secs;
-        w.update_in(vcx, |w, window, cx| w.on_preview(ka.clone(), Ok(image(40, 20)), true, window, cx));
+        w.update_in(vcx, |w, window, cx| w.on_preview(ka.clone(), Ok(image(40, 20)), None, true, window, cx));
         wait(vcx, RENDERER_IDLE / 2);
         assert_eq!(released(vcx), 0);
         w.update(vcx, |w, cx| w.preview_saved(&a, cx));
         wait(vcx, RENDERER_IDLE / 2);
         assert_eq!(released(vcx), 0, "not during a render, nor timed from the render before it");
-        w.update_in(vcx, |w, window, cx| w.on_preview(ka.clone(), Ok(image(40, 20)), true, window, cx));
+        w.update_in(vcx, |w, window, cx| w.on_preview(ka.clone(), Ok(image(40, 20)), None, true, window, cx));
         wait(vcx, RENDERER_IDLE - secs(1));
         assert_eq!(released(vcx), 0);
         wait(vcx, secs(1));
@@ -768,7 +833,7 @@ mod tests {
         wait(vcx, RENDERER_IDLE * 2);
         assert_eq!(released(vcx), 1, "once");
         w.update(vcx, |w, cx| w.preview_saved(&a, cx));
-        w.update_in(vcx, |w, window, cx| w.on_preview(ka.clone(), Ok(image(40, 20)), true, window, cx));
+        w.update_in(vcx, |w, window, cx| w.on_preview(ka.clone(), Ok(image(40, 20)), None, true, window, cx));
         w.update_in(vcx, |w, window, cx| w.set_right_tab(RightTab::Devices, window, cx));
         assert_eq!(released(vcx), 2, "hiding the tab releases it");
         assert_eq!(w.read_with(vcx, |w, _| w.services.preview_holds.load(Ordering::Relaxed)), 2, "one hold per let-go, not one per render");
@@ -823,7 +888,7 @@ mod tests {
             };
             let res = loop {
                 match rx.recv_timeout(Duration::from_secs(600)).expect("no result in 10 min") {
-                    Ev::Preview(k, res, true) if k == key => break res,
+                    Ev::Preview(k, res, _, true) if k == key => break res,
                     _ => {}
                 }
             };

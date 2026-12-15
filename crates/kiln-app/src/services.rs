@@ -128,7 +128,8 @@ pub enum Ev {
     Approve(kiln_mcp::Ask, Sender<kiln_mcp::Answer>),
     /// A Compose preview's image, decoded and scaled, or the render's error. `done`: a render
     /// ended (false: the last PNG on disk, shown while it renders).
-    Preview(crate::workspace::PreviewKey, Result<Arc<gpui::RenderImage>, String>, bool),
+    /// A preview's image, its dark one when it declares both themes, and whether a render ended.
+    Preview(crate::workspace::PreviewKey, Result<Arc<gpui::RenderImage>, String>, Option<Arc<gpui::RenderImage>>, bool),
 }
 
 /// An AVD for the Device Manager, with its emulator if one runs.
@@ -428,13 +429,18 @@ impl Services {
         thread::spawn(move || {
             let t0 = Instant::now();
             let mut started = Vec::new();
-            let res = preview::run(&ctx.env, &ctx.sup, &job, &pid, &mut started).and_then(|png| decode_preview(&png));
+            let res = preview::run(&ctx.env, &ctx.sup, &job, &pid, &mut started)
+                .and_then(|(png, dark)| Ok((decode_preview(&png)?, dark.map(|d| decode_preview(&d)).transpose()?)));
+            let (res, dark) = match res {
+                Ok((image, dark)) => (Ok(image), dark),
+                Err(e) => (Err(e), None),
+            };
             // A Gradle daemon the render started is this project's, stopped with it like a build's.
             if let Some(&d) = started.iter().find(|&&p| kiln_proc::has_arg(p, "org.gradle.launcher.daemon.bootstrap.GradleDaemon")) {
                 let _ = daemon.compare_exchange(0, d, Ordering::Relaxed, Ordering::Relaxed);
             }
             eprintln!("kiln-app: preview {} rendered in {:.1} s: {}", key.1, t0.elapsed().as_secs_f64(), if res.is_ok() { "ok" } else { "failed" });
-            let _ = tx.send(Ev::Preview(key, res, true));
+            let _ = tx.send(Ev::Preview(key, res, dark, true));
         });
         Ok(line)
     }
@@ -468,7 +474,7 @@ impl Services {
         let (Some(png), tx) = (png, self.tx.clone()) else { return };
         thread::spawn(move || {
             if let Ok(image) = decode_preview(&png) {
-                let _ = tx.send(Ev::Preview(key, Ok(image), false));
+                let _ = tx.send(Ev::Preview(key, Ok(image), None, false));
             }
         });
     }
