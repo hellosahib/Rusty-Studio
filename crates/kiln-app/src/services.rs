@@ -4,7 +4,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc::{Sender, channel};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -109,7 +109,8 @@ pub enum Ev {
     Frame(Arc<gpui::RenderImage>, u32, u32),
     Xml(Arc<Intel>),
     Log(Entry),
-    Mem(Vec<(Kind, u64)>),
+    /// The footer's chips, and the other Kiln daemons as (count, bytes): see [`mem_chips`].
+    Mem(Vec<(Kind, u64)>, (usize, u64)),
     Note(String),
     Dbg(DbgEv),
     /// A line of sdkmanager's output.
@@ -137,15 +138,20 @@ pub struct Services {
     pub ctx: Option<Arc<Ctx>>,
     root: PathBuf,
     tx: Sender<Ev>,
+    /// The Gradle daemon this project's latest build or sync ran on (0: none yet).
+    daemon: Arc<AtomicU32>,
 }
 
 impl Services {
     pub fn new(mock: Option<Mock>, tx: Sender<Ev>) -> Self {
-        Self { mock, ctx: None, root: PathBuf::new(), tx }
+        Self { mock, ctx: None, root: PathBuf::new(), tx, daemon: Arc::default() }
     }
 
     pub fn open(&mut self, root: &Path) {
         self.root = root.to_path_buf();
+        // A fresh Arc: a memory loop still running for a previous project keeps its own.
+        self.daemon = Arc::default();
+        let daemon = self.daemon.clone();
         let tx = self.tx.clone();
         let root = root.to_path_buf();
         if self.mock.is_some() {
@@ -153,7 +159,8 @@ impl Services {
             let _ = tx.send(Ev::BuildTotal(36));
             self.devices();
             let no_emulator = self.mock == Some(Mock::NoDevice);
-            thread::spawn(move || mock_memory(no_emulator, tx));
+            daemon.store(MOCK_DAEMON, Ordering::Relaxed);
+            thread::spawn(move || mock_memory(no_emulator, daemon, tx));
             return;
         }
         thread::spawn(move || {
@@ -172,11 +179,15 @@ impl Services {
                 };
                 Ok(Opened { ctx, mcp })
             })();
-            let total = kiln_android::build::last(&root).map(|b| b.tasks.len()).filter(|n| *n > 0);
+            let last = kiln_android::build::last(&root);
+            let total = last.as_ref().map(|b| b.tasks.len()).filter(|n| *n > 0);
+            if let Some(pid) = last.and_then(|b| last_daemon(&b.log)) {
+                daemon.store(pid, Ordering::Relaxed);
+            }
             if let Ok(o) = &opened {
                 let ctx = o.ctx.clone();
                 let tx2 = tx.clone();
-                thread::spawn(move || memory_loop(ctx.sup.clone(), tx2));
+                thread::spawn(move || memory_loop(ctx.sup.clone(), daemon, tx2));
                 if let Ok(d) = adb::devices(&o.ctx.env) {
                     let _ = tx.send(Ev::Devices(d));
                 }
@@ -223,10 +234,15 @@ impl Services {
             let _ = tx.send(Ev::RunDone(Err("the project is still opening".into())));
             return;
         };
+        let daemon = self.daemon.clone();
         thread::spawn(move || {
             let tx2 = tx.clone();
             let mut on_line = move |raw: &str, line: &Line| {
                 let (task, problem) = match line {
+                    Line::Daemon(pid) => {
+                        daemon.store(*pid, Ordering::Relaxed);
+                        (None, None)
+                    }
                     Line::Task(t) => (Some(t.path.clone()), None),
                     Line::Problem(p) => (None, Some(p.clone())),
                     Line::Finished { success } => {
@@ -532,20 +548,44 @@ fn debug_run(ctx: &Ctx, cfg: &Config, serial: Option<&str>, cancel: &AtomicBool,
     Ok(summary(b, device.serial, Some(launch), Some(fwd)))
 }
 
-/// One footprint chip per daemon, emulator and logcat in the ledger, every 2 s.
-fn memory_loop(sup: Arc<Supervisor>, tx: Sender<Ev>) {
+/// The footprint chips from the ledger, every 2 s.
+fn memory_loop(sup: Arc<Supervisor>, daemon: Arc<AtomicU32>, tx: Sender<Ev>) {
     loop {
-        let mem = sup
-            .entries()
-            .into_iter()
-            .filter(|e| matches!(e.kind, Kind::GradleDaemon | Kind::KotlinDaemon | Kind::Emulator | Kind::Logcat))
-            .filter_map(|e| Some((e.kind, kiln_proc::footprint(e.pid)?)))
-            .collect();
-        if tx.send(Ev::Mem(mem)).is_err() {
+        let all: Vec<_> = sup.entries().into_iter().filter_map(|e| Some((e.kind, e.pid, kiln_proc::footprint(e.pid)?))).collect();
+        let (chips, others) = mem_chips(&all, daemon.load(Ordering::Relaxed));
+        if tx.send(Ev::Mem(chips, others)).is_err() {
             return;
         }
         thread::sleep(Duration::from_secs(2));
     }
+}
+
+/// Split the shared ledger's (kind, pid, bytes) into this project's chips (its Gradle daemon
+/// `ours`, emulators, logcat) and the other Kiln daemons as (count, bytes): other projects'
+/// Gradle daemons, and every Kotlin daemon, which Kiln does not tie to a project.
+pub fn mem_chips(all: &[(Kind, u32, u64)], ours: u32) -> (Vec<(Kind, u64)>, (usize, u64)) {
+    let (mut chips, mut others) = (Vec::new(), (0, 0));
+    for &(kind, pid, bytes) in all {
+        match kind {
+            Kind::GradleDaemon if pid == ours => chips.push((kind, bytes)),
+            Kind::GradleDaemon | Kind::KotlinDaemon => others = (others.0 + 1, others.1 + bytes),
+            Kind::Emulator | Kind::Logcat => chips.push((kind, bytes)),
+            _ => {}
+        }
+    }
+    (chips, others)
+}
+
+/// The Gradle daemon named by the newest log in the folder of `build_log` (builds and syncs
+/// log there).
+fn last_daemon(build_log: &Path) -> Option<u32> {
+    let logs = std::fs::read_dir(build_log.parent()?).ok()?.filter_map(|e| Some(e.ok()?.path()));
+    let newest = logs.filter(|p| p.extension().is_some_and(|x| x == "log")).max()?;
+    let text = String::from_utf8_lossy(&std::fs::read(newest).ok()?).into_owned();
+    text.lines().rev().find_map(|l| match kiln_android::build::parse_line(l) {
+        Line::Daemon(pid) => Some(pid),
+        _ => None,
+    })
 }
 
 fn mock_device() -> Device {
@@ -559,10 +599,22 @@ fn mock_device() -> Device {
     }
 }
 
-fn mock_memory(no_emulator: bool, tx: Sender<Ev>) {
-    let mut mem = vec![(Kind::GradleDaemon, 746 << 20), (Kind::KotlinDaemon, 312 << 20), (Kind::Emulator, 1700 << 20), (Kind::Logcat, 3 << 20)];
-    mem.retain(|(k, _)| !(no_emulator && *k == Kind::Emulator));
-    while tx.send(Ev::Mem(mem.clone())).is_ok() {
+const MOCK_DAEMON: u32 = 101;
+
+fn mock_memory(no_emulator: bool, daemon: Arc<AtomicU32>, tx: Sender<Ev>) {
+    let mut all = vec![
+        (Kind::GradleDaemon, MOCK_DAEMON, 746 << 20),
+        (Kind::GradleDaemon, 102, 512 << 20),
+        (Kind::KotlinDaemon, 103, 312 << 20),
+        (Kind::Emulator, 104, 1700 << 20),
+        (Kind::Logcat, 105, 3 << 20),
+    ];
+    all.retain(|e| !(no_emulator && e.0 == Kind::Emulator));
+    loop {
+        let (chips, others) = mem_chips(&all, daemon.load(Ordering::Relaxed));
+        if tx.send(Ev::Mem(chips, others)).is_err() {
+            return;
+        }
         thread::sleep(Duration::from_secs(2));
     }
 }
@@ -617,6 +669,35 @@ fn mock_logcat(stop: &AtomicBool, tx: Sender<Ev>) {
 mod tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
+
+    /// Only this project's Gradle daemon is a chip; other projects' and Kotlin daemons are
+    /// counted apart; emulator and logcat chips stay.
+    #[test]
+    fn memory_chips_keep_other_daemons_apart() {
+        let all = [
+            (Kind::GradleDaemon, 10, 700),
+            (Kind::GradleDaemon, 11, 500),
+            (Kind::KotlinDaemon, 12, 300),
+            (Kind::Emulator, 13, 1700),
+            (Kind::Logcat, 14, 3),
+            (Kind::Gradle, 15, 90),
+        ];
+        assert_eq!(mem_chips(&all, 10), (vec![(Kind::GradleDaemon, 700), (Kind::Emulator, 1700), (Kind::Logcat, 3)], (2, 800)));
+        assert_eq!(mem_chips(&all, 0), (vec![(Kind::Emulator, 1700), (Kind::Logcat, 3)], (3, 1500)), "no build yet");
+        assert_eq!(mem_chips(&all, 15).1, (3, 1500), "a pid of another kind is not the daemon");
+    }
+
+    #[test]
+    fn last_daemon_reads_the_newest_log() {
+        let dir = std::env::temp_dir().join(format!("kiln-app-daemonlog-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("100.log"), "KILN-DAEMON 7\n").unwrap();
+        std::fs::write(dir.join("200.log"), "> Task :a\nKILN-DAEMON 8\nKILN-DAEMON 9\nBUILD SUCCESSFUL\n").unwrap();
+        assert_eq!(last_daemon(&dir.join("100.log")), Some(9));
+        std::fs::write(dir.join("300.log"), "FAILURE\n").unwrap();
+        assert_eq!(last_daemon(&dir.join("100.log")), None, "the newest run never reached Gradle");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     /// sdkmanager's licence framing from a fake script; the "UI" thread answers or drops the
     /// dialog, and the script records what it read.

@@ -74,15 +74,7 @@ impl Buffer {
     /// ⌘D: with no selection, select the word at the cursor; else add the next occurrence of the
     /// selected text (wrapping) as the new primary selection.
     pub fn select_next(&mut self) {
-        let Some(r) = self.selection() else {
-            let word = |c: &char| c.is_alphanumeric() || *c == '_';
-            let start = self.cursor - self.rope.chars_at(self.cursor).reversed().take_while(word).count();
-            let end = self.cursor + self.rope.chars_at(self.cursor).take_while(word).count();
-            if start < end {
-                (self.anchor, self.cursor) = (Some(start), end);
-            }
-            return;
-        };
+        let Some(r) = self.selection() else { return self.select_word() };
         let needle = self.rope.slice(r.clone()).to_string();
         let text = self.rope.to_string();
         let from = self.rope.char_to_byte(r.end);
@@ -95,6 +87,16 @@ impl Buffer {
                 (self.anchor, self.cursor) = (Some(s), s + r.len());
                 return;
             }
+        }
+    }
+
+    /// Double-click: select the word (letters, digits, `_`) at the cursor, if there is one.
+    pub fn select_word(&mut self) {
+        let word = |c: &char| c.is_alphanumeric() || *c == '_';
+        let start = self.cursor - self.rope.chars_at(self.cursor).reversed().take_while(word).count();
+        let end = self.cursor + self.rope.chars_at(self.cursor).take_while(word).count();
+        if start < end {
+            (self.anchor, self.cursor) = (Some(start), end);
         }
     }
 
@@ -190,6 +192,23 @@ mod tests {
         assert_eq!(b.rope.to_string(), "val a = barr\nbarr(barr)\n");
         assert!(b.undo(false));
         assert_eq!(b.rope.to_string(), "val a = foo\nfoo(foo)\n");
+    }
+
+    /// Two matches on one line: each press takes the next one after the newest selection,
+    /// then wraps to the start of the file.
+    #[test]
+    fn select_next_on_one_line_and_wrapping() {
+        let mut b = buf("x Kiln\nKiln(Kiln)\n");
+        b.set_sels(&[(2, 6)]);
+        b.select_next();
+        b.select_next();
+        assert_eq!(b.sels(), [(12, 16), (2, 6), (7, 11)]);
+        b.select_next(); // every one taken
+        assert_eq!(b.sels().len(), 3);
+        b.set_sels(&[(7, 11)]);
+        b.select_next();
+        b.select_next(); // past the end: back to the top
+        assert_eq!(b.sels(), [(2, 6), (7, 11), (12, 16)]);
     }
 
     #[test]
