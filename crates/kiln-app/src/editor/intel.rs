@@ -2,16 +2,18 @@
 //! definition, over [`crate::lsp::Lsp`]. Replies arrive on the workspace's tick ([`Editor::lsp_tick`]);
 //! nothing here waits on a server.
 
+use std::ops::Range;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use gpui::{Context, Pixels, Window, anchored, deferred, div, point, prelude::*, px};
-use kiln_lsp::Diagnostic;
+use gpui::{Context, Pixels, StyledText, TextRun, Window, anchored, deferred, div, font, point, prelude::*, px};
+use kiln_lsp::{CompletionItem, Diagnostic};
+use serde_json::Value;
 
 use super::Editor;
 use crate::highlight::Lang;
 use crate::lsp::{Ask, char_col};
-use crate::theme::Palette;
+use crate::theme::{MONO_FONT, Palette, UI_FONT};
 use crate::xmlcomplete::{Completion, Item};
 
 /// Spec: completion after ~30 ms of no typing.
@@ -30,6 +32,130 @@ pub fn prefix_len(line: &str, col: usize) -> usize {
 pub fn filter(items: &[Item], prefix: &str) -> Vec<Item> {
     let p = prefix.to_lowercase();
     items.iter().filter(|i| i.label.to_lowercase().starts_with(&p)).cloned().collect()
+}
+
+/// An LSP item for the popup. Overloads differ only in their parameters, so the label gets
+/// `labelDetails.detail` (kotlin-lsp: `(tag: String, msg: String)`) or a `detail` that starts
+/// with one, then `: ` and `labelDetails.description` (the type); any other `detail` follows.
+/// `raw` is the item as the server sent it (kiln-lsp's item has no labelDetails).
+pub fn lsp_item(c: &CompletionItem, raw: &Value) -> Item {
+    let ld = &raw["labelDetails"];
+    let (sig, desc) = (ld["detail"].as_str(), ld["description"].as_str().filter(|d| !d.is_empty()));
+    let detail = c.detail.as_deref().unwrap_or("");
+    let mut shown = c.label.clone();
+    match sig {
+        Some(sig) => shown.push_str(sig),
+        None if detail.starts_with('(') && !c.label.contains('(') => shown.push_str(detail),
+        None => {}
+    }
+    if let Some(d) = desc {
+        shown.push_str(": ");
+        shown.push_str(d);
+    } else if sig.is_none() && !detail.starts_with('(') && !detail.is_empty() && !c.label.contains(detail) {
+        shown.push_str("  ");
+        shown.push_str(detail);
+    }
+    Item { detail: shown.strip_prefix(&c.label).unwrap_or("").to_string(), label: c.label.clone(), insert: crate::lsp::insert_of(c), kind: kind_mark(c.kind) }
+}
+
+/// A one-letter marker for an LSP CompletionItemKind.
+pub fn kind_mark(kind: Option<u8>) -> &'static str {
+    match kind {
+        Some(2..=4) => "f",
+        Some(5 | 6 | 10) => "v",
+        Some(7 | 8 | 13 | 22 | 25) => "C",
+        Some(20 | 21) => "c",
+        Some(9 | 19) => "m",
+        Some(14) => "k",
+        Some(15) => "s",
+        _ => "·",
+    }
+}
+
+/// `s` cut to `max` chars with an ellipsis.
+pub(super) fn clip(s: &str, max: usize) -> String {
+    if s.chars().count() <= max { s.to_string() } else { format!("{}…", s.chars().take(max - 1).collect::<String>()) }
+}
+
+/// Hover markdown as lines of plain text with their code spans (byte ranges): fences and
+/// heading marks dropped (fenced lines are all code), emphasis markers dropped, `code` kept
+/// as code, links as their text. Blank runs fold to one, none at the ends.
+pub fn md_lines(text: &str) -> Vec<(String, Vec<Range<usize>>)> {
+    let mut out: Vec<(String, Vec<Range<usize>>)> = Vec::new();
+    let mut fence = false;
+    for line in text.lines() {
+        if line.trim_start().starts_with("```") {
+            fence = !fence;
+            continue;
+        }
+        let l = if fence { (line.to_string(), std::iter::once(0..line.len()).collect()) } else { md_inline(line.trim_start_matches('#').trim_start_matches(' ')) };
+        let blank = l.0.trim().is_empty();
+        if blank && out.last().is_none_or(|(t, _)| t.trim().is_empty()) {
+            continue;
+        }
+        out.push(l);
+    }
+    while out.last().is_some_and(|(t, _)| t.trim().is_empty()) {
+        out.pop();
+    }
+    out
+}
+
+fn md_inline(line: &str) -> (String, Vec<Range<usize>>) {
+    let c: Vec<char> = line.chars().collect();
+    let (mut s, mut code) = (String::new(), Vec::new());
+    let find = |from: usize, ch: char| (from..c.len()).find(|&j| c[j] == ch);
+    let mut i = 0;
+    while i < c.len() {
+        let ch = c[i];
+        if ch == '`'
+            && let Some(j) = find(i + 1, '`')
+        {
+            let start = s.len();
+            s.extend(&c[i + 1..j]);
+            code.push(start..s.len());
+            i = j + 1;
+            continue;
+        }
+        if ch == '['
+            && let Some(close) = find(i + 1, ']')
+            && c.get(close + 1) == Some(&'(')
+            && let Some(end) = find(close + 2, ')')
+        {
+            let (text, inner) = md_inline(&c[i + 1..close].iter().collect::<String>());
+            let start = s.len();
+            s.push_str(&text);
+            code.extend(inner.into_iter().map(|r| r.start + start..r.end + start));
+            i = end + 1;
+            continue;
+        }
+        if ch == '\\' && i + 1 < c.len() {
+            s.push(c[i + 1]);
+            i += 2;
+            continue;
+        }
+        // Emphasis: a marker touching a word on one side (snake_case keeps its `_`).
+        if ch == '*' || ch == '_' {
+            let word = |k: Option<&char>| k.is_some_and(|ch| ch.is_alphanumeric());
+            let (before, after) = (i.checked_sub(1).and_then(|k| c.get(k)), c.get(i + 1));
+            let inside_word = ch == '_' && word(before) && word(after);
+            let touches = after.is_some_and(|ch| !ch.is_whitespace()) || before.is_some_and(|ch| !ch.is_whitespace());
+            if !inside_word && touches {
+                i += 1;
+                continue;
+            }
+        }
+        s.push(ch);
+        i += 1;
+    }
+    (s, code)
+}
+
+/// A popup for the line it is drawn in, `x` from the text's left: below the line, or above it
+/// (its bottom on the line's top) when the window has no room below. Anchored in place at the
+/// line's top-left, so the line itself is never covered.
+pub fn line_popup(id: &'static str, x: Pixels, line_h: f32, child: impl IntoElement) -> impl IntoElement {
+    div().absolute().top_0().left(x).child(deferred(anchored().offset(point(px(0.), px(line_h))).child(div().debug_selector(|| id.to_string()).child(child))).with_priority(1))
 }
 
 /// A diagnostic's columns on `line` (chars): the whole rest of the line when it continues, at
@@ -66,7 +192,7 @@ impl Editor {
     /// After an edit: narrow the open LSP popup to the new prefix and ask again after the
     /// debounce; anything but an identifier character or `.` closes it.
     pub(super) fn lsp_typed(&mut self) {
-        self.hover = None;
+        (self.hover, self.rest) = (None, None);
         if !self.lsp_lang() {
             return;
         }
@@ -92,6 +218,14 @@ impl Editor {
         let prefix: String = text.chars().skip(col - n).take(n).collect();
         let items = filter(&self.lsp_items, &prefix);
         self.completion = (!items.is_empty()).then_some((Completion { replace: n, items }, 0));
+    }
+
+    /// Pointer left, scroll, focus elsewhere: no hover, and none asked for.
+    pub(super) fn drop_hover(&mut self, cx: &mut Context<Self>) {
+        self.rest = None;
+        if self.hover.take().is_some() {
+            cx.notify();
+        }
     }
 
     /// After a save: flush the edits, then didSave.
@@ -144,7 +278,9 @@ impl Editor {
     pub fn lsp_tick(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(lsp) = self.lsp.as_mut() else { return };
         lsp.sync(self.tabs.iter_mut().map(|t| &mut t.buf));
-        lsp.tick(Instant::now());
+        if lsp.tick(Instant::now()) {
+            cx.notify();
+        }
         let now = Instant::now();
         if self.complete_due.is_some_and(|t| t <= now) {
             self.complete_due = None;
@@ -178,7 +314,8 @@ impl Editor {
                     self.hover = (!text.is_empty()).then(|| (req.path.clone(), req.at.0, req.at.1, text.join("\n\n")));
                 }
                 Ask::Completion if current && self.line_col() == Some(req.at) => {
-                    self.lsp_items = kiln_lsp::completion_items(&v).iter().map(|c| Item { label: c.label.clone(), insert: crate::lsp::insert_of(c) }).collect();
+                    let raw = v.as_array().or_else(|| v["items"].as_array()).cloned().unwrap_or_default();
+                    self.lsp_items = kiln_lsp::completion_items(&v).iter().enumerate().map(|(i, c)| lsp_item(c, raw.get(i).unwrap_or(&Value::Null))).collect();
                     self.refilter();
                 }
                 Ask::Definition => match kiln_lsp::locations(&v).first() {
@@ -232,9 +369,35 @@ impl Editor {
     }
 }
 
-/// The hover text under the hovered column: monospace, at most 16 lines.
+/// The hover text under the hovered column, at most 16 lines: markdown basics, code in mono.
 pub fn hover_popup(p: &Palette, text: &str, x: Pixels, line_h: f32) -> impl IntoElement {
-    let lines: Vec<String> = text.lines().filter(|l| !l.starts_with("```")).take(16).map(str::to_string).collect();
+    let run = |len: usize, code: bool| TextRun {
+        len,
+        font: font(if code { MONO_FONT } else { UI_FONT }),
+        color: p.text,
+        background_color: None,
+        underline: None,
+        strikethrough: None,
+    };
+    let lines = md_lines(text).into_iter().take(16).map(|(t, code)| {
+        if t.is_empty() {
+            // A paragraph break still takes a line's height.
+            return StyledText::new(" ").with_runs(vec![run(1, false)]);
+        }
+        let mut runs = Vec::new();
+        let mut at = 0;
+        for r in code.into_iter().filter(|r| !r.is_empty()) {
+            if r.start > at {
+                runs.push(run(r.start - at, false));
+            }
+            runs.push(run(r.end - r.start, true));
+            at = r.end;
+        }
+        if t.len() > at {
+            runs.push(run(t.len() - at, false));
+        }
+        StyledText::new(t).with_runs(runs)
+    });
     let card = div()
         .max_w(px(560.))
         .px(px(10.))
@@ -248,21 +411,113 @@ pub fn hover_popup(p: &Palette, text: &str, x: Pixels, line_h: f32) -> impl Into
         .shadow(p.shadow())
         .text_size(px(12.))
         .text_color(p.text)
-        .children(lines.into_iter().map(|l| div().whitespace_normal().child(l)));
-    deferred(anchored().offset(point(x, px(line_h))).snap_to_window().child(card)).with_priority(1)
+        .children(lines.map(|l| div().whitespace_normal().child(l)));
+    line_popup("hover-popup", x, line_h, card)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::theme::Theme;
+    use crate::xmlcomplete::Completion;
+    use gpui::size;
     use kiln_lsp::{Pos, Range};
+    use serde_json::json;
+
+    /// The completion popup sits below the cursor's line, and above it (not over it) when the
+    /// window has no room below.
+    #[gpui::test]
+    fn completion_popup_beside_the_line(cx: &mut gpui::TestAppContext) {
+        let dir = std::env::temp_dir().join(format!("kiln-app-popup-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("A.kt");
+        std::fs::write(&file, (0..40).map(|i| format!("val v{i} = {i}\n")).collect::<String>()).unwrap();
+        cx.update(|cx| cx.set_global(Theme(Palette::light())));
+        let (ed, cx) = cx.add_window_view(|_, cx| Editor::new(dir.clone(), cx));
+        cx.simulate_resize(size(px(900.), px(420.)));
+        let items: Vec<Item> = (0..10).map(|i| Item { label: format!("item{i}"), insert: "x".into(), ..Default::default() }).collect();
+        let at = |line: usize, cx: &mut gpui::VisualTestContext| {
+            ed.update_in(cx, |ed, w, cx| {
+                ed.open(&file, Some((line, 0)), w, cx);
+                ed.completion = Some((Completion { replace: 0, items: items.clone() }, 0));
+            });
+            cx.run_until_parked();
+            (cx.debug_bounds("cursor-line").unwrap(), cx.debug_bounds("completion-popup").unwrap())
+        };
+        let (line, popup) = at(1, cx);
+        assert!(popup.top() >= line.bottom() && popup.top() < line.bottom() + px(2.), "below: {popup:?} {line:?}");
+        // Line 13 is near the window's bottom: the list goes above, its bottom at the line's top.
+        let (line, popup) = at(13, cx);
+        assert!(line.bottom() + popup.size.height > px(420.), "the test needs a line without room below");
+        assert!(popup.bottom() <= line.top() && popup.bottom() > line.top() - px(2.), "above: {popup:?} {line:?}");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A hover goes when typing or when the editor loses the keyboard (to the find bar, say).
+    #[gpui::test]
+    fn hover_dismissed(cx: &mut gpui::TestAppContext) {
+        let dir = std::env::temp_dir().join(format!("kiln-app-hover-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("A.kt");
+        std::fs::write(&file, "val a = 1\n").unwrap();
+        cx.update(|cx| cx.set_global(Theme(Palette::light())));
+        let (ed, cx) = cx.add_window_view(|_, cx| Editor::new(dir.clone(), cx));
+        // Focus events need an active window.
+        cx.update(|w, _| w.activate_window());
+        ed.update_in(cx, |ed, w, cx| ed.open(&file, None, w, cx));
+        cx.run_until_parked();
+        let show = |cx: &mut gpui::VisualTestContext| {
+            ed.update(cx, |ed, cx| {
+                ed.hover = Some((file.clone(), 0, 0, "val a: Int".into()));
+                cx.notify();
+            });
+            cx.run_until_parked();
+        };
+        show(cx);
+        assert!(cx.debug_bounds("hover-popup").is_some());
+        cx.simulate_input("x");
+        assert!(ed.read_with(cx, |ed, _| ed.hover.is_none()), "typing");
+        show(cx);
+        ed.update_in(cx, |ed, w, cx| ed.open_find(w, cx));
+        cx.run_until_parked();
+        assert!(ed.read_with(cx, |ed, _| ed.hover.is_none()), "the find bar took the keyboard");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn completion_labels() {
+        let item = |label: &str, kind, detail: Option<&str>| CompletionItem { label: label.into(), kind, detail: detail.map(String::from), insert_text: label.into() };
+        // kotlin-lsp: labelDetails carries the overload's parameters and type.
+        let raw = json!({"labelDetails": {"detail": "(tag: String, msg: String)", "description": "Int"}});
+        let it = lsp_item(&item("d", Some(2), None), &raw);
+        assert_eq!((it.label.as_str(), it.detail.as_str(), it.kind), ("d", "(tag: String, msg: String): Int", "f"));
+        // A detail that is the parameter list joins the label; another detail follows it.
+        assert_eq!(lsp_item(&item("e", Some(3), Some("(msg: String)")), &Value::Null).detail, "(msg: String)");
+        assert_eq!(lsp_item(&item("TAG", Some(21), Some("String")), &Value::Null).detail, "  String");
+        // jdtls puts the signature in the label already.
+        assert_eq!(lsp_item(&item("d(String tag, String msg) : int", Some(2), Some("android.util.Log.d(String, String)")), &Value::Null).detail, "  android.util.Log.d(String, String)");
+        assert_eq!((kind_mark(Some(7)), kind_mark(Some(14)), kind_mark(None)), ("C", "k", "·"));
+        assert_eq!(clip("abcdef", 4), "abc…");
+    }
+
+    #[test]
+    fn hover_markdown() {
+        let md = "```kotlin\nfun greet(): Unit\n```\n\n\nSource: *[kiln-multi](file:///p/x.kt#3)*\n\n**Returns** the `snake_case` name, _not_ a_b.\n### Since\n";
+        let lines = md_lines(md);
+        let text: Vec<&str> = lines.iter().map(|(t, _)| t.as_str()).collect();
+        assert_eq!(text, ["fun greet(): Unit", "", "Source: kiln-multi", "", "Returns the snake_case name, not a_b.", "Since"]);
+        assert_eq!(lines[0].1.first(), Some(&(0..17)), "fenced lines are code");
+        let (t, code) = &lines[4];
+        assert_eq!(&t[code[0].clone()], "snake_case");
+        assert_eq!(md_lines("a \\* b [x `y`](u)").first().unwrap(), &("a * b x y".to_string(), std::iter::once(8..9).collect()));
+    }
 
     #[test]
     fn prefixes_filters_and_squiggles() {
         assert_eq!(prefix_len("    gre", 7), 3);
         assert_eq!(prefix_len("a.gr", 4), 2);
         assert_eq!(prefix_len("a.", 2), 0);
-        let it = |l: &str| Item { label: l.into(), insert: l.into() };
+        let it = |l: &str| Item { label: l.into(), insert: l.into(), ..Default::default() };
         let got: Vec<String> = filter(&[it("greet"), it("Green"), it("toString")], "gre").into_iter().map(|i| i.label).collect();
         assert_eq!(got, ["greet", "Green"]);
         let d = |a: (u32, u32), b: (u32, u32)| Diagnostic {

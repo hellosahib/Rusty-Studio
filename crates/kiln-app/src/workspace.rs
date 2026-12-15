@@ -4,6 +4,7 @@
 mod debug;
 mod devices;
 mod dock;
+mod lifecycle;
 mod newproject;
 mod prefs;
 mod project_search;
@@ -13,6 +14,8 @@ mod sdk;
 use devices::print_avds;
 pub use debug::dot as breakpoint_dot;
 pub use sdk::{print_sdk, sdk_view};
+pub use lifecycle::{NewProject, OpenRecent};
+pub use newproject::bindings as sheet_bindings;
 
 use std::cell::Cell;
 use std::collections::VecDeque;
@@ -206,7 +209,10 @@ pub struct Workspace {
     focus: gpui::FocusHandle,
     /// The right-hand panel (Running Devices); frames flow only while it is open.
     right_open: bool,
+    /// Don't Save was chosen: unsaved files no longer hold up quit, close or a switch.
     quit_armed: bool,
+    /// The Save / Don't Save / Cancel dialog is up.
+    asking: bool,
     note: Option<String>,
     /// `--expect-log`: quit once the Logcat console shows a line containing this.
     expect: Option<String>,
@@ -219,6 +225,8 @@ pub struct Workspace {
     recent: Vec<PathBuf>,
     /// Open Folder picked a folder that isn't a Gradle project.
     not_gradle: Option<PathBuf>,
+    /// The SDK the New Project sheet found when no project was open, so it looks only once.
+    found_sdk: Option<PathBuf>,
     prefs: Option<crate::settings::Store>,
     /// The selected theme couldn't be loaded.
     theme_error: Option<String>,
@@ -320,8 +328,8 @@ impl Workspace {
         let mut sdk = sdk::SdkUi::default();
         (sdk.root, sdk.scripted) = (auto.sdk_root.clone(), auto.sdk_op.is_some());
         let weak = cx.weak_entity();
-        window.on_window_should_close(cx, move |_, cx| {
-            weak.update(cx, |w, cx| w.may_quit(cx)).unwrap_or(true)
+        window.on_window_should_close(cx, move |window, cx| {
+            weak.update(cx, |w, cx| w.close_window(window, cx)).unwrap_or(true)
         });
         let mut w = Self {
             root: None,
@@ -382,6 +390,7 @@ impl Workspace {
             focus: cx.focus_handle(),
             right_open: false,
             quit_armed: false,
+            asking: false,
             note: None,
             log_scroll: UniformListScrollHandle::new(),
             build_scroll: UniformListScrollHandle::new(),
@@ -390,6 +399,7 @@ impl Workspace {
             new_sheet: None,
             recent: crate::recent::load(&crate::recent::path()),
             not_gradle: None,
+            found_sdk: None,
             prefs: None,
             theme_error: None,
             dark_appearance: palette_for(window).dark,
@@ -405,6 +415,7 @@ impl Workspace {
             _subs: subs,
         };
         w.load_prefs(cx);
+        w.refresh_recent(cx);
         if let Some(p) = project {
             w.open_project(&p, window, cx);
         }
@@ -436,6 +447,11 @@ impl Workspace {
         }
         self.not_gradle = None;
         if self.root.is_some() {
+            let again = root.clone();
+            if !self.confirm_unsaved(window, cx, move |w, window, cx| w.open_project(&again, window, cx)) {
+                return;
+            }
+            self.quit_armed = false;
             self.persist_close(cx);
             (self.recovered, self.session_saved) = (Vec::new(), None);
         }
@@ -708,18 +724,8 @@ impl Workspace {
         cx.notify();
     }
 
-    fn may_quit(&mut self, cx: &mut Context<Self>) -> bool {
-        let unsaved = self.editor.as_ref().is_some_and(|e| e.read(cx).has_unsaved());
-        if unsaved && !self.quit_armed {
-            self.quit_armed = true;
-            self.note = Some("Unsaved changes. Save with ⌘S, or quit again to discard them.".into());
-            cx.notify();
-            return false;
-        }
-        true
-    }
-
-    fn shutdown(&mut self) {
+    /// What a project runs that must stop with it (closed, or the app quitting).
+    fn stop_project(&mut self) {
         for flag in [&self.cancel, &self.log_stop, &self.frame_stop].into_iter().flatten() {
             flag.store(true, Ordering::Relaxed);
         }
@@ -736,6 +742,10 @@ impl Workspace {
         if let Some(m) = self.mcp.take() {
             m.stop();
         }
+    }
+
+    fn shutdown(&mut self) {
+        self.stop_project();
         if let Some(ctx) = &self.services.ctx {
             ctx.sup.shutdown(Duration::from_secs(3));
         }
@@ -770,6 +780,7 @@ impl Workspace {
                     if let Err(e) = crate::recent::push(&crate::recent::path(), &o.ctx.project.root) {
                         eprintln!("kiln-app: recent.json: {e}");
                     }
+                    self.refresh_recent(cx);
                     if self.module.is_empty() {
                         self.module = o.ctx.project.app_module.clone().unwrap_or_default();
                     }
@@ -779,7 +790,13 @@ impl Workspace {
                         let root = o.ctx.project.root.clone();
                         lsp.configure(&root, crate::lsp::real_spec(root.clone(), (o.ctx.env.java_home.clone(), o.ctx.env.java_version)));
                         lsp.model = self.model.clone();
-                        e.update(cx, |ed, _| ed.lsp = Some(lsp));
+                        lsp.apply_settings(cx.global::<crate::settings::Settings>());
+                        e.update(cx, |ed, _| {
+                            if let Some(p) = ed.active_path() {
+                                lsp.restored(p);
+                            }
+                            ed.lsp = Some(lsp)
+                        });
                     }
                     self.services.ctx = Some(o.ctx);
                     self.mcp = o.mcp;
@@ -1927,12 +1944,11 @@ impl Workspace {
         // This project's Gradle daemon; other projects' and Kotlin daemons only in its tooltip.
         let (n, others) = self.mem_others;
         let ours = self.mem.iter().find(|(k, _)| *k == Kind::GradleDaemon).map(|(_, b)| human(*b));
-        let tip = SharedString::from(format!("Other Kiln daemons: {n}, {}", human(others)));
+        let tip = SharedString::from(if n > 0 { format!("{MEM_TIP}\nOther Kiln daemons: {n}, {}", human(others)) } else { MEM_TIP.into() });
         let gradle = (ours.is_some() || n > 0).then(|| {
-            chip("layers", format!("Gradle {}", ours.unwrap_or_else(|| "–".into())), p.muted).id("mem-gradle").when(n > 0, |d| {
-                d.tooltip(move |_, cx| cx.new(|_| Tip(tip.clone())).into())
-            })
+            chip("layers", format!("Gradle {}", ours.unwrap_or_else(|| "–".into())), p.muted).id("mem-gradle").tooltip(move |_, cx| cx.new(|_| Tip(tip.clone())).into())
         });
+        let mem_tip = |_: &mut Window, cx: &mut gpui::App| cx.new(|_| Tip(MEM_TIP.into())).into();
         div()
             .h(px(32.))
             .flex_none()
@@ -1950,10 +1966,10 @@ impl Workspace {
             .children(self.prefs_chip(p))
             .when_some(self.note.clone(), |d, n| d.child(chip("", truncate(&n, 90), p.muted)))
             .child(div().flex_1())
-            .children(lsp.into_iter().map(|(text, bad)| chip("", truncate(&text, 60), if bad { p.err } else { p.muted })))
+            .children(lsp.into_iter().enumerate().map(|(i, (text, bad))| chip("", truncate(&text, 60), if bad { p.err } else { p.muted }).id(("lsp-chip", i)).tooltip(mem_tip)))
             .when_some(self.launch_ms, |d, ms| d.child(chip("", format!("Launched in {ms} ms"), p.muted)))
             .children(gradle)
-            .children(mem.into_iter().map(|(label, ic, bytes)| chip(ic, format!("{label} {}", human(bytes)), p.muted)))
+            .children(mem.into_iter().enumerate().map(|(i, (label, ic, bytes))| chip(ic, format!("{label} {}", human(bytes)), p.muted).id(("mem", i)).tooltip(mem_tip)))
     }
 
     // ---------------------------------------------------------------- welcome
@@ -2078,14 +2094,17 @@ impl Workspace {
                     .overflow_hidden()
                     .whitespace_nowrap()
                     .child(div().text_size(px(13.)).child(newproject::folder_name(path)))
-                    .child(div().text_size(px(11.)).text_color(p.muted).child(if missing { format!("Missing · {}", path.display()) } else { path.display().to_string() })),
+                    .child(div().text_size(px(11.)).text_color(p.muted).child({
+                        let shown = crate::recent::short(path, &crate::recent::home(), 40);
+                        if missing { format!("Missing · {shown}") } else { shown }
+                    })),
             )
             .when(missing, |d| {
                 d.child(div().id(("recent-x", i)).size(px(22.)).flex().items_center().justify_center().rounded(px(6.)).hover(|d| d.bg(p.hov)).child(icon("x", 12., p.muted)).on_click(cx.listener(move |w, _, _, cx| {
                     if let Err(e) = crate::recent::remove(&crate::recent::path(), &remove) {
                         w.note = Some(format!("recent.json: {e}"));
                     }
-                    w.recent = crate::recent::load(&crate::recent::path());
+                    w.refresh_recent(cx);
                     cx.notify();
                 })))
             })
@@ -2141,11 +2160,12 @@ impl Render for Workspace {
             }))
             .on_action(cx.listener(|w, _: &Open, window, cx| w.prompt_open(window, cx)))
             .on_action(cx.listener(|w, _: &CloseWindow, window, cx| {
-                // The window is the app: closing it quits, so it asks about unsaved files first.
-                if w.may_quit(cx) {
+                if w.close_window(window, cx) {
                     window.remove_window();
                 }
             }))
+            .on_action(cx.listener(|w, _: &NewProject, window, cx| w.open_new_sheet(None, window, cx)))
+            .on_action(cx.listener(|w, a: &OpenRecent, window, cx| w.open_project(&a.0, window, cx)))
             .on_action(cx.listener(|_, _: &Minimize, window, _| window.minimize_window()))
             .on_action(cx.listener(|_, _: &Zoom, window, _| window.zoom_window()))
             .on_action(cx.listener(|w, _: &ToggleSidebar, _, cx| w.toggle_sidebar(cx)))
@@ -2163,8 +2183,8 @@ impl Render for Workspace {
             .on_mouse_move(cx.listener(|w, e, _, cx| w.drag_move(e, cx)))
             .on_mouse_up(MouseButton::Left, cx.listener(|w, _, _, cx| w.drag_end(cx)))
             .on_action(cx.listener(|w, _: &ToggleRightPanel, window, cx| w.toggle_right(window, cx)))
-            .on_action(cx.listener(|w, _: &Quit, _, cx| {
-                if w.may_quit(cx) {
+            .on_action(cx.listener(|w, _: &Quit, window, cx| {
+                if w.confirm_unsaved(window, cx, |_, _, cx| cx.quit()) {
                     cx.quit();
                 }
             }));
@@ -2201,6 +2221,7 @@ impl Render for Workspace {
             )
             .child(self.footer(&p, cx))
             .children(self.licence_dialog(&p, cx))
+            .children(self.new_project_sheet(&p, cx))
     }
 }
 
@@ -2229,6 +2250,9 @@ fn pill(id: &'static str, p: &Palette) -> gpui::Stateful<gpui::Div> {
 }
 
 const DEBUG_TITLE: &str = "Waiting for Debugger";
+
+/// The footer's memory figures are `kiln_proc::footprint` (phys_footprint), not ps RSS.
+const MEM_TIP: &str = "Memory footprint (as Activity Monitor's Memory column)";
 
 fn menu_header(label: &'static str, p: &Palette) -> impl IntoElement {
     div().px(px(10.)).pt(px(8.)).pb(px(2.)).text_size(px(11.)).font_weight(FontWeight::SEMIBOLD).text_color(p.muted).child(label)

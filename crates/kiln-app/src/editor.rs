@@ -15,7 +15,7 @@ use std::time::Instant;
 use gpui::{
     App, Bounds, ClipboardItem, Context, ElementInputHandler, EntityInputHandler, EventEmitter, FocusHandle, Focusable, FontWeight,
     HighlightStyle, MouseButton, MouseDownEvent, MouseMoveEvent, Pixels, ScrollStrategy, SharedString, StyledText,
-    UTF16Selection, UniformListScrollHandle, Window, actions, anchored, canvas, deferred, div, font, point, prelude::*, px,
+    UTF16Selection, UniformListScrollHandle, Window, actions, canvas, div, font, prelude::*, px,
     uniform_list,
 };
 use tree_sitter::Tree;
@@ -134,6 +134,8 @@ pub struct Editor {
     hover: Option<(PathBuf, usize, usize, String)>,
     /// A proposed change (MCP show_diff), shown read-only in place of the code until Esc.
     diff: Option<diff::DiffView>,
+    /// Drops the hover when the editor loses the keyboard (the find bar included).
+    blur: Option<gpui::Subscription>,
     /// From settings.json.
     font_size: f32,
     tab_width: usize,
@@ -175,6 +177,7 @@ impl Editor {
             rest: None,
             hover: None,
             diff: None,
+            blur: None,
             font_size: 13.,
             tab_width: 4,
         }
@@ -203,10 +206,6 @@ impl Editor {
     pub fn selected_text(&self) -> Option<String> {
         let b = self.buf()?;
         b.selection().map(|r| b.rope.slice(r).to_string())
-    }
-
-    pub fn has_unsaved(&self) -> bool {
-        self.tabs.iter().any(|t| t.buf.dirty)
     }
 
     /// Open (or switch to) `path`, with the cursor at `(line, col)` (0-based) if given.
@@ -500,6 +499,7 @@ impl Editor {
                 let path = b.path.clone();
                 div()
                     .id(ix)
+                    .when(current, |d| d.debug_selector(|| "cursor-line".into()))
                     .h(px(lh))
                     .w_full()
                     .flex()
@@ -600,12 +600,14 @@ impl Editor {
     }
 }
 
-/// Ten rows of the completion list around the selection, under the cursor.
+/// Ten rows of the completion list around the selection, under the cursor's line (above it
+/// when there's no room): a kind marker, the label, then its signature or type, muted.
 fn popup(p: &Palette, c: &Completion, sel: usize, x: Pixels, line_h: f32) -> impl IntoElement {
     const ROWS: usize = 10;
     let first = sel.saturating_sub(ROWS - 1);
     let list = div()
         .min_w(px(220.))
+        .max_w(px(640.))
         .py(px(4.))
         .flex()
         .flex_col()
@@ -615,16 +617,34 @@ fn popup(p: &Palette, c: &Completion, sel: usize, x: Pixels, line_h: f32) -> imp
         .rounded(px(8.))
         .shadow(p.shadow())
         .children(c.items.iter().enumerate().skip(first).take(ROWS).map(|(ix, it)| {
+            let on = ix == sel;
             div()
-                .h(px(22.))
-                .px(px(10.))
+                .h(px(line_h + 4.))
+                .px(px(8.))
                 .flex()
                 .items_center()
-                .text_color(if ix == sel { p.on_accent } else { p.text })
-                .when(ix == sel, |d| d.bg(p.accent))
+                .gap(px(6.))
+                .whitespace_nowrap()
+                .text_color(if on { p.on_accent } else { p.text })
+                .when(on, |d| d.bg(p.accent))
+                .when(!it.kind.is_empty(), |d| {
+                    d.child(
+                        div()
+                            .size(px(line_h - 2.))
+                            .flex_none()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded(px(3.))
+                            .text_size(px((line_h - 6.).max(8.)))
+                            .bg(if on { p.on_accent.opacity(0.25) } else { p.ctl })
+                            .child(it.kind),
+                    )
+                })
                 .child(it.label.clone())
+                .when(!it.detail.is_empty(), |d| d.child(div().text_color(if on { p.on_accent } else { p.muted }).child(intel::clip(&it.detail, 70))))
         }));
-    deferred(anchored().offset(point(x, px(line_h))).snap_to_window().child(list)).with_priority(1)
+    intel::line_popup("completion-popup", x, line_h, list)
 }
 
 fn reparse(hl: &mut Highlighter, tab: &mut Tab) {
@@ -654,7 +674,10 @@ impl Focusable for Editor {
 }
 
 impl Render for Editor {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.blur.is_none() {
+            self.blur = Some(cx.on_blur(&self.focus, window, |ed, _, cx| ed.drop_hover(cx)));
+        }
         let p = cx.global::<Theme>().0;
         self.refresh_find(cx);
         let tabs = self.tabs.iter().enumerate().map(|(ix, t)| {
@@ -792,9 +815,17 @@ impl Render for Editor {
             .children(self.find_bar(&p, cx))
             .child(
                 div()
+                    .id("code")
                     .relative()
                     .flex_1()
                     .min_h(px(0.))
+                    // The hover goes when the pointer leaves the code or it scrolls.
+                    .on_hover(cx.listener(|ed, inside: &bool, _, cx| {
+                        if !inside {
+                            ed.drop_hover(cx);
+                        }
+                    }))
+                    .on_scroll(cx.listener(|ed, _, _, cx| ed.drop_hover(cx)))
                     .font_family(MONO_FONT)
                     .text_size(px(self.font_size))
                     .line_height(px(self.line_h()))
@@ -905,7 +936,7 @@ fn chars_to_utf16(b: &Buffer, r: Range<usize>) -> Range<usize> {
 mod tests {
     use super::*;
     use crate::theme::Palette;
-    use gpui::{Entity, Modifiers};
+    use gpui::{Entity, Modifiers, point};
     use std::cell::RefCell;
 
     /// Lays the editor out as the workspace does: in a flex column that fills the window.

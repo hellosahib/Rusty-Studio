@@ -1,7 +1,8 @@
 //! Language servers for the editor (spec "Language intelligence", "LSP client"). kotlin-lsp
 //! serves .kt and jdtls serves .java inside a synced source set. Each starts at the first open
-//! (or edit) of such a file, never at project open, and is stopped by pid after [`IDLE`] without
-//! use; the next open or edit starts it again and re-sends every open buffer.
+//! (or edit) of such a file, never at project open, and is stopped by pid after settings.json's
+//! `lsp_idle_minutes` without use; the next open or edit starts it again and re-sends every open
+//! buffer. `kotlin_lsp_heap_mb` is kotlin-lsp's -Xmx from its next start.
 //!
 //! One worker thread per server owns its [`Client`]: it applies [`Cmd`]s in order and forwards
 //! the server's events to the UI channel. The UI thread never blocks: requests come back on a
@@ -24,8 +25,9 @@ use serde_json::Value;
 use crate::buffer::Buffer;
 use crate::services::Ev;
 
-/// Spec: both servers stop after 15 minutes idle.
-pub const IDLE: Duration = Duration::from_secs(15 * 60);
+/// `$/progress` quiet this long before the chip says ready: jdtls sends many short items at
+/// start, and the chip would flicker between indexing and ready.
+const SETTLE: Duration = Duration::from_millis(500);
 const HOVER_TIMEOUT: Duration = Duration::from_secs(5);
 const COMPLETION_TIMEOUT: Duration = Duration::from_secs(2);
 const DEFINITION_TIMEOUT: Duration = Duration::from_secs(5);
@@ -36,7 +38,7 @@ pub enum State {
     /// `$/progress` work is running (import, indexing).
     Indexing,
     Ready,
-    /// Stopped after [`IDLE`]; the next open or edit starts it.
+    /// Stopped after [`Lsp::idle`]; the next open or edit starts it.
     Idle,
     Failed(String),
     /// Not installed, or no JDK: the reason, with the CLI command that fixes it.
@@ -90,8 +92,9 @@ pub struct Req {
     rx: Receiver<anyhow::Result<Value>>,
 }
 
-/// Builds the launch spec for a server, triggered by opening `file`; Err is the state to show.
-pub type SpecFn = Box<dyn Fn(Server, &Path, Option<&Model>) -> Result<ServerSpec, State>>;
+/// Builds the launch spec for a server, triggered by opening `file`, with its heap cap in MB
+/// (None: Kiln's default); Err is the state to show.
+pub type SpecFn = Box<dyn Fn(Server, &Path, Option<&Model>, Option<u32>) -> Result<ServerSpec, State>>;
 
 #[derive(Default)]
 struct Slot {
@@ -102,6 +105,8 @@ struct Slot {
     full: bool,
     used: Option<Instant>,
     progress: HashSet<String>,
+    /// The last `$/progress` (or the server coming up): Ready waits for [`SETTLE`] after it.
+    progress_at: Option<Instant>,
     footprint: Option<u64>,
 }
 
@@ -120,11 +125,16 @@ pub struct Lsp {
     seen: HashMap<PathBuf, u64>,
     /// Opened by the user since the last sync: these attach even unedited.
     wanted: HashSet<PathBuf>,
+    /// The visible tab of a restored session: wanted once a synced model exists.
+    restored: Option<PathBuf>,
     pub diags: HashMap<PathBuf, (Server, Vec<Diagnostic>)>,
     pending: Vec<Req>,
     spec: Option<SpecFn>,
     mem_at: Option<Instant>,
+    /// Stop a server unused this long (settings.json `lsp_idle_minutes`).
     pub idle: Duration,
+    /// kotlin-lsp's -Xmx (settings.json `kotlin_lsp_heap_mb`), read when it starts.
+    pub kotlin_heap_mb: u32,
 }
 
 fn ix(s: Server) -> usize {
@@ -159,7 +169,7 @@ pub fn java_modules(model: &Model) -> Vec<servers::JavaModule> {
 
 /// The real servers: installed ones under Kiln's cache, jdtls fed from the model.
 pub fn real_spec(root: PathBuf, jdk: (PathBuf, u32)) -> SpecFn {
-    Box::new(move |server, file, model| {
+    Box::new(move |server, file, model, heap_mb| {
         let dir = servers::servers_dir();
         match servers::status(server, &dir, Some((&jdk.0, jdk.1))) {
             Status::Installed { .. } => {}
@@ -167,14 +177,14 @@ pub fn real_spec(root: PathBuf, jdk: (PathBuf, u32)) -> SpecFn {
             Status::NoJdk { need } => return Err(State::Missing(format!("needs a JDK {need}"))),
         }
         let java = (server == Server::Jdtls).then(|| servers::java_project(&model.map(java_modules).unwrap_or_default()));
-        let launch = servers::Launch { heap_mb: None, java, trigger: Some(file.to_path_buf()) };
+        let launch = servers::Launch { heap_mb, java, trigger: Some(file.to_path_buf()) };
         servers::spec_with(server, &root, &dir, (&jdk.0, jdk.1), &launch).map_err(|e| State::Failed(format!("{e:#}")))
     })
 }
 
 impl Lsp {
     pub fn new(ui: Sender<Ev>) -> Self {
-        Self {
+        let mut lsp = Self {
             root: PathBuf::new(),
             ui,
             sup: None,
@@ -184,12 +194,23 @@ impl Lsp {
             docs: HashMap::new(),
             seen: HashMap::new(),
             wanted: HashSet::new(),
+            restored: None,
             diags: HashMap::new(),
             pending: Vec::new(),
             spec: None,
             mem_at: None,
-            idle: IDLE,
-        }
+            idle: Duration::ZERO,
+            kotlin_heap_mb: 0,
+        };
+        lsp.apply_settings(&crate::settings::Settings::default());
+        lsp
+    }
+
+    /// From settings.json, now and on every reload. A running server keeps its heap until it
+    /// next starts; the idle limit applies at once.
+    pub fn apply_settings(&mut self, s: &crate::settings::Settings) {
+        self.idle = Duration::from_secs(60 * u64::from(s.lsp_idle_minutes));
+        self.kotlin_heap_mb = s.kotlin_lsp_heap_mb;
     }
 
     /// The project and how to launch servers for it. Until this is called nothing starts.
@@ -201,6 +222,13 @@ impl Lsp {
     /// The user opened `path` (tree, Problems, definition, MCP): it attaches at the next sync.
     pub fn want(&mut self, path: &Path) {
         self.wanted.insert(path.to_path_buf());
+    }
+
+    /// `path` is the visible tab of a restored session: as if opened, once a synced model
+    /// exists. Background tabs stay passive until they are shown or edited.
+    pub fn restored(&mut self, path: &Path) {
+        let lang = path.extension().is_some_and(|e| e == "kt" || e == "java");
+        self.restored = lang.then(|| path.to_path_buf());
     }
 
     pub fn state(&self, s: Server) -> Option<&State> {
@@ -226,6 +254,11 @@ impl Lsp {
     /// Bring the servers in line with the open buffers: didOpen new ones (starting a server when
     /// needed), didChange edited ones, didClose closed ones.
     pub fn sync<'a>(&mut self, bufs: impl Iterator<Item = &'a mut Buffer>) {
+        if self.model.is_some()
+            && let Some(p) = self.restored.take()
+        {
+            self.wanted.insert(p);
+        }
         let mut open = HashSet::new();
         for b in bufs {
             let Some(server) = server_for(&b.path, self.model.as_ref()) else { continue };
@@ -265,7 +298,9 @@ impl Lsp {
 
     fn start(&mut self, server: Server, file: &Path) -> bool {
         let Some(spec) = &self.spec else { return false };
-        let spec = match spec(server, file, self.model.as_ref()) {
+        // jdtls keeps Kiln's cap; only kotlin-lsp's is a setting.
+        let heap = (server == Server::KotlinLsp).then_some(self.kotlin_heap_mb);
+        let spec = match spec(server, file, self.model.as_ref(), heap) {
             Ok(s) => s,
             Err(state) => {
                 eprintln!("kiln-app: {} {state:?}", server.name());
@@ -356,7 +391,8 @@ impl Lsp {
                 eprintln!("kiln-app: {} up (pid {pid})", server.name());
                 let slot = &mut self.slots[ix(server)];
                 (slot.pid, slot.full) = (Some(pid), full);
-                slot.state = Some(if slot.progress.is_empty() { State::Ready } else { State::Indexing });
+                // Servers start indexing at once; tick says Ready once progress settles.
+                (slot.state, slot.progress_at) = (Some(State::Indexing), Some(Instant::now()));
             }
             LspEv::Event { server, ev, .. } => match ev {
                 Event::Diagnostics { uri, diagnostics, .. } => {
@@ -373,7 +409,7 @@ impl Lsp {
                         _ => {}
                     }
                     if matches!(slot.state, Some(State::Ready | State::Indexing)) {
-                        slot.state = Some(if slot.progress.is_empty() { State::Ready } else { State::Indexing });
+                        (slot.state, slot.progress_at) = (Some(State::Indexing), Some(Instant::now()));
                     }
                 }
                 Event::Log { level: 1, message } => eprintln!("kiln-app: {}: {}", server.name(), message.lines().next().unwrap_or("")),
@@ -393,21 +429,29 @@ impl Lsp {
         self.diags.retain(|_, (s, _)| *s != server);
     }
 
-    /// Every tick: stop servers idle for [`Self::idle`], and refresh their memory every 2 s.
-    pub fn tick(&mut self, now: Instant) {
+    /// Every tick: Ready once progress has settled, stop servers idle for [`Self::idle`], and
+    /// refresh their memory every 2 s. True when a state changed.
+    pub fn tick(&mut self, now: Instant) -> bool {
+        let mut changed = false;
         let mem = self.mem_at.is_none_or(|t| now.saturating_duration_since(t) >= Duration::from_secs(2));
         if mem {
             self.mem_at = Some(now);
         }
         for s in Server::ALL {
             let slot = &mut self.slots[ix(s)];
+            if slot.state == Some(State::Indexing) && slot.progress.is_empty() && slot.progress_at.is_some_and(|t| now.saturating_duration_since(t) >= SETTLE) {
+                slot.state = Some(State::Ready);
+                changed = true;
+            }
             if slot.tx.is_some() && slot.used.is_some_and(|u| now.saturating_duration_since(u) >= self.idle) {
                 eprintln!("kiln-app: {} idle for {} s: stopping pid {:?}", s.name(), self.idle.as_secs(), slot.pid);
                 self.stop(s, State::Idle);
+                changed = true;
             } else if mem {
                 slot.footprint = slot.pid.and_then(kiln_proc::footprint);
             }
         }
+        changed
     }
 
     /// shutdown, exit, then the stop ladder by pid; the worker reports Down when it is gone.
@@ -436,6 +480,9 @@ impl Lsp {
 
     /// Footer chips: text and whether it is a failure.
     pub fn chips(&self) -> Vec<(String, bool)> {
+        if self.restored.is_some() && self.slots.iter().all(|s| s.state.is_none()) {
+            return vec![("Code intelligence starts after Sync".into(), false)];
+        }
         Server::ALL
             .into_iter()
             .filter_map(|s| {
@@ -614,6 +661,7 @@ pub fn check(project: &Path, file: &Path, at: (usize, usize), fake: Option<PathB
             if let Ok(Ev::Lsp(e)) = rx.recv_timeout(Duration::from_millis(20)) {
                 lsp.on_event(e);
             }
+            lsp.tick(Instant::now());
         }
     };
     let path = b.path.clone();
@@ -693,7 +741,7 @@ pub fn check(project: &Path, file: &Path, at: (usize, usize), fake: Option<PathB
 
 /// The scripted fake server as a spec: `kiln-app --fake-lsp <script>` (kiln-lsp's fake).
 pub fn fake_spec(app: PathBuf, script: PathBuf) -> SpecFn {
-    Box::new(move |_, _, _| {
+    Box::new(move |_, _, _, _| {
         Ok(ServerSpec { name: "fake".into(), program: app.clone(), args: vec!["--fake-lsp".into(), script.to_string_lossy().into_owned()], ..Default::default() })
     })
 }
@@ -717,6 +765,7 @@ mod tests {
         let mut echoed = Vec::new();
         while !f(lsp) {
             assert!(Instant::now() < end, "timed out");
+            lsp.tick(Instant::now());
             if let Ok(Ev::Lsp(e)) = rx.recv_timeout(Duration::from_millis(20)) {
                 if let LspEv::Event { ev: Event::Notification { method, params }, .. } = &e
                     && method == "fake/received"
@@ -841,9 +890,10 @@ mod tests {
         assert_eq!(kiln_lsp::hover_text(&v.unwrap()).as_deref(), Some("fun greet()"));
 
         // Idle: stopped by pid; the chip says so; its diagnostics go.
+        let idle = lsp.idle;
         lsp.idle = Duration::ZERO;
         lsp.tick(Instant::now());
-        lsp.idle = IDLE;
+        lsp.idle = idle;
         assert_eq!(lsp.chips()[0].0, "kotlin-lsp idle · stopped");
         // Hovering a stopped server's file does not restart it.
         assert!(!lsp.ask(Ask::Hover, &b, (0, 0)));
@@ -868,11 +918,82 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// Many short `$/progress` items: indexing until they have been quiet for [`SETTLE`].
+    #[test]
+    fn ready_after_progress_settles() {
+        let (tx, _rx) = channel();
+        let mut lsp = Lsp::new(tx);
+        let slot = &mut lsp.slots[ix(Server::Jdtls)];
+        slot.epoch = 7;
+        let ev = |kind: &str| LspEv::Event { server: Server::Jdtls, epoch: 7, ev: Event::Progress { token: serde_json::json!("t"), value: serde_json::json!({"kind": kind}) } };
+        lsp.on_event(LspEv::Up { server: Server::Jdtls, epoch: 7, pid: 1, full: false });
+        let t0 = Instant::now();
+        for _ in 0..5 {
+            lsp.on_event(ev("begin"));
+            lsp.on_event(ev("end"));
+            assert!(!lsp.tick(t0), "no flip to ready between items");
+            assert_eq!(lsp.state(Server::Jdtls), Some(&State::Indexing));
+        }
+        assert!(!lsp.tick(t0 + Duration::from_millis(100)));
+        assert!(lsp.tick(Instant::now() + SETTLE));
+        assert_eq!(lsp.state(Server::Jdtls), Some(&State::Ready));
+        // Work still running never settles.
+        lsp.on_event(ev("begin"));
+        lsp.tick(Instant::now() + SETTLE * 4);
+        assert_eq!(lsp.state(Server::Jdtls), Some(&State::Indexing));
+    }
+
+    /// settings.json reaches the hub: kotlin-lsp's heap at its start (jdtls keeps Kiln's cap),
+    /// and the idle limit.
+    #[test]
+    fn settings_reach_the_servers() {
+        let (tx, _rx) = channel();
+        let mut lsp = Lsp::new(tx);
+        assert_eq!((lsp.idle, lsp.kotlin_heap_mb), (Duration::from_secs(15 * 60), 768));
+        let asked = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let log = asked.clone();
+        lsp.configure(Path::new("/p"), Box::new(move |s, _, _, heap| {
+            log.borrow_mut().push((s, heap));
+            Err(State::Missing("x".into()))
+        }));
+        let s = crate::settings::Settings { lsp_idle_minutes: 3, kotlin_lsp_heap_mb: 2048, ..Default::default() };
+        lsp.apply_settings(&s);
+        assert_eq!(lsp.idle, Duration::from_secs(180));
+        let mut kt = Buffer::from_str(Path::new("/p/A.kt"), "x");
+        lsp.want(Path::new("/p/A.kt"));
+        lsp.sync(std::iter::once(&mut kt));
+        lsp.model = Some(model_with(Path::new("/p")));
+        let mut java = Buffer::from_str(Path::new("/p/core/src/main/java/B.java"), "x");
+        lsp.want(&java.path.clone());
+        lsp.sync(std::iter::once(&mut java));
+        assert_eq!(*asked.borrow(), [(Server::KotlinLsp, Some(2048)), (Server::Jdtls, None)]);
+    }
+
+    /// A restored session's visible tab starts its server once a model exists; before that
+    /// the chip says why nothing runs.
+    #[test]
+    fn restored_tab_waits_for_the_model() {
+        let (tx, _rx) = channel();
+        let mut lsp = Lsp::new(tx);
+        lsp.configure(Path::new("/p"), Box::new(|_, _, _, _| Err(State::Missing("spec asked".into()))));
+        let mut a = Buffer::from_str(Path::new("/p/A.kt"), "x");
+        let mut b = Buffer::from_str(Path::new("/p/B.kt"), "x");
+        lsp.restored(&a.path.clone());
+        lsp.sync([&mut a, &mut b].into_iter());
+        assert_eq!(lsp.chips(), [("Code intelligence starts after Sync".to_string(), false)]);
+        lsp.model = Some(model_with(Path::new("/p")));
+        lsp.sync([&mut a, &mut b].into_iter());
+        assert_eq!(lsp.chips(), [("kotlin-lsp spec asked".to_string(), true)], "the visible tab asked for its server");
+        // Not a source file: nothing pending.
+        lsp.restored(Path::new("/p/build.gradle.kts"));
+        assert!(lsp.restored.is_none());
+    }
+
     #[test]
     fn missing_server_chip() {
         let (tx, _rx) = channel();
         let mut lsp = Lsp::new(tx);
-        lsp.configure(Path::new("/p"), Box::new(|s, _, _| Err(State::Missing(format!("not installed · kiln lsp install {}", s.name())))));
+        lsp.configure(Path::new("/p"), Box::new(|s, _, _, _| Err(State::Missing(format!("not installed · kiln lsp install {}", s.name())))));
         let mut b = Buffer::from_str(Path::new("/p/A.kt"), "x");
         lsp.want(Path::new("/p/A.kt"));
         lsp.sync(std::iter::once(&mut b));

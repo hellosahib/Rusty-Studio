@@ -23,7 +23,12 @@ impl Workspace {
         self.theme_error = err;
         cx.set_global(Theme(palette));
         if let Some(ed) = &self.editor {
-            ed.update(cx, |ed, cx| ed.apply_settings(s.font_size, s.tab_width, cx));
+            ed.update(cx, |ed, cx| {
+                ed.apply_settings(s.font_size, s.tab_width, cx);
+                if let Some(l) = &mut ed.lsp {
+                    l.apply_settings(&s);
+                }
+            });
         }
         cx.set_global::<Settings>(s);
         cx.notify();

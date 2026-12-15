@@ -41,6 +41,27 @@ fn save(file: &Path, list: &[PathBuf]) -> io::Result<()> {
     fs::rename(tmp, file)
 }
 
+pub fn home() -> PathBuf {
+    PathBuf::from(std::env::var_os("HOME").unwrap_or_default())
+}
+
+/// `p` for a narrow row or a menu: the home folder as `~`, and at most `max` chars, the middle
+/// given up for an ellipsis (both ends name the project best).
+pub fn short(p: &Path, home: &Path, max: usize) -> String {
+    let s = match p.strip_prefix(home) {
+        Ok(rest) if !home.as_os_str().is_empty() && rest.as_os_str().is_empty() => "~".to_string(),
+        Ok(rest) if !home.as_os_str().is_empty() => format!("~/{}", rest.display()),
+        _ => p.display().to_string(),
+    };
+    let chars: Vec<char> = s.chars().collect();
+    if chars.len() <= max || max < 3 {
+        return s;
+    }
+    let head = (max - 1) / 2;
+    let tail = max - 1 - head;
+    format!("{}…{}", chars[..head].iter().collect::<String>(), chars[chars.len() - tail..].iter().collect::<String>())
+}
+
 /// `--recent`: one line per project, `missing` for folders that are gone.
 pub fn print(file: &Path) {
     for p in load(file) {
@@ -51,6 +72,19 @@ pub fn print(file: &Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn short_paths() {
+        let home = Path::new("/Users/me");
+        assert_eq!(short(Path::new("/Users/me/AndroidStudioProjects/Hello"), home, 40), "~/AndroidStudioProjects/Hello");
+        assert_eq!(short(Path::new("/Users/me"), home, 40), "~");
+        assert_eq!(short(Path::new("/Users/meg/x"), home, 40), "/Users/meg/x", "a sibling of home isn't under it");
+        assert_eq!(short(Path::new("/opt/p"), Path::new(""), 40), "/opt/p");
+        let long = short(Path::new("/Users/me/work/clients/a-very-long-client-name/android/MyApplication"), home, 30);
+        assert_eq!(long, "~/work/clients…d/MyApplication");
+        assert_eq!(long.chars().count(), 30);
+        assert_eq!(short(Path::new("/Users/me/ééééééééééé"), home, 8), "~/é…éééé", "cut on chars, not bytes");
+    }
 
     #[test]
     fn cap_order_missing() {

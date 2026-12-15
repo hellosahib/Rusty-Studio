@@ -32,6 +32,7 @@ use crate::workspace::{
     About, Auto, Build, BuildAab, BuildApk, CloseWindow, Debug, FindInProject, Help, Hide, ImportTheme, Lint, Minimize, Open, Quit, Resume, Run, SdkManager, Settings, StepInto, StepOut,
     StepOver, Stop, Sync, Test, ToggleBreakpoint, ToggleRightPanel, ToggleSidebar, Workspace, Zoom, palette_for,
 };
+use crate::workspace::{NewProject, OpenRecent};
 use kiln_android::sdk::Op;
 use kiln_debug::StepKind;
 
@@ -238,6 +239,7 @@ fn main() {
     gpui_platform::application().with_assets(icons::Icons).run(move |cx: &mut App| {
         cx.bind_keys(editor::bindings());
         cx.bind_keys(input::bindings());
+        cx.bind_keys(workspace::sheet_bindings());
         cx.bind_keys([
             KeyBinding::new("cmd-r", Run, None),
             KeyBinding::new("cmd-.", Stop, None),
@@ -251,6 +253,7 @@ fn main() {
             KeyBinding::new("cmd-f8", ToggleBreakpoint, None),
             KeyBinding::new("cmd-h", Hide, None),
             KeyBinding::new("cmd-o", Open, None),
+            KeyBinding::new("cmd-shift-n", NewProject, None),
             KeyBinding::new("cmd-w", CloseWindow, None),
             KeyBinding::new("cmd-m", Minimize, None),
             KeyBinding::new("cmd-0", ToggleSidebar, None),
@@ -260,67 +263,7 @@ fn main() {
             KeyBinding::new("cmd-f", editor::Find, Some("Workspace")),
         ]);
         cx.on_action(|_: &Hide, cx| cx.hide());
-        cx.set_menus([
-            Menu::new("Kiln").items([
-                MenuItem::action("About Kiln", About),
-                MenuItem::separator(),
-                MenuItem::action("Settings…", Settings),
-                MenuItem::action("Import Theme…", ImportTheme),
-                MenuItem::separator(),
-                MenuItem::action("Hide Kiln", Hide),
-                MenuItem::separator(),
-                MenuItem::action("Quit Kiln", Quit),
-            ]),
-            Menu::new("File").items([
-                MenuItem::action("Open…", Open),
-                MenuItem::separator(),
-                MenuItem::action("Close Window", CloseWindow),
-                MenuItem::action("Save", editor::Save),
-            ]),
-            Menu::new("Edit").items([
-                MenuItem::action("Undo", editor::Undo),
-                MenuItem::action("Redo", editor::Redo),
-                MenuItem::separator(),
-                MenuItem::os_action("Cut", editor::Cut, OsAction::Cut),
-                MenuItem::os_action("Copy", editor::Copy, OsAction::Copy),
-                MenuItem::os_action("Paste", editor::Paste, OsAction::Paste),
-                MenuItem::os_action("Select All", editor::SelectAll, OsAction::SelectAll),
-                MenuItem::separator(),
-                MenuItem::action("Find…", editor::Find),
-                MenuItem::action("Find Next", editor::FindNext),
-                MenuItem::action("Find Previous", editor::FindPrevious),
-                MenuItem::action("Find in Project…", FindInProject),
-                MenuItem::separator(),
-                MenuItem::action("Add Next Occurrence", editor::SelectNext),
-                MenuItem::action("Add Cursor Above", editor::AddCursorAbove),
-                MenuItem::action("Add Cursor Below", editor::AddCursorBelow),
-            ]),
-            Menu::new("View").items([MenuItem::action("Toggle Navigator", ToggleSidebar), MenuItem::action("Toggle Running Devices", ToggleRightPanel)]),
-            Menu::new("Product").items([
-                MenuItem::action("Run", Run),
-                MenuItem::action("Run with Debugger Port", Debug),
-                MenuItem::action("Build", Build),
-                MenuItem::action("Build APK", BuildApk),
-                MenuItem::action("Build App Bundle (AAB)", BuildAab),
-                MenuItem::action("Run Unit Tests", Test),
-                MenuItem::action("Run Lint", Lint),
-                MenuItem::action("Stop", Stop),
-                MenuItem::separator(),
-                MenuItem::action("Sync Project", Sync),
-            ]),
-            Menu::new("Debug").items([
-                MenuItem::action("Resume", Resume),
-                MenuItem::action("Step Over", StepOver),
-                MenuItem::action("Step Into", StepInto),
-                MenuItem::action("Step Out", StepOut),
-                MenuItem::separator(),
-                MenuItem::action("Toggle Breakpoint", ToggleBreakpoint),
-            ]),
-            Menu::new("Tools").items([MenuItem::action("SDK Manager", SdkManager)]),
-            // gpui hands the menu named "Window" to NSApp.windowsMenu, so macOS lists windows there.
-            Menu::new("Window").items([MenuItem::action("Minimize", Minimize), MenuItem::action("Zoom", Zoom)]),
-            Menu::new("Help").items([MenuItem::action("Kiln Help", Help).disabled(true)]),
-        ]);
+        cx.set_menus(menus(&recent::load(&recent::path())));
         cx.on_window_closed(|cx, _| cx.quit()).detach();
         if appearance.is_some() {
             // NSApplication.appearance: the window chrome and `window.appearance()` follow it.
@@ -350,6 +293,75 @@ fn main() {
         .detach();
         cx.activate(true);
     });
+}
+
+/// The menu bar; Open Recent lists recent.json (missing folders greyed).
+fn menus(recent: &[PathBuf]) -> Vec<Menu> {
+    let home = recent::home();
+    let open_recent: Vec<MenuItem> = recent.iter().map(|p| MenuItem::action(recent::short(p, &home, 60), OpenRecent(p.clone())).disabled(!p.is_dir())).collect();
+    vec![
+        Menu::new("Kiln").items([
+            MenuItem::action("About Kiln", About),
+            MenuItem::separator(),
+            MenuItem::action("Settings…", Settings),
+            MenuItem::action("Import Theme…", ImportTheme),
+            MenuItem::separator(),
+            MenuItem::action("Hide Kiln", Hide),
+            MenuItem::separator(),
+            MenuItem::action("Quit Kiln", Quit),
+        ]),
+        Menu::new("File").items([
+            MenuItem::action("New Project…", NewProject),
+            MenuItem::action("Open…", Open),
+            MenuItem::submenu(Menu::new("Open Recent").items(open_recent)).disabled(recent.is_empty()),
+            MenuItem::separator(),
+            MenuItem::action("Close Window", CloseWindow),
+            MenuItem::action("Save", editor::Save),
+        ]),
+        Menu::new("Edit").items([
+            MenuItem::action("Undo", editor::Undo),
+            MenuItem::action("Redo", editor::Redo),
+            MenuItem::separator(),
+            MenuItem::os_action("Cut", editor::Cut, OsAction::Cut),
+            MenuItem::os_action("Copy", editor::Copy, OsAction::Copy),
+            MenuItem::os_action("Paste", editor::Paste, OsAction::Paste),
+            MenuItem::os_action("Select All", editor::SelectAll, OsAction::SelectAll),
+            MenuItem::separator(),
+            MenuItem::action("Find…", editor::Find),
+            MenuItem::action("Find Next", editor::FindNext),
+            MenuItem::action("Find Previous", editor::FindPrevious),
+            MenuItem::action("Find in Project…", FindInProject),
+            MenuItem::separator(),
+            MenuItem::action("Add Next Occurrence", editor::SelectNext),
+            MenuItem::action("Add Cursor Above", editor::AddCursorAbove),
+            MenuItem::action("Add Cursor Below", editor::AddCursorBelow),
+        ]),
+        Menu::new("View").items([MenuItem::action("Toggle Navigator", ToggleSidebar), MenuItem::action("Toggle Running Devices", ToggleRightPanel)]),
+        Menu::new("Product").items([
+            MenuItem::action("Run", Run),
+            MenuItem::action("Run with Debugger Port", Debug),
+            MenuItem::action("Build", Build),
+            MenuItem::action("Build APK", BuildApk),
+            MenuItem::action("Build App Bundle (AAB)", BuildAab),
+            MenuItem::action("Run Unit Tests", Test),
+            MenuItem::action("Run Lint", Lint),
+            MenuItem::action("Stop", Stop),
+            MenuItem::separator(),
+            MenuItem::action("Sync Project", Sync),
+        ]),
+        Menu::new("Debug").items([
+            MenuItem::action("Resume", Resume),
+            MenuItem::action("Step Over", StepOver),
+            MenuItem::action("Step Into", StepInto),
+            MenuItem::action("Step Out", StepOut),
+            MenuItem::separator(),
+            MenuItem::action("Toggle Breakpoint", ToggleBreakpoint),
+        ]),
+        Menu::new("Tools").items([MenuItem::action("SDK Manager", SdkManager)]),
+        // gpui hands the menu named "Window" to NSApp.windowsMenu, so macOS lists windows there.
+        Menu::new("Window").items([MenuItem::action("Minimize", Minimize), MenuItem::action("Zoom", Zoom)]),
+        Menu::new("Help").items([MenuItem::action("Kiln Help", Help).disabled(true)]),
+    ]
 }
 
 /// `--import-theme`: convert, save under themes/, select it in settings.json; print the result.
