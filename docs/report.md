@@ -119,6 +119,7 @@ its findings:
 | Measure | Before | After | Spec target |
 |---|---|---|---|
 | App, project open, idle (release) | 100–102 MB RSS, 80–81 MB footprint | 105–109 MB RSS; footprint 80–86 MB, or 182–188 MB in some samples | ≤ 150 MB |
+| App, project open, idle, after the Android features (Kiln.app from `060139b`, multi fixture, 40 s) | n/a | 104 MB RSS; footprint 171–172 MB, flat | ≤ 150 MB (RSS; footprint is over) |
 | App, during build, run and logcat streaming | 104–110 MB RSS | 105–107 MB RSS | ≤ 300 MB (20 files, logcat) |
 | Logcat console ring, full | 46.1 MB (200,000 `Entry`) | 17.5 MB footprint, 16 MB live (103k rows) | ≤ 16 MB per device |
 | CLI (`kiln build` or `kiln run`) | 2.8–3.0 MB peak footprint | same | n/a |
