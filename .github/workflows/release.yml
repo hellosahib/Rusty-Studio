@@ -1,5 +1,7 @@
-# Builds Kiln.app into a DMG whenever a tag (v*) is pushed or a release is published, and attaches
-# the DMG to the tag's GitHub release (created if missing) and to the run as an artifact.
+# Run by hand (Actions > Release DMG > Run workflow) with a version such as 0.2.0. It builds
+# Kiln.app into Kiln-<version>-arm64.dmg from the chosen branch, then creates the tag v<version> at
+# that commit and a GitHub release for it with the DMG (and its .sha256) attached. Nothing is
+# tagged or released if the build fails.
 #
 # Signing is optional. Without the secrets below the DMG is signed ad hoc: it installs on other
 # Apple-silicon Macs, but Gatekeeper asks once (right-click Kiln > Open, or System Settings >
@@ -10,27 +12,40 @@
 name: Release DMG
 
 on:
-  push:
-    tags: ["v*"]
-  release:
-    types: [published]
   workflow_dispatch:
+    inputs:
+      version:
+        description: "Version to release, e.g. 0.2.0 (tagged v0.2.0)"
+        required: true
+      prerelease:
+        description: "Mark as a pre-release"
+        type: boolean
+        default: false
 
 permissions:
   contents: write
 
 concurrency:
-  group: release-${{ github.event.release.tag_name || github.ref_name }}
+  group: release
   cancel-in-progress: false
 
 jobs:
   dmg:
     runs-on: macos-15 # Apple silicon; Kiln is arm64-only
     env:
-      TAG: ${{ github.event.release.tag_name || github.ref_name }}
+      KILN_VERSION: ${{ inputs.version }}
+      TAG: v${{ inputs.version }}
       HAS_CERT: ${{ secrets.MACOS_CERT_P12 != '' }}
     steps:
       - uses: actions/checkout@v4
+
+      - name: Check the version
+        run: |
+          echo "$KILN_VERSION" | grep -Eq '^[0-9]+(\.[0-9]+){1,2}$' \
+            || { echo "version must be numbers like 0.2.0 (macOS app versions are numeric)"; exit 1; }
+          # --exit-code: 2 means no such tag; 0 means it exists; anything else, origin failed.
+          code=0; git ls-remote --exit-code --tags origin "refs/tags/$TAG" >/dev/null || code=$?
+          [ "$code" = 2 ] || { echo "tag $TAG already exists, or origin could not be read (exit $code)"; exit 1; }
 
       - name: Rust toolchain
         run: rustup toolchain install stable --profile minimal && rustup default stable
@@ -74,10 +89,6 @@ jobs:
 
       - name: Build DMG
         run: |
-          # The tag names the version (v1.2.3 → 1.2.3); a manual run off a branch keeps Cargo.toml's.
-          if [ "${{ github.event_name }}" != workflow_dispatch ] || [ "${{ github.ref_type }}" = tag ]; then
-            export KILN_VERSION="${TAG#v}"
-          fi
           DMG=$(scripts/dmg.sh | tail -1)
           echo "DMG=$DMG" >> "$GITHUB_ENV"
           ls -l "$DMG"
@@ -90,12 +101,11 @@ jobs:
             ${{ env.DMG }}
             ${{ env.DMG }}.sha256
 
-      - name: Attach to the release
-        if: github.event_name != 'workflow_dispatch'
+      - name: Create the tag and the release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          if ! gh release view "$TAG" >/dev/null 2>&1; then
-            gh release create "$TAG" --verify-tag --generate-notes --title "Kiln $TAG"
-          fi
-          gh release upload "$TAG" "$DMG" "$DMG.sha256" --clobber
+          # gh creates the tag at this run's commit when it doesn't exist yet.
+          gh release create "$TAG" "$DMG" "$DMG.sha256" \
+            --target "$GITHUB_SHA" --title "Kiln $TAG" --generate-notes \
+            ${{ inputs.prerelease && '--prerelease' || '' }}

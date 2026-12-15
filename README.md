@@ -187,14 +187,14 @@ KILN_SIGN_ID="Developer ID Application: <name> (<team>)" KILN_NOTARY_PROFILE=kil
 
 ### Releases on GitHub
 
-`.github/workflows/release.yml` builds the DMG on an Apple-silicon runner whenever a `v*` tag is
-pushed or a release is published, and attaches it (with a `.sha256`) to that tag's release,
-creating the release if there is none. The run's artifacts hold it too. The tag sets the version
-(`v0.2.0` → `Kiln-0.2.0-arm64.dmg` and the app's version 0.2.0); local builds use `Cargo.toml`'s,
-or `KILN_VERSION` if set.
+`.github/workflows/release.yml` makes a release in one step. In the repository's Actions tab,
+choose **Release DMG → Run workflow**, pick the branch and enter a version such as `0.2.0`. It
+builds the DMG on an Apple-silicon runner, then creates the tag `v0.2.0` at that commit and a
+release with `Kiln-0.2.0-arm64.dmg` and its `.sha256` attached. The version comes from what you
+enter, not `Cargo.toml`. If the build fails, no tag or release is created. From a terminal:
 
 ```sh
-git tag v0.1.0 && git push origin v0.1.0
+gh workflow run release.yml -f version=0.2.0
 ```
 
 Without secrets the DMG is signed ad hoc (the Gatekeeper steps above apply). To ship it signed and
