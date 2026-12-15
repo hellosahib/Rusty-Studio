@@ -553,13 +553,15 @@ handed over by a second launch of the app (single instance), 15 s apart:
   window's drawing surfaces: with five windows, `footprint` lists 99 MB of IOSurface and 29 MB of
   graphics memory. A debug build; a release build was not measured. The surfaces scale with
   the window's size and the display's scale, not the project.
-- **Reopening a synced project: 49–55 ms** from the open request to a built file tree, for each of
-  the five windows restored at launch (budget 300 ms). The first frame after that was not timed.
+- **Reopening a synced project: 49–55 ms** in `open_project` (model read, file tree built), for
+  each of the five windows restored at launch (budget 300 ms). Not included: creating the
+  window, the first frame, and the services (environment, MCP server, index) coming up after.
 - **No JVM at open.** Opening the five projects started five index children (Rust) and no JVM. On
   the restore run before the fix below, every restored window's visible tab started its own
   kotlin-lsp (five at once, for about 20 s, all stopped at quit). Since that fix only the focused
-  window starts servers; the rerun started none, because no window had focus (the app was
-  launched from a shell in the background).
+  window starts servers. The rerun (launched the same way, from a shell) started none; why no
+  window counted as focused was not checked, and a server starting once a window is focused
+  was not seen live (a unit test covers the wait in `Lsp`, not the window's focus state).
 - **Hand-off and focus:** a second launch with an open project's path brought its window forward;
   five projects made five windows, never a replacement.
 - **MCP routing:** a forwarded read (`diagnostics`) over the app's kiln.sock reached the right

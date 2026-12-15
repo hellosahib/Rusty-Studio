@@ -408,4 +408,5 @@ fn init_many(sup: &Arc<Supervisor>, jdk: &Path, data: &Path, roots: &[PathBuf]) 
     send(json!({"jsonrpc": "2.0", "method": "exit"}));
     thread::sleep(Duration::from_secs(2));
     println!("shutdown pid {pid}: {}", if sup.stop(pid, kiln_proc::TERM_LADDER) { "gone" } else { "STILL RUNNING" });
+    let _ = child.wait();
 }

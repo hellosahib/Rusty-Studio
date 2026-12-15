@@ -156,6 +156,38 @@ mod tests {
         let _ = std::fs::remove_dir_all(d);
     }
 
+    /// Two windows' projects: a forwarded call reaches the one whose project it names (the
+    /// other would refuse it: "Kiln has … open"), and a project with no window is not open.
+    #[test]
+    fn mcp_routes_by_project() {
+        let d = dir("route");
+        let sup = Arc::new(kiln_proc::Supervisor::open(d.join("ledger.json")).unwrap());
+        let forward = leak(Mutex::new(Vec::new()));
+        let mut roots = Vec::new();
+        for name in ["a", "b", "c"] {
+            let p = gradle_project(&d.join(name));
+            roots.push(p.clone());
+            if name == "c" {
+                continue;
+            }
+            let ctx = match Ctx::open(&p, sup.clone()) {
+                Ok(c) => Arc::new(c),
+                Err(e) => return eprintln!("skipped: no Android environment: {e}"),
+            };
+            let ui: Ui = Arc::new(|_| unreachable!("ping needs no window"));
+            let approver = Arc::new(Approver::new(Approver::TIMEOUT, |_, _| {}));
+            forward.lock().unwrap().push(Forward { ctx, ui, approver });
+        }
+        let handler = AppHandler { open: leak(Mutex::new(Vec::new())), forward };
+        let ping = json!({"jsonrpc": "2.0", "id": 7, "method": "ping"});
+        for p in &roots[..2] {
+            let r = handler.mcp(p, &json!({}), &ping).unwrap().unwrap();
+            assert_eq!(r["id"], 7, "{}", p.display());
+        }
+        assert_eq!(handler.mcp(&roots[2], &json!({}), &ping).unwrap_err(), format!("{} is not open in Kiln", roots[2].display()));
+        let _ = std::fs::remove_dir_all(d);
+    }
+
     /// A second launch hands its project over (or pings) and is told to exit; a refused open
     /// is a failure, not a silent exit 0.
     #[test]

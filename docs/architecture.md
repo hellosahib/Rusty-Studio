@@ -219,7 +219,7 @@ a line containing the text arrives, so scripts and tests terminate.
   ledger), MCP server, language servers, index child, logcat stream and terminal. Shared by all
   windows: adb and the device list, emulators, Gradle daemons (Gradle reuses compatible ones),
   the login environment capture, settings, theme and the server caches.
-  - Opening (File › Open…, Open Recent, the start screen, New Project, `kiln <path>`) focuses the
+  - Opening (File › Open…, Open Recent, the start screen, New Project, `rusty <path>`) focuses the
     project's window if it has one, else opens it in the start screen's window, else in a new
     window (`lifecycle::open_or_focus`). The window's title is the project's folder, so macOS's
     Window menu lists the projects; switching starts nothing.
@@ -239,7 +239,7 @@ a line containing the text arrives, so scripts and tests terminate.
     Focusing a window again restarts its visible tab's server.
   - Session: `windows.json` in the support folder lists the projects open at quit; a plain launch
     without `--project` reopens them all. `KILN_SUPPORT_DIR` moves the support folder (settings,
-    recent, windows, kiln.sock) so a check can run its own Kiln beside the user's.
+    recent, windows, kiln.sock) so a check can run its own Rusty Studio beside the user's.
   - Footer chips per window: its servers, index and Gradle daemon; emulators and logcat are
     marked shared (the ledger does not record which window started a logcat).
 - gpui 0.3.0 with `runtime_shaders`. Each window matches `reference/design/Main.dc.html`
