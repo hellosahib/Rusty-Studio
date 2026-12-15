@@ -10,7 +10,7 @@ use std::collections::{HashMap, VecDeque};
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -125,6 +125,8 @@ type Reply = Result<Value, LspError>;
 struct Shared {
     out: Sender<Vec<u8>>,
     pending: Mutex<HashMap<i64, Sender<Reply>>>,
+    /// Set under the `pending` lock once the reader has stopped: later requests fail at once.
+    closed: AtomicBool,
     next_id: AtomicI64,
 }
 
@@ -239,6 +241,7 @@ impl Client {
         let shared = Arc::new(Shared {
             out: out_tx,
             pending: Mutex::new(HashMap::new()),
+            closed: AtomicBool::new(false),
             next_id: AtomicI64::new(1),
         });
         let (ev_tx, ev_rx) = mpsc::channel();
@@ -250,7 +253,10 @@ impl Client {
                 true
             });
             // Dropping the senders fails every caller still waiting.
-            reader_shared.pending.lock().unwrap().clear();
+            let mut pending = reader_shared.pending.lock().unwrap();
+            reader_shared.closed.store(true, Ordering::Relaxed);
+            pending.clear();
+            drop(pending);
             let _ = ev_tx.send(Event::Exited);
         })?;
 
@@ -314,7 +320,12 @@ impl Client {
     pub fn request(&self, method: &str, params: Value) -> Pending {
         let id = self.shared.next_id.fetch_add(1, Ordering::Relaxed);
         let (tx, rx) = mpsc::channel();
-        self.shared.pending.lock().unwrap().insert(id, tx);
+        let mut pending = self.shared.pending.lock().unwrap();
+        // After the server exited nothing would ever answer: leave tx dropped so waits fail now.
+        if !self.shared.closed.load(Ordering::Relaxed) {
+            pending.insert(id, tx);
+        }
+        drop(pending);
         self.shared.send(&rpc::request(id, method, params));
         Pending { id, method: method.to_string(), rx, shared: self.shared.clone() }
     }

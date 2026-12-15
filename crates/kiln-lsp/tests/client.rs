@@ -162,6 +162,9 @@ fn crash_mid_request_fails_callers_and_drop_cleans_up() {
     let err = c.hover("file:///x", Pos::default(), T).unwrap_err();
     assert!(err.to_string().contains("exited"), "{err}");
     wait_for(&rx, |e| (*e == Event::Exited).then_some(()));
+    let t = std::time::Instant::now();
+    assert!(c.hover("file:///x", Pos::default(), T).is_err());
+    assert!(t.elapsed() < Duration::from_secs(1), "a request after the exit fails at once");
     drop(c); // never shut down: Drop reaps it through the supervisor
     assert_eq!(kiln_proc::start_time(pid), None);
     assert!(sup.entries().is_empty());

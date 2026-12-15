@@ -151,6 +151,19 @@ mod tests {
     }
 
     #[test]
+    fn extracts_zip() {
+        let d = scratch("zip");
+        archive(&d);
+        let z = d.join("pkg.sit"); // JetBrains' macOS archives are zips named .sit
+        let ok = Command::new("/usr/bin/tar").args(["--format", "zip", "-cf"]).arg(&z).arg("-C").arg(d.join("src")).arg("pkg").status().unwrap();
+        assert!(ok.success());
+        let dest = d.join("pkg-zip");
+        verify_and_extract(&z, &sha256(&z).unwrap(), &dest).unwrap();
+        assert!(dest.join("pkg/bin/run").is_file());
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
     fn mismatch_extracts_nothing() {
         let d = scratch("bad");
         let a = archive(&d);
