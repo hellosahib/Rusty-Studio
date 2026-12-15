@@ -357,12 +357,19 @@ impl Editor {
     fn mouse_down(&mut self, ix: usize, e: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.focus, cx);
         let (line, col) = self.row_col(ix, e.position.x);
-        self.dragging = true;
+        // A double-click selects the word; dragging after it would shrink that back.
+        let word = e.click_count == 2;
+        self.dragging = !word;
         self.marked = None;
         // ⌥-click starts a column selection.
         self.column = e.modifiers.alt.then_some((line, col));
         self.collapse();
-        self.edit(cx, |b| b.set_cursor(line, col, e.modifiers.shift));
+        self.edit(cx, |b| {
+            b.set_cursor(line, col, e.modifiers.shift);
+            if word {
+                b.select_word();
+            }
+        });
     }
 
     fn mouse_move(&mut self, ix: usize, e: &MouseMoveEvent, cx: &mut Context<Self>) {
@@ -860,6 +867,33 @@ mod tests {
         cx.run_until_parked();
         assert_eq!(got.borrow().len(), 1);
         assert_eq!(ed.read_with(cx, |ed, _| ed.line_col().map(|l| l.0)), Some(1));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Double-click selects the word; ⌘D twice then takes both matches on the next line.
+    #[gpui::test]
+    fn double_click_then_select_next(cx: &mut gpui::TestAppContext) {
+        let dir = std::env::temp_dir().join(format!("kiln-app-dblclick-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("A.kt");
+        std::fs::write(&file, "Kiln\nKiln(Kiln)\n").unwrap();
+        cx.update(|cx| {
+            cx.set_global(crate::theme::Theme(Palette::light()));
+            cx.bind_keys(bindings());
+        });
+        let ed = cx.new(|cx| Editor::new(dir.clone(), cx));
+        let (_host, cx) = cx.add_window_view(|_, _| Host(ed.clone()));
+        ed.update_in(cx, |ed, w, cx| ed.open(&file, None, w, cx));
+        cx.run_until_parked();
+        let (origin, cw) = ed.read_with(cx, |ed, _| (ed.origin.get(), ed.char_w.unwrap()));
+        let at = point(origin.x + px(GUTTER) + cw * 2., origin.y + px(10. + LINE_H / 2.));
+        for click_count in [1, 2] {
+            cx.simulate_event(MouseDownEvent { position: at, button: MouseButton::Left, click_count, ..Default::default() });
+            cx.simulate_event(gpui::MouseUpEvent { position: at, button: MouseButton::Left, click_count, ..Default::default() });
+        }
+        assert_eq!(ed.read_with(cx, |ed, _| ed.buf().unwrap().sels()), [(0, 4)]);
+        cx.simulate_keystrokes("cmd-d cmd-d");
+        assert_eq!(ed.read_with(cx, |ed, _| ed.buf().unwrap().sels()), [(10, 14), (0, 4), (5, 9)]);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

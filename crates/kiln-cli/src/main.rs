@@ -23,6 +23,7 @@ mod debug_cmds;
 mod device_cmds;
 mod instance_cmds;
 mod lsp_cmds;
+mod new_cmds;
 mod project_cmds;
 mod sdk_cmds;
 mod ui_cmds;
@@ -46,6 +47,8 @@ const USAGE: &str = "usage: kiln [--project <path>] [-v] <command>
   test [--module :m] [--variant v] [--connected]   unit (or instrumented) tests
   lint [--module :m] [--variant v]      Android lint
   wrapper --gradle-version <v> [--gradle <path>]   write a Gradle wrapper (only when asked)
+  new --name <n> [--template compose|views|none] [--package <p>] [--min-sdk <n>] <dir>
+                                        a new project (AGP 8.13.0, Gradle 9.0.0, Kotlin 2.2.20)
   logcat [--serial S] [--until <text>] [--timeout <s>]
   trace                                 summary of the newest trace
   emulator start <avd> [--headless] | emulator stop <serial>
@@ -53,7 +56,8 @@ const USAGE: &str = "usage: kiln [--project <path>] [-v] <command>
   instance                              whether the Kiln app is running (pid, ping); exit 1 if not
   mcp [--http]                          MCP server on stdio (through the running Kiln app if one
                                         is up), or on 127.0.0.1
-      [--allow-device-input] [--allow-gradle-tasks] [--allow-first-build]   agent opt-ins
+      [--allow-device-input] [--allow-gradle-tasks] [--allow-first-build] [--allow-create-project]
+                                        agent opt-ins
   debug --port <p> --break <File.kt|class>:<line> [--step over|into|out] [--timeout <s>]
   screenshot [--serial S]               JPEG (1280 px, q70) of the screen
   ui [--serial S]                       clickable and text nodes with bounds
@@ -214,6 +218,9 @@ fn main() -> ExitCode {
         return code;
     }
     if let Some(code) = lsp_cmds::dispatch(&raw) {
+        return code;
+    }
+    if let Some(code) = new_cmds::dispatch(&raw) {
         return code;
     }
     let args = match parse(raw) {

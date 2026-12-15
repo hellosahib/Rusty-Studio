@@ -19,12 +19,20 @@ const KEEP: usize = 50;
 
 /// Write [`INIT_SCRIPT`] to `dir/kiln.init.gradle.kts` if missing or different; return its path.
 pub fn install_init_script(dir: &Path) -> io::Result<PathBuf> {
-    let path = dir.join("kiln.init.gradle.kts");
-    if fs::read_to_string(&path).ok().as_deref() != Some(INIT_SCRIPT) {
+    install_script(dir, "kiln.init.gradle.kts", INIT_SCRIPT)
+}
+
+/// Write `text` to `dir/name` unless it is already there: write a temp file, then rename, so a
+/// Gradle run starting meanwhile never reads half a script. The temp name is unique per call,
+/// because threads of one process (and parallel tests) may install at the same time.
+pub fn install_script(dir: &Path, name: &str, text: &str) -> io::Result<PathBuf> {
+    static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let path = dir.join(name);
+    if fs::read_to_string(&path).ok().as_deref() != Some(text) {
         fs::create_dir_all(dir)?;
-        // Write then rename, so a Gradle run starting meanwhile never reads half a script.
-        let tmp = dir.join(format!(".kiln.init.gradle.kts.{}", std::process::id()));
-        fs::write(&tmp, INIT_SCRIPT)?;
+        let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let tmp = dir.join(format!(".{name}.{}.{n}", std::process::id()));
+        fs::write(&tmp, text)?;
         fs::rename(&tmp, &path)?;
     }
     Ok(path)
@@ -346,5 +354,23 @@ mod tests {
             ]
         );
         fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn concurrent_installs_all_succeed() {
+        let dir = std::env::temp_dir().join(format!("kiln-install-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let hs: Vec<_> = (0..16)
+            .map(|i| {
+                let dir = dir.clone();
+                std::thread::spawn(move || install_script(&dir, "s.kts", if i % 2 == 0 { "a" } else { "b" }).map(|_| ()))
+            })
+            .collect();
+        for h in hs {
+            h.join().unwrap().unwrap();
+        }
+        let left = fs::read_dir(&dir).unwrap().count();
+        let _ = fs::remove_dir_all(&dir);
+        assert_eq!(left, 1, "temp files left behind");
     }
 }

@@ -165,8 +165,9 @@ a line containing the text arrives, so scripts and tests terminate.
   - Editor: tabs, breadcrumb, line numbers, tree-sitter Kotlin highlighting, edit and save
     (Cmd-S, atomic: temp file + rename).
   - Console: a segmented Logcat / Build / Problems.
-  - Footer: branch, problem count, launch time, and one memory chip per child (Gradle daemon,
-    Kotlin daemon, emulator, logcat).
+  - Footer: branch, problem count, launch time, and memory chips: this project's Gradle daemon
+    (the KILN-DAEMON pid of its latest sync or build; other Kiln daemons, Kotlin included, in
+    the tooltip), the emulator, and logcat.
 - The right panel stays closed (reserved for previews).
 - States from the design: building (progress in the capsule, Stop active), failed (Problems
   badge), no device, and welcome.

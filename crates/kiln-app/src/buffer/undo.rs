@@ -70,12 +70,17 @@ pub struct History {
     redo: Vec<Txn>,
     /// Edit text held by both stacks.
     bytes: usize,
-    /// The top step may still absorb typing (cleared by undo and redo).
+    /// The top step may still absorb typing (cleared by undo, redo and save).
     open: bool,
+    /// The undo depth whose text is on disk, unless `lost`: an edit after undoing past it, or
+    /// the cap dropping it, means no step leads back there.
+    saved: usize,
+    lost: bool,
 }
 
 impl History {
     pub fn push(&mut self, t: Txn) {
+        self.lost |= self.saved > self.undo.len();
         self.bytes -= self.redo.drain(..).map(|t| t.bytes()).sum::<usize>();
         if self.open
             && let Some(top) = self.undo.back_mut()
@@ -99,6 +104,8 @@ impl History {
         while self.undo.len() > MAX_STEPS || (self.bytes > MAX_BYTES && self.undo.len() > 1) {
             let old = self.undo.pop_front().expect("len checked");
             self.bytes -= old.bytes();
+            self.lost |= self.saved == 0;
+            self.saved = self.saved.saturating_sub(1);
         }
     }
 
@@ -118,6 +125,15 @@ impl History {
 
     pub fn len(&self) -> usize {
         self.undo.len()
+    }
+
+    /// The text now is what was last saved or loaded; the next edit starts a new step.
+    pub fn mark_saved(&mut self) {
+        (self.saved, self.lost, self.open) = (self.undo.len(), false, false);
+    }
+
+    pub fn is_saved(&self) -> bool {
+        !self.lost && self.saved == self.undo.len()
     }
 }
 
@@ -204,5 +220,48 @@ mod tests {
         h.push(txn(vec![ins(0, "a")], 0, 1, t0));
         assert_eq!((h.len(), h.bytes), (1, 1));
         assert!(h.step(true).is_none());
+    }
+
+    #[test]
+    fn saved_marker() {
+        let t0 = Instant::now();
+        let mut h = History::default();
+        assert!(h.is_saved(), "a fresh file is saved");
+        h.push(txn(vec![ins(0, "a")], 0, 1, t0));
+        assert!(!h.is_saved());
+        h.mark_saved();
+        h.push(txn(vec![ins(1, "b")], 1, 2, t0)); // typing right after a save is a new step
+        assert_eq!(h.len(), 2);
+        h.step(false);
+        assert!(h.is_saved());
+        h.step(false);
+        assert!(!h.is_saved());
+        h.step(true);
+        assert!(h.is_saved(), "redo back to it");
+        h.step(false);
+        h.push(txn(vec![ins(0, "c")], 0, 1, t0)); // the saved step is gone from redo
+        h.step(false);
+        h.step(true);
+        assert!(!h.is_saved() && h.len() == 1);
+        // The cap shifts the marker, and drops it with its step.
+        let mut h = History::default();
+        h.push(txn(vec![ins(0, "\n")], 0, 1, t0));
+        h.mark_saved();
+        for i in 0..MAX_STEPS - 1 {
+            h.push(txn(vec![ins(0, "\n")], i, i + 1, t0));
+        }
+        for _ in 0..MAX_STEPS - 1 {
+            h.step(false);
+        }
+        assert!(h.is_saved());
+        for _ in 0..MAX_STEPS - 1 {
+            h.step(true);
+        }
+        h.push(txn(vec![ins(0, "\n")], 0, 1, t0));
+        h.push(txn(vec![ins(0, "\n")], 0, 1, t0)); // the saved step falls off the bottom
+        while h.step(false).is_some() {
+            assert!(!h.is_saved());
+        }
+        assert!(!h.is_saved());
     }
 }

@@ -71,7 +71,7 @@ fn instance_and_mcp_forwarding() {
     assert_eq!(replies.len(), 3);
     // Forwarded, with the client's opt-ins on the wire.
     assert_eq!(replies[0]["result"]["from"], "primary");
-    assert_eq!(replies[0]["result"]["allow"], json!({"device_input": false, "gradle_tasks": false, "first_build": true}));
+    assert_eq!(replies[0]["result"]["allow"], json!({"device_input": false, "gradle_tasks": false, "first_build": true, "create_project": false}));
     // Refused by the client's own gate: answered locally, never forwarded.
     for r in &replies[1..] {
         assert_eq!(r["result"]["isError"], true);

@@ -1,0 +1,4 @@
+gradlew, gradlew.bat and gradle-wrapper.jar are the Gradle Wrapper (Gradle 9.0.0), copied
+unchanged from a `gradle wrapper` run. Copyright 2015 the original authors. Licensed under the
+Apache License, Version 2.0 (https://www.apache.org/licenses/LICENSE-2.0); the full licence text
+is inside the jar at META-INF/LICENSE. `kiln new` writes these three files into new projects.

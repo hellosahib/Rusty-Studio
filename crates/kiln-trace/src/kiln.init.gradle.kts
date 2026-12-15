@@ -29,6 +29,9 @@ abstract class KilnTaskTimer : BuildService<BuildServiceParameters.None>, Operat
 }
 abstract class KilnTrace @Inject constructor(private val registry: BuildEventsListenerRegistry) : Plugin<Gradle> {
   override fun apply(gradle: Gradle) {
+    // Init scripts run for every build in a composite (e.g. an included build-logic), and the
+    // listener sees every task of the build tree: register once, from the root build only.
+    if (gradle.parent != null) return
     val svc = gradle.sharedServices.registerIfAbsent("kilnTaskTimer", KilnTaskTimer::class.java) {}
     registry.onTaskCompletion(svc)
   }

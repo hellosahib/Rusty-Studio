@@ -152,6 +152,7 @@ impl Buffer {
         self.set_sels(&sels);
         self.goal_col = None;
         self.changed();
+        self.dirty = !self.history.is_saved();
         true
     }
 
@@ -175,6 +176,7 @@ impl Buffer {
         self.transact(Source::External, now, |b| b.splice(pre..old_len - suf, &mid));
         let sels: Vec<_> = self.sels().into_iter().map(|(a, c)| (a.min(new.len()), c.min(new.len()))).collect();
         self.set_sels(&sels);
+        self.history.mark_saved();
         self.dirty = false;
     }
 
@@ -321,6 +323,7 @@ impl Buffer {
         let mut bytes = Vec::with_capacity(self.rope.len_bytes());
         self.rope.write_to(&mut bytes)?;
         write_atomic(&self.path, &bytes)?;
+        self.history.mark_saved();
         self.dirty = false;
         Ok(())
     }
@@ -384,6 +387,43 @@ mod tests {
         b.transact(Source::User, t0, |b| b.insert("é"));
         assert!(b.undo(false));
         assert_eq!((b.rope.to_string(), b.selection()), ("zab".into(), Some(0..3)));
+    }
+
+    /// The unsaved dot follows the history: undoing back to the saved text clears it, redoing
+    /// back to it too, and an edit made after undoing past it means no step returns there.
+    #[test]
+    fn dirty_follows_the_saved_step() {
+        let dir = std::env::temp_dir().join(format!("kiln-app-dirty-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("A.kt");
+        fs::write(&path, "ab").unwrap();
+        let mut b = Buffer::open(&path).unwrap();
+        let t0 = Instant::now();
+        b.select_all();
+        b.transact(Source::User, t0, |b| b.insert("xy")); // like Replace All
+        assert!(b.dirty);
+        assert!(b.undo(false));
+        assert!(!b.dirty, "back to the loaded text");
+        assert!(b.undo(true));
+        assert!(b.dirty);
+        b.save().unwrap();
+        b.transact(Source::User, t0, |b| b.insert("1")); // typing right after the save
+        assert!(b.dirty);
+        assert!(b.undo(false));
+        assert!(!b.dirty);
+        assert!(b.undo(false));
+        assert!(b.dirty, "older than the save");
+        assert!(b.undo(true));
+        assert!(!b.dirty, "redo back to the saved text");
+        assert!(b.undo(false));
+        b.transact(Source::User, t0, |b| b.insert("z"));
+        assert!(b.undo(false) && b.dirty);
+        assert!(b.undo(true) && b.dirty, "the saved step is unreachable");
+        b.reload("on disk", t0);
+        assert!(!b.dirty);
+        assert!(b.undo(false) && b.dirty);
+        assert!(b.undo(true) && !b.dirty);
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

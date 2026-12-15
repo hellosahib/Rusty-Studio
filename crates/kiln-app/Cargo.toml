@@ -16,6 +16,7 @@ kiln-mcp.workspace = true
 kiln-lsp = { path = "../kiln-lsp" }
 kiln-proc.workspace = true
 anyhow.workspace = true
+serde_json.workspace = true
 libc.workspace = true
 serde_json.workspace = true
 gpui = "0.3.0"

@@ -3,6 +3,7 @@
 
 mod debug;
 mod devices;
+mod newproject;
 mod project_search;
 mod sdk;
 
@@ -73,6 +74,12 @@ pub struct Auto {
     /// `--expect-hit`: quit after the first breakpoint hit (and `--step`), 1 if none in time.
     pub expect_hit: bool,
     pub step: Option<kiln_debug::StepKind>,
+    /// `--new-project-sheet`: open the New Project sheet on the start screen.
+    pub new_sheet: bool,
+    /// `--create-project <dir>`: fill the sheet for `dir`, press Create, sync, quit.
+    pub create_project: Option<PathBuf>,
+    /// `--template compose|views|none`: the sheet's starting template.
+    pub template: Option<kiln_android::newproject::Template>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -184,6 +191,8 @@ pub struct Workspace {
     running_app: Option<(String, String)>,
     launch_ms: Option<u32>,
     mem: Vec<(Kind, u64)>,
+    /// Kiln daemons not this project's, as (count, bytes): the Gradle chip's tooltip.
+    mem_others: (usize, u64),
     ticks: u32,
     branch: Option<String>,
     nav_open: bool,
@@ -199,6 +208,11 @@ pub struct Workspace {
     build_scroll: UniformListScrollHandle,
     test_scroll: UniformListScrollHandle,
     tree_scroll: UniformListScrollHandle,
+    new_sheet: Option<newproject::Sheet>,
+    /// The start screen's Recent list (recent.json), most recent first.
+    recent: Vec<PathBuf>,
+    /// Open Folder picked a folder that isn't a Gradle project.
+    not_gradle: Option<PathBuf>,
     _tasks: Vec<Task<()>>,
     _subs: Vec<Subscription>,
 }
@@ -327,6 +341,7 @@ impl Workspace {
             running_app: None,
             launch_ms: None,
             mem: Vec::new(),
+            mem_others: (0, 0),
             ticks: 0,
             branch: None,
             nav_open: true,
@@ -338,12 +353,20 @@ impl Workspace {
             build_scroll: UniformListScrollHandle::new(),
             test_scroll: UniformListScrollHandle::new(),
             tree_scroll: UniformListScrollHandle::new(),
+            new_sheet: None,
+            recent: crate::recent::load(&crate::recent::path()),
+            not_gradle: None,
             expect,
             _tasks: tasks.into_iter().chain([pump]).collect(),
             _subs: subs,
         };
         if let Some(p) = project {
             w.open_project(&p, window, cx);
+        }
+        // As the start screen's buttons do: after a folder that isn't a Gradle project, the
+        // sheet starts in that folder.
+        if w.root.is_none() && (w.auto.new_sheet || w.auto.create_project.is_some()) {
+            w.open_new_sheet(w.not_gradle.clone(), window, cx);
         }
         w
     }
@@ -355,6 +378,18 @@ impl Workspace {
             cx.notify();
             return;
         }
+        // Reads text only, so the start screen can say so before anything else starts.
+        if let Err(e) = kiln_android::project::open(&root) {
+            eprintln!("kiln-app: open failed: {e}");
+            if self.root.is_some() {
+                // ⌘O with a project open: the start screen's row isn't showing.
+                self.note = Some(format!("{} isn't a Gradle project", root.display()));
+            }
+            self.not_gradle = Some(root);
+            cx.notify();
+            return self.finish(false, cx);
+        }
+        self.not_gradle = None;
         self.name = root.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         self.saved_filters = logcat::saved_filters(&root);
         self.branch = git_branch(&root);
@@ -675,6 +710,9 @@ impl Workspace {
             match ev {
                 Ev::Opened(Ok(o)) => {
                     eprintln!("kiln-app: services ready (sdk {}, jdk {})", o.ctx.env.sdk.display(), o.ctx.env.java_version);
+                    if let Err(e) = crate::recent::push(&crate::recent::path(), &o.ctx.project.root) {
+                        eprintln!("kiln-app: recent.json: {e}");
+                    }
                     if self.module.is_empty() {
                         self.module = o.ctx.project.app_module.clone().unwrap_or_default();
                     }
@@ -792,7 +830,8 @@ impl Workspace {
                         cx.quit();
                     }
                 }
-                Ev::Mem(m) => {
+                Ev::Mem(m, others) => {
+                    self.mem_others = others;
                     let kinds = |v: &[(Kind, u64)]| v.iter().map(|(k, _)| *k).collect::<Vec<_>>();
                     if kinds(&m) != kinds(&self.mem) {
                         eprintln!("kiln-app: memory chips {:?}", m.iter().map(|(k, b)| format!("{k:?} {}", human(*b))).collect::<Vec<_>>());
@@ -1768,12 +1807,7 @@ impl Workspace {
     fn footer(&self, p: &Palette) -> impl IntoElement {
         let errors = self.problems.iter().filter(|p| p.severity == Severity::Error).count();
         let mut mem: Vec<(&str, &'static str, u64)> = Vec::new();
-        for (kind, label, ic) in [
-            (Kind::GradleDaemon, "Gradle", "layers"),
-            (Kind::KotlinDaemon, "Kotlin", ""),
-            (Kind::Emulator, "Emulator", "phone"),
-            (Kind::Logcat, "logcat", ""),
-        ] {
+        for (kind, label, ic) in [(Kind::Emulator, "Emulator", "phone"), (Kind::Logcat, "logcat", "")] {
             let sum: u64 = self.mem.iter().filter(|(k, _)| *k == kind).map(|(_, b)| b).sum();
             if self.mem.iter().any(|(k, _)| *k == kind) {
                 mem.push((label, ic, sum));
@@ -1791,6 +1825,15 @@ impl Workspace {
                 .when(!ic.is_empty(), |d| d.child(icon(ic, 13., color)))
                 .child(text)
         };
+        // This project's Gradle daemon; other projects' and Kotlin daemons only in its tooltip.
+        let (n, others) = self.mem_others;
+        let ours = self.mem.iter().find(|(k, _)| *k == Kind::GradleDaemon).map(|(_, b)| human(*b));
+        let tip = SharedString::from(format!("Other Kiln daemons: {n}, {}", human(others)));
+        let gradle = (ours.is_some() || n > 0).then(|| {
+            chip("layers", format!("Gradle {}", ours.unwrap_or_else(|| "–".into())), p.muted).id("mem-gradle").when(n > 0, |d| {
+                d.tooltip(move |_, cx| cx.new(|_| Tip(tip.clone())).into())
+            })
+        });
         div()
             .h(px(32.))
             .flex_none()
@@ -1808,6 +1851,7 @@ impl Workspace {
             .when_some(self.note.clone(), |d, n| d.child(chip("", truncate(&n, 90), p.muted)))
             .child(div().flex_1())
             .when_some(self.launch_ms, |d, ms| d.child(chip("", format!("Launched in {ms} ms"), p.muted)))
+            .children(gradle)
             .children(mem.into_iter().map(|(label, ic, bytes)| chip(ic, format!("{label} {}", human(bytes)), p.muted)))
     }
 
@@ -1870,9 +1914,24 @@ impl Workspace {
                                 .flex_col()
                                 .gap(px(8.))
                                 .child(button("open", "folder", "Open Folder…", true).on_click(cx.listener(|w, _, window, cx| w.prompt_open(window, cx))))
-                                .child(button("clone", "download", "Clone Repository…", false))
-                                .child(button("new", "plus", "New Project…", false)),
+                                // Clone Repository… comes with the Git slice.
+                                .child(button("new", "plus", "New Project…", false).on_click(cx.listener(|w, _, window, cx| w.open_new_sheet(None, window, cx)))),
                         )
+                        .when_some(self.not_gradle.clone(), |d, dir| {
+                            d.child(
+                                div()
+                                    .self_center()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(10.))
+                                    .text_size(px(12.))
+                                    .child(icon("warn", 14., p.err))
+                                    .child(div().text_color(p.err).child("This folder isn't a Gradle project"))
+                                    .child(pill("not-gradle-new", p).h(px(24.)).text_size(px(12.)).child("New Project…").on_click(cx.listener(move |w, _, window, cx| {
+                                        w.open_new_sheet(Some(dir.clone()), window, cx)
+                                    }))),
+                            )
+                        })
                         .when_some(self.note.clone(), |d, n| d.child(div().text_size(px(12.)).text_color(p.err).self_center().child(n))),
                 )
                 .child(
@@ -1887,9 +1946,49 @@ impl Workspace {
                         .border_l_1()
                         .border_color(p.hair)
                         .child(div().text_size(px(12.)).font_weight(FontWeight::SEMIBOLD).text_color(p.muted).pt(px(4.)).px(px(12.)).pb(px(8.)).child("Recent"))
-                        .child(div().text_size(px(13.)).text_color(p.muted).px(px(12.)).child("No recent projects")),
+                        .when(self.recent.is_empty(), |d| d.child(div().text_size(px(13.)).text_color(p.muted).px(px(12.)).child("No recent projects")))
+                        .children(self.recent.iter().enumerate().map(|(i, path)| self.recent_row(i, path, p, cx))),
                 ),
         )
+    }
+}
+
+impl Workspace {
+    fn recent_row(&self, i: usize, path: &Path, p: &Palette, cx: &mut Context<Self>) -> AnyElement {
+        let missing = !path.is_dir();
+        let (open, remove) = (path.to_path_buf(), path.to_path_buf());
+        div()
+            .id(("recent", i))
+            .px(px(12.))
+            .py(px(6.))
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .rounded(px(8.))
+            .when(missing, |d| d.opacity(0.45))
+            .when(!missing, |d| {
+                d.cursor_pointer().hover(|d| d.bg(p.hov)).on_click(cx.listener(move |w, _, window, cx| w.open_project(&open, window, cx)))
+            })
+            .child(icon("folder", 16., p.muted))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(px(0.))
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .child(div().text_size(px(13.)).child(newproject::folder_name(path)))
+                    .child(div().text_size(px(11.)).text_color(p.muted).child(if missing { format!("Missing · {}", path.display()) } else { path.display().to_string() })),
+            )
+            .when(missing, |d| {
+                d.child(div().id(("recent-x", i)).size(px(22.)).flex().items_center().justify_center().rounded(px(6.)).hover(|d| d.bg(p.hov)).child(icon("x", 12., p.muted)).on_click(cx.listener(move |w, _, _, cx| {
+                    if let Err(e) = crate::recent::remove(&crate::recent::path(), &remove) {
+                        w.note = Some(format!("recent.json: {e}"));
+                    }
+                    w.recent = crate::recent::load(&crate::recent::path());
+                    cx.notify();
+                })))
+            })
+            .into_any_element()
     }
 }
 
@@ -1957,7 +2056,7 @@ impl Render for Workspace {
                 }
             }));
         if self.root.is_none() {
-            return root.child(self.welcome(&p, cx));
+            return root.relative().child(self.welcome(&p, cx)).children(self.new_project_sheet(&p, cx));
         }
         let editor = self.editor.clone();
         root.relative()
@@ -2101,6 +2200,16 @@ fn git_branch(root: &Path) -> Option<String> {
     let head = std::fs::read_to_string(root.join(".git/HEAD")).ok()?;
     let head = head.trim();
     Some(head.strip_prefix("ref: refs/heads/").map(str::to_string).unwrap_or_else(|| head.chars().take(7).collect()))
+}
+
+/// A one-line hover tooltip.
+struct Tip(SharedString);
+
+impl Render for Tip {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = cx.global::<Theme>().0;
+        div().px(px(8.)).py(px(4.)).rounded(px(6.)).bg(p.editor).border_1().border_color(p.hair).text_size(px(12.)).text_color(p.text).child(self.0.clone())
+    }
 }
 
 fn plural(n: usize, word: &str) -> String {
