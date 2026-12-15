@@ -146,12 +146,14 @@ fn ansi(p: &Palette, i: u8) -> Hsla {
         7 => if p.dark { p.text } else { p.muted },
         // Bright black is what zsh-autosuggestions and many prompts use for hints.
         8 => p.muted,
-        9 => p.str_,
-        10 => p.ok,
-        11 => p.git,
-        12 => p.ty,
-        13 => p.cnst,
-        14 => p.ty,
+        // Bright 1–6: the normal colour, lighter and a little more saturated, so the two sets
+        // differ in light and dark themes alike.
+        9..=14 => {
+            let mut c = ansi(p, i - 8);
+            c.l = (c.l + 0.14).min(0.88);
+            c.s = (c.s * 1.15).min(1.);
+            c
+        }
         // Bright white: the editor's white in light themes, so black-on-white stays readable.
         _ => if p.dark { p.text } else { p.editor },
     }

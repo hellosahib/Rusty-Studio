@@ -795,7 +795,7 @@ impl Workspace {
             // The login environment kiln-android captured (one owner), plus JAVA_HOME and
             // ANDROID_HOME, so gradlew and adb work as they do for Kiln.
             let make: crate::terminal::view::Starter = Box::new(move || crate::terminal::pty::login_shell(&ctx.env.vars, &root, |sh| ctx.env.command(sh)));
-            self.terminal = Some(cx.new(|cx| crate::terminal::TerminalView::new(Some((make, sup)), s.terminal_scrollback, s.font_size, s.terminal_option_as_meta, cx)));
+            self.terminal = Some(cx.new(|cx| crate::terminal::TerminalView::new(Some((make, sup)), s.terminal_scrollback, s.font_size, s.terminal_option_as_meta, window, cx)));
         }
         if let Some(t) = &self.terminal {
             window.focus(&t.focus_handle(cx), cx);
@@ -1778,6 +1778,8 @@ impl Workspace {
                             .rounded(px(8.))
                             .bg(p.ctl)
                             .text_size(px(12.))
+                            // Only Logcat filters; elsewhere the box keeps its space, empty.
+                            .when(self.pane != Pane::Logcat, |d| d.invisible())
                             .child(icon("search", 13., p.muted))
                             .when(self.pane == Pane::Logcat, |d| {
                                 d.child(self.log_input.clone()).child(
@@ -2550,7 +2552,7 @@ mod tests {
         let (w, vcx) = cx.add_window_view(|window, cx| Workspace::new(Some(root.clone()), Auto::default(), Some(Mock::Ok), None, window, cx));
         vcx.run_until_parked();
         let t = w.update_in(vcx, |w, window, cx| {
-            let t = cx.new(|cx| crate::terminal::TerminalView::new(None, 100, 13., false, cx));
+            let t = cx.new(|cx| crate::terminal::TerminalView::new(None, 100, 13., false, window, cx));
             (w.terminal, w.pane) = (Some(t.clone()), Pane::Terminal);
             w.show_terminal(window, cx);
             t

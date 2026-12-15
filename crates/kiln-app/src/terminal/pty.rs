@@ -113,8 +113,10 @@ impl Session {
             // Back to the primary screen and plain modes, whatever the last program left on.
             let reset = "\x1b[?1049l\x1b[?1l\x1b[?25h\x1b[?2004l\x1b[0m\r\n";
             let line = match code {
-                Some(n) => format!("{reset}[process exited {n}] — press Return to restart"),
-                None => format!("{reset}[process exited] — press Return to restart"),
+                // Ends with a line break, so the next shell's prompt starts at column 0 (zsh marks
+                // a partial line with an inverse "%").
+                Some(n) => format!("{reset}[process exited {n}] — press Return to restart\r\n"),
+                None => format!("{reset}[process exited] — press Return to restart\r\n"),
             };
             let mut t = term.lock().unwrap_or_else(|e| e.into_inner());
             t.feed(line.as_bytes());

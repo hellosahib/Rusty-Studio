@@ -23,6 +23,7 @@ pub const INVERSE: u8 = 4;
 pub const WIDE: u8 = 8;
 /// The right half of one: drawn by its left neighbour.
 pub const SPACER: u8 = 16;
+pub const ITALIC: u8 = 32;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct Cell {
@@ -303,6 +304,8 @@ impl Grid {
             match p[0] {
                 0 => self.pen = Cell::default(),
                 1 => self.pen.flags |= BOLD,
+                3 => self.pen.flags |= ITALIC,
+                23 => self.pen.flags &= !ITALIC,
                 4 => self.pen.flags |= UNDERLINE,
                 7 => self.pen.flags |= INVERSE,
                 22 => self.pen.flags &= !BOLD,
@@ -613,6 +616,9 @@ mod tests {
         assert_eq!(l[3].fg, Color::Rgb(7, 8, 9));
         assert_eq!((l[4].fg, l[4].bg, l[4].flags), (Color::Idx(12), Color::Idx(11), INVERSE));
         assert_eq!(l[5], Cell { c: 'f', ..Cell::default() });
+        let g = term(4, 1, "\x1b[1;3mi\x1b[23mj\x1b[3mk\x1b[0ml");
+        let l = g.line(0);
+        assert_eq!([l[0].flags, l[1].flags, l[2].flags, l[3].flags], [BOLD | ITALIC, BOLD, BOLD | ITALIC, 0]);
     }
 
     #[test]

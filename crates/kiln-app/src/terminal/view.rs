@@ -10,12 +10,12 @@ use std::time::Duration;
 
 use gpui::{
     App, Bounds, ClipboardItem, Context, FocusHandle, Focusable, Font, FontWeight, KeyBinding, KeyDownEvent, MouseButton, MouseDownEvent,
-    MouseMoveEvent, Pixels, Point, ScrollEvent, SharedString, Task, TextAlign, TextRun, UnderlineStyle, Window, actions, canvas, div,
+    MouseMoveEvent, Pixels, Point, ScrollEvent, SharedString, Task, TextAlign, TextRun, UnderlineStyle, Window, actions, canvas, div, ElementInputHandler, EntityInputHandler, FontStyle, UTF16Selection,
     fill, font, outline, point, prelude::*, px, size,
 };
 use kiln_proc::Supervisor;
 
-use super::grid::{BOLD, Color, INVERSE, SPACER, Term, UNDERLINE, WIDE, line_text};
+use super::grid::{BOLD, Color, INVERSE, ITALIC, SPACER, Term, UNDERLINE, WIDE, line_text};
 use super::pty::Session;
 use crate::editor::{Copy, Paste};
 use crate::theme::{MONO_FONT, Palette, Theme};
@@ -62,11 +62,19 @@ pub struct TerminalView {
 impl TerminalView {
     /// `start` makes the shell's command and records it in the ledger; None (tests) runs no
     /// shell. The shell starts at the first layout, once the size is known.
-    pub fn new(start: Option<(Starter, Arc<Supervisor>)>, scrollback: usize, font_size: f32, option_meta: bool, cx: &mut Context<Self>) -> Self {
+    pub fn new(start: Option<(Starter, Arc<Supervisor>)>, scrollback: usize, font_size: f32, option_meta: bool, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let (wake, rx) = async_channel::bounded::<()>(1);
-        let _pump = cx.spawn(async move |this, cx| {
+        // Through the window with an explicit refresh: a plain `cx.notify()` from a task with no
+        // window redraws only if the window tracked this view in its last frame, so output
+        // arriving while nothing else happens stayed undrawn until the next input event.
+        let _pump = cx.spawn_in(window, async move |this, cx| {
             while rx.recv().await.is_ok() {
-                if this.update(cx, |v, cx| v.on_output(cx)).is_err() {
+                if this.update_in(cx, |v, window, cx| {
+                    v.on_output(cx);
+                    window.refresh();
+                })
+                .is_err()
+                {
                     break;
                 }
                 // Coalesce: output arriving in the next 16 ms makes one more repaint.
@@ -193,6 +201,13 @@ impl TerminalView {
             cx.notify();
             return;
         }
+        // Text keys are left to the input handler: macOS then delivers the characters the key
+        // produces (other layouts, Option characters, dead keys, accessibility tools), not the
+        // key's name.
+        let m = &k.modifiers;
+        if !m.platform && !m.control && !(m.alt && self.option_meta) && (k.key == "space" || k.key.chars().count() == 1) {
+            return;
+        }
         if let Some(bytes) = super::key_bytes(k, app_cursor, self.option_meta) {
             self.send(&bytes);
             if self.scroll != 0 {
@@ -317,6 +332,47 @@ impl Focusable for TerminalView {
     }
 }
 
+/// Typed text arrives here (`insertText`). The terminal has no editable text of its own, so the
+/// ranges are empty and marked (composing) text is not shown: a dead key's accent appears
+/// with the character it combines into.
+impl EntityInputHandler for TerminalView {
+    fn text_for_range(&mut self, _: std::ops::Range<usize>, actual: &mut Option<std::ops::Range<usize>>, _: &mut Window, _: &mut Context<Self>) -> Option<String> {
+        *actual = Some(0..0);
+        Some(String::new())
+    }
+
+    fn selected_text_range(&mut self, _: bool, _: &mut Window, _: &mut Context<Self>) -> Option<UTF16Selection> {
+        Some(UTF16Selection { range: 0..0, reversed: false })
+    }
+
+    fn marked_text_range(&self, _: &mut Window, _: &mut Context<Self>) -> Option<std::ops::Range<usize>> {
+        None
+    }
+
+    fn unmark_text(&mut self, _: &mut Window, _: &mut Context<Self>) {}
+
+    fn replace_text_in_range(&mut self, _: Option<std::ops::Range<usize>>, text: &str, _: &mut Window, cx: &mut Context<Self>) {
+        if text.is_empty() || self.lock().exited.is_some() {
+            return;
+        }
+        self.send(text.as_bytes());
+        if self.scroll != 0 {
+            self.scroll = 0;
+            cx.notify();
+        }
+    }
+
+    fn replace_and_mark_text_in_range(&mut self, _: Option<std::ops::Range<usize>>, _: &str, _: Option<std::ops::Range<usize>>, _: &mut Window, _: &mut Context<Self>) {}
+
+    fn bounds_for_range(&mut self, _: std::ops::Range<usize>, _: Bounds<Pixels>, _: &mut Window, _: &mut Context<Self>) -> Option<Bounds<Pixels>> {
+        None
+    }
+
+    fn character_index_for_point(&mut self, _: Point<Pixels>, _: &mut Window, _: &mut Context<Self>) -> Option<usize> {
+        None
+    }
+}
+
 impl Render for TerminalView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = cx.global::<Theme>().0;
@@ -325,6 +381,7 @@ impl Render for TerminalView {
         let (cw, lh) = self.metrics(window);
         let (term, fs, scroll, sel) = (self.term.clone(), px(self.font_size), self.scroll, self.sel);
         let this = cx.entity().downgrade();
+        let (input, input_focus) = (cx.entity(), self.focus.clone());
         div()
             .id("terminal")
             .key_context("Terminal")
@@ -345,6 +402,7 @@ impl Render for TerminalView {
                         let _ = this.update(cx, |v, _| v.layout(bounds, window));
                     },
                     move |bounds, _, window, cx| {
+                        window.handle_input(&input_focus, ElementInputHandler::new(bounds, input), cx);
                         let t = term.lock().unwrap_or_else(|e| e.into_inner());
                         paint(&t, &p, Metrics { cw, lh, fs }, scroll, sel, sel_color, focused, bounds, window, cx);
                     },
@@ -371,6 +429,8 @@ fn paint(t: &Term, p: &Palette, m: Metrics, scroll: usize, sel: Option<(Pos, Pos
     let cursor = (scroll == 0 && g.cursor_visible && t.exited.is_none()).then_some((g.row, g.col));
     let plain = font(MONO_FONT);
     let bold = Font { weight: FontWeight::BOLD, ..plain.clone() };
+    let italic = Font { style: FontStyle::Italic, ..plain.clone() };
+    let bold_italic = Font { style: FontStyle::Italic, ..bold.clone() };
     for r in 0..g.rows.min(g.total_lines()) {
         let i = first + r;
         let abs = g.dropped + i as u64;
@@ -415,7 +475,12 @@ fn paint(t: &Term, p: &Palette, m: Metrics, scroll: usize, sel: Option<(Pos, Pos
                 }
             };
             let ch = if c.flags & (WIDE | SPACER) != 0 { ' ' } else { c.c };
-            let f = if c.flags & BOLD != 0 { &bold } else { &plain };
+            let f = match (c.flags & BOLD != 0, c.flags & ITALIC != 0) {
+                (true, true) => &bold_italic,
+                (true, false) => &bold,
+                (false, true) => &italic,
+                (false, false) => &plain,
+            };
             let underline = (c.flags & UNDERLINE != 0).then_some(UnderlineStyle { thickness: px(1.), color: Some(fgh), wavy: false });
             if c.flags & WIDE != 0 {
                 wide.push((col, c.c, f.clone(), fgh));
@@ -460,7 +525,7 @@ mod tests {
             cx.set_global(Theme(Palette::light()));
             cx.bind_keys(bindings());
         });
-        let (view, vcx) = cx.add_window_view(|_, cx| TerminalView::new(None, 100, 13., false, cx));
+        let (view, vcx) = cx.add_window_view(|window, cx| TerminalView::new(None, 100, 13., false, window, cx));
         vcx.simulate_keystrokes("a");
         assert!(view.read_with(vcx, |v, _| v.sent.is_empty()), "typed while unfocused");
         vcx.update(|window, cx| window.focus(&view.focus_handle(cx), cx));
@@ -474,5 +539,9 @@ mod tests {
         });
         vcx.simulate_keystrokes("down");
         assert_eq!(view.read_with(vcx, |v, _| v.sent.clone()), b"\x1bOB".to_vec());
+        // The produced character wins over the key's name (other layouts, synthetic input).
+        view.update(vcx, |v, _| v.sent.clear());
+        vcx.simulate_keystrokes("a->ü space");
+        assert_eq!(view.read_with(vcx, |v, _| v.sent.clone()), "ü ".as_bytes().to_vec());
     }
 }
