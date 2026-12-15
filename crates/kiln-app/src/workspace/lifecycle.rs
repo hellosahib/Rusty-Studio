@@ -382,6 +382,88 @@ mod tests {
         let _ = std::fs::remove_dir_all(&base);
     }
 
+    /// Three windows, each with its own (fake) language server in one ledger. Focusing the third
+    /// stops the least recently focused window's server (D11's cap: focused plus one more);
+    /// closing the second stops only its server, and the third's runs on.
+    #[gpui::test]
+    fn windows_own_their_servers(cx: &mut gpui::TestAppContext) {
+        use std::sync::Arc;
+        let base = std::env::temp_dir().join(format!("kiln-app-own-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let names = ["one", "two", "three"];
+        for p in names {
+            std::fs::create_dir_all(base.join(p)).unwrap();
+            std::fs::write(base.join(p).join("settings.gradle.kts"), "rootProject.name = \"r\"\n").unwrap();
+            std::fs::write(base.join(p).join("A.kt"), "val a = 1\n").unwrap();
+        }
+        let base = base.canonicalize().unwrap();
+        let script = base.join("script.json");
+        let s = serde_json::json!({"steps": [
+            {"on": "initialize", "reply": {"capabilities": {"textDocumentSync": 2}}},
+            {"on": "shutdown", "reply": null}]});
+        std::fs::write(&script, s.to_string()).unwrap();
+        let app = std::env::current_exe().unwrap().ancestors().map(|d| d.join("kiln-app")).find(|p| p.is_file()).unwrap();
+        let sup = Arc::new(kiln_proc::Supervisor::open(base.join("ledger.json")).unwrap());
+        cx.update(|cx| cx.set_global(Theme(Palette::light())));
+        let (w, vcx) = cx.add_window_view(|window, cx| Workspace::new(Some(base.join("one")), Auto::default(), Some(Mock::Ok), None, window, cx));
+        vcx.run_until_parked();
+        for p in &names[1..] {
+            w.update_in(vcx, |w, window, cx| w.open_or_focus(&base.join(p), Auto::default(), window, cx));
+        }
+        cx.run_until_parked();
+        let ws: Vec<_> = windows(cx).into_iter().map(|(h, _)| h).collect();
+        assert_eq!(ws.len(), 3);
+        for (h, p) in ws.iter().zip(names) {
+            let (root, sup, app, script) = (base.join(p), sup.clone(), app.clone(), script.clone());
+            h.update(cx, |w, window, cx| {
+                let mut lsp = crate::lsp::Lsp::new(w.services.tx.clone());
+                lsp.use_supervisor(sup);
+                lsp.configure(&root, crate::lsp::fake_spec(app, script));
+                lsp.want(&root.join("A.kt"));
+                let ed = w.editor.clone().unwrap();
+                ed.update(cx, |ed, cx| {
+                    ed.lsp = Some(lsp);
+                    ed.open(&root.join("A.kt"), Some((0, 0)), window, cx);
+                });
+            })
+            .unwrap();
+        }
+        let pid = |cx: &mut gpui::TestAppContext, h: &WindowHandle<Workspace>| {
+            h.read_with(cx, |w, cx| w.editor.as_ref().and_then(|e| e.read(cx).lsp.as_ref()?.pid(kiln_lsp::servers::Server::KotlinLsp))).unwrap()
+        };
+        // The pump (50 ms) feeds each window's server events in.
+        let mut wait = |cx: &mut gpui::TestAppContext, f: &dyn Fn(&mut gpui::TestAppContext) -> bool| {
+            for _ in 0..400 {
+                if f(cx) {
+                    return;
+                }
+                cx.executor().advance_clock(std::time::Duration::from_millis(50));
+                cx.run_until_parked();
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            panic!("timed out");
+        };
+        wait(cx, &|cx| ws.iter().all(|h| pid(cx, h).is_some()));
+        let pids: Vec<u32> = ws.iter().map(|h| pid(cx, h).unwrap()).collect();
+        let in_ledger = |p: u32| sup.entries().iter().any(|e| e.pid == p);
+        assert!(pids.iter().all(|p| in_ledger(*p)), "each window's server is in the ledger");
+
+        // Focusing three (opened last): one, focused least recently, loses its server.
+        ws[2].update(cx, |w, window, cx| w.lsp_focus(true, window, cx)).unwrap();
+        let gone = |p: u32| kiln_proc::start_time(p).is_none();
+        wait(cx, &|_| gone(pids[0]));
+        assert!(!gone(pids[1]) && !gone(pids[2]), "focused plus one more keep theirs");
+
+        // ⌘W on two: its server stops, three's runs on.
+        assert!(ws[1].update(cx, |w, window, cx| w.close_window(window, cx)).unwrap());
+        ws[1].update(cx, |_, window, _| window.remove_window()).unwrap();
+        wait(cx, &|_| gone(pids[1]) && !in_ledger(pids[1]));
+        assert!(!gone(pids[2]) && in_ledger(pids[2]));
+        ws[2].update(cx, |w, _, cx| w.editor.as_ref().map(|e| e.update(cx, |ed, _| ed.lsp.as_mut().map(crate::lsp::Lsp::shutdown)))).unwrap();
+        assert!(gone(pids[2]));
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
     /// Don't Save discards: the next check passes without asking again.
     #[gpui::test]
     fn dont_save_discards(cx: &mut gpui::TestAppContext) {
