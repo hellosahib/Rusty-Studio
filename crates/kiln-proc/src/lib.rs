@@ -410,14 +410,16 @@ pub fn rss(pid: u32) -> Option<u64> {
     rusage(pid).map(|r| r.ri_resident_size)
 }
 
-/// Pids of processes whose argv contains `needle` (for example "GradleDaemon"): a substring of
-/// one argument, or of the arguments joined by spaces.
-pub fn find_by_argv(needle: &str) -> Vec<u32> {
+/// Pids of processes running `program` (the file name of argv[0], e.g. "java") with one argument
+/// exactly equal to `arg` (e.g. a JVM main class). Exact matching keeps out shells and greps that
+/// merely mention the name, which a substring match would adopt and could later stop.
+pub fn find_by_arg(program: &str, arg: &str) -> Vec<u32> {
     all_pids()
         .into_iter()
         .filter(|&pid| {
             argv(pid).is_some_and(|a| {
-                a.iter().any(|s| s.contains(needle)) || a.join(" ").contains(needle)
+                let exe = a.first().map(|p| std::path::Path::new(p).file_name());
+                exe.is_some_and(|f| f == Some(program.as_ref())) && a.iter().skip(1).any(|s| s == arg)
             })
         })
         .collect()
@@ -671,13 +673,20 @@ mod tests {
     }
 
     #[test]
-    fn finds_by_argv() {
+    fn finds_by_exact_arg() {
         let sup = Supervisor::open(ledger("argv")).unwrap();
         let pid = sup.spawn(Kind::Other, &mut sleep("31337")).unwrap().id();
-        assert!(find_by_argv("31337").contains(&pid));
-        assert!(find_by_argv("sleep 31337").contains(&pid));
+        // A shell that only mentions the argument is not a match.
+        let mut sh = Command::new("/bin/sh");
+        sh.args(["-c", "exec /bin/sleep 31338 # 31337"]);
+        let shell = sup.spawn(Kind::Other, &mut sh).unwrap().id();
+        let found = find_by_arg("sleep", "31337");
+        assert!(found.contains(&pid));
+        assert!(!found.contains(&shell));
+        assert!(!find_by_arg("sh", "31337").contains(&pid));
         assert!(sup.stop(pid, TERM_LADDER));
-        assert!(!find_by_argv("sleep 31337").contains(&pid));
+        assert!(sup.stop(shell, TERM_LADDER));
+        assert!(!find_by_arg("sleep", "31337").contains(&pid));
     }
 
     #[test]

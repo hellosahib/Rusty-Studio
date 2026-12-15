@@ -624,7 +624,7 @@ pub(crate) fn adopt_gradle_daemon(
 /// The Gradle daemon spawns it mid-build, so by the end of the build it is there.
 pub(crate) fn adopt_kotlin_daemons(ctx: &Ctx, build_start_us: u64) {
     let known: Vec<u32> = ctx.sup.entries().iter().map(|e| e.pid).collect();
-    for pid in kiln_proc::find_by_argv("KotlinCompileDaemon") {
+    for pid in kiln_proc::find_by_arg("java", "org.jetbrains.kotlin.daemon.KotlinCompileDaemon") {
         let new = kiln_proc::start_time(pid).is_some_and(|t| t >= build_start_us);
         if new && !known.contains(&pid) {
             let _ = ctx.sup.adopt(Kind::KotlinDaemon, pid);
