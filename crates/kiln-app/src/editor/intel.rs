@@ -24,6 +24,18 @@ const COMPLETE_DEBOUNCE: Duration = Duration::from_millis(30);
 /// The mouse rests this long before a hover is asked for (⌘ asks at once).
 const HOVER_DELAY: Duration = Duration::from_millis(600);
 
+/// What a Kotlin or Java file imports, from its header in the unsaved text: `a.b.C`, `a.b.*`
+/// (an alias, a Java `static` and `;` dropped).
+pub fn imports(rope: &ropey::Rope) -> Vec<String> {
+    rope.lines()
+        .take(300)
+        .filter_map(|l| l.to_string().trim().strip_prefix("import ").map(|i| {
+            let i = i.trim_start_matches("static ").trim_end_matches(';');
+            i.split(" as ").next().unwrap_or(i).trim().to_string()
+        }))
+        .collect()
+}
+
 /// The identifier prefix ending at `col` (chars) in `line`: its length in chars.
 pub fn prefix_len(line: &str, col: usize) -> usize {
     let before: Vec<char> = line.chars().take(col).collect();
@@ -284,7 +296,7 @@ impl Editor {
                     return false;
                 }
                 let prefix: String = line.chars().skip(at.1 - n).take(n).collect();
-                ix.call("complete", json!({ "prefix": prefix, "limit": 50 }))
+                ix.call("complete", json!({ "prefix": prefix, "limit": 50, "imports": imports(&t.buf.rope) }))
             }
             Ask::Definition => {
                 // The cursor just after a name (F12 at a word's end) means that name.
@@ -818,6 +830,8 @@ mod tests {
         assert_eq!(prefix_len("    gre", 7), 3);
         assert_eq!(prefix_len("a.gr", 4), 2);
         assert_eq!(prefix_len("a.", 2), 0);
+        let src = "package p\n\nimport androidx.compose.material3.Text\nimport a.b.*\nimport x.Y as Z\nimport static j.M.f;\nfun f() { val important = 1 }\n";
+        assert_eq!(imports(&ropey::Rope::from_str(src)), ["androidx.compose.material3.Text", "a.b.*", "x.Y", "j.M.f"]);
         let it = |l: &str| Item { label: l.into(), insert: l.into(), ..Default::default() };
         let got: Vec<String> = filter(&[it("greet"), it("Green"), it("toString")], "gre").into_iter().map(|i| i.label).collect();
         assert_eq!(got, ["greet", "Green"]);

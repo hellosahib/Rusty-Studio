@@ -403,7 +403,8 @@ fn range(sorted: &[u32], k: u64, n: usize, key: impl Fn(&u32) -> u64) -> &[u32] 
 
 const MAGIC: &[u8; 8] = b"KILNIDX\0";
 // 2: classes keep their supertypes; facade parts, facade private statics and Kotlin built-ins.
-const VERSION: u32 = 2;
+// 3: Kotlin-mangled method names (`Text-Nvy7gAk`) stored as source names; `-impl` left out.
+const VERSION: u32 = 3;
 
 impl Table {
     /// The table as bytes. Call after [`Table::rebuild`] so there is no tail or tombstone.

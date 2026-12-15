@@ -334,7 +334,14 @@ fn decls(access: u16, this: &str, sup: Option<&str>, ifaces: &[String], sig: Opt
         if private || m.access & (ACC_SYNTHETIC | ACC_BRIDGE) != 0 || m.name == "<clinit>" || m.name.contains('$') {
             continue;
         }
-        let (kind, mname) = if m.name == "<init>" { (Kind::Constructor, name.clone()) } else { (Kind::Function, m.name.clone()) };
+        // Kotlin's JVM names: `Text-Nvy7gAk` is `Text` (an inline-class parameter), `box-impl`
+        // is the inline class's own plumbing.
+        let src = match m.name.split_once('-') {
+            Some((_, tail)) if tail.starts_with("impl") => continue,
+            Some((n, _)) => n,
+            None => m.name.as_str(),
+        };
+        let (kind, mname) = if m.name == "<init>" { (Kind::Constructor, name.clone()) } else { (Kind::Function, src.to_string()) };
         let s = method_sig(m.signature.as_deref(), &m.desc, &mname, kind == Kind::Constructor).unwrap_or_else(|| format!("{mname}{}", m.desc));
         out.push(mk(mname, kind, vis(m.access), member_container.clone(), cap(format!("{}{s}", mods(m.access)))));
     }
@@ -603,6 +610,10 @@ pub(crate) mod tests {
         let signature = utf("Signature", &mut pool);
         let list_sig = utf("Ljava/util/List<+Ljava/lang/CharSequence;>;", &mut pool);
         let lambda = utf("lambda$greet$0", &mut pool);
+        // Kotlin mangles a function taking an inline class (`Text(color: Color)`), and names an
+        // inline class's own statics `-impl`.
+        let mangled = utf("shout-Ab12Cd3", &mut pool);
+        let boxed = utf("box-impl", &mut pool);
         let init = utf("<init>", &mut pool);
 
         let mut b = vec![0xCA, 0xFE, 0xBA, 0xBE, 0, 0, 0, 52];
@@ -626,8 +637,8 @@ pub(crate) mod tests {
         b.extend_from_slice(&2u32.to_be_bytes());
         be(&mut b, list_sig);
         // methods
-        be(&mut b, 4);
-        for (acc, n, d) in [(0x0009u16, greet, greet_d), (0x0002, hidden, void_d), (0x1009, lambda, void_d), (0x0001, init, void_d)] {
+        be(&mut b, 6);
+        for (acc, n, d) in [(0x0009u16, greet, greet_d), (0x0002, hidden, void_d), (0x1009, lambda, void_d), (0x0001, init, void_d), (0x0009, mangled, greet_d), (0x0009, boxed, void_d)] {
             be(&mut b, acc);
             be(&mut b, n);
             be(&mut b, d);
@@ -708,6 +719,7 @@ pub(crate) mod tests {
                 "field Outer.Inner|items [List<? extends CharSequence> items] public",
                 "function Outer.Inner|greet [static String greet(String, int)] public",
                 "constructor Outer.Inner|Inner [Inner()] public",
+                "function Outer.Inner|shout [static String shout(String, int)] public",
             ]
         );
     }

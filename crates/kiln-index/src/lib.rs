@@ -370,7 +370,13 @@ impl Index {
     /// types before members, shorter names first. Overloads collapse to one answer; constructors
     /// are left out (the class is the same name).
     pub fn complete(&self, q: &str, limit: usize, project_only: bool) -> Vec<Hit> {
-        let mut cands = self.candidates(q, project_only);
+        self.complete_in(q, limit, project_only, &[])
+    }
+
+    /// [`Index::complete`] in a file with these `imports` (`a.b.C`, `a.b.*`): within a tier, what
+    /// the file imports comes first (Compose's `Text` before `org.w3c.dom.Text`).
+    pub fn complete_in(&self, q: &str, limit: usize, project_only: bool, imports: &[String]) -> Vec<Hit> {
+        let mut cands = self.candidates(q, project_only, imports);
         let keep = (limit * 8).max(64);
         if cands.len() > keep {
             cands.select_nth_unstable_by_key(keep, |c| c.0);
@@ -397,7 +403,7 @@ impl Index {
     }
 
     /// (rank, unit, symbol) for every match of `q`.
-    fn candidates(&self, q: &str, project_only: bool) -> Vec<(u64, usize, u32)> {
+    fn candidates(&self, q: &str, project_only: bool, imports: &[String]) -> Vec<(u64, usize, u32)> {
         let qb = q.as_bytes();
         if qb.is_empty() {
             return Vec::new();
@@ -444,7 +450,13 @@ impl Index {
                     _ => 2,
                 };
                 let private = (s.vis == Vis::Private) as u64;
-                let rank = (tier as u64) << 60 | (unit.lib as u64) << 59 | private << 58 | (name.len().min(0xffff) as u64) << 32 | kind << 24;
+                let foreign = !imports.is_empty() && !{
+                    let (pkg, container) = (t.strs.get(s.pkg), t.strs.get(s.container));
+                    let parent = if container.is_empty() { pkg.to_string() } else { format!("{pkg}.{container}") };
+                    let name = t.strs.get(s.name);
+                    imports.iter().any(|i| i.strip_suffix(name).is_some_and(|p| p.strip_suffix('.') == Some(&parent)) || i.strip_suffix(".*") == Some(&parent))
+                };
+                let rank = (tier as u64) << 60 | (foreign as u64) << 59 | (unit.lib as u64) << 58 | private << 57 | (name.len().min(0xffff) as u64) << 32 | kind << 24;
                 out.push((rank, u, i));
             };
             for &i in t.name_range(&q_lc) {

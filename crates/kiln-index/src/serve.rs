@@ -53,7 +53,10 @@ fn handle(ix: &mut Option<Index>, method: &str, p: &Value) -> Result<Value, Stri
     Ok(match method {
         "changed" => json!({ "updated": strs(&p["paths"]).iter().filter(|f| i.file_changed(f)).count() }),
         "deleted" => json!({ "removed": strs(&p["paths"]).iter().filter(|f| i.file_deleted(f)).count() }),
-        "complete" => items(i.complete(p["prefix"].as_str().ok_or("params.prefix is required")?, limit, p["project_only"].as_bool().unwrap_or(false))),
+        "complete" => {
+            let imports: Vec<String> = p["imports"].as_array().into_iter().flatten().filter_map(Value::as_str).map(String::from).collect();
+            items(i.complete_in(p["prefix"].as_str().ok_or("params.prefix is required")?, limit, p["project_only"].as_bool().unwrap_or(false), &imports))
+        }
         "symbols" => items(i.symbols(p["query"].as_str().ok_or("params.query is required")?, limit)),
         "outline" => items(i.outline(&file()?)),
         "definition" => {

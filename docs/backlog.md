@@ -73,10 +73,11 @@ holds the open items in detail.
 
 - While a string's closing quote is not typed yet, the parser may not see a string, so
   completion can open there (a864746 skips strings and comments; both seen on screen).
-- Completion ranking: typing `Tex` in a file that imports Compose's `Text`
-  listed `org.w3c.dom.Text` first and android.widget/android.text classes after, with the
-  imported `Text` not in the first 11 (source "index", kotlin-lsp ready). Unknown whether
-  kotlin-lsp's items arrive late or rank lower; imported names should rank first.
+- Completion while kotlin-lsp shows "ready" came from the index (seen typing `Tex`): typed
+  completion asks the server only when the file is attached and the state is Ready, and any
+  `$/progress` flips Ready back to Indexing for a moment. Unproven which; a `KILN_LSP_TRACE` run
+  shows whether `textDocument/completion` went out. The index answer itself is fixed: Kotlin's
+  mangled JVM names (`Text-Nvy7gAk`) are stored as `Text`, and the file's imports rank first.
 - File > Save is disabled while the app is in the background, so ⌘S sent to a background
   window is refused (on-screen checks need full control for saves).
 - A click maps x to a column with one fixed character width: wrong after a tab or a

@@ -122,6 +122,13 @@ fn completion_ranks_exact_prefix_hump_and_project_first() {
     assert!(l[0].library && l[0].line.is_none());
     assert!(ix.complete("MainLib", 5, true).is_empty(), "project only");
     assert!(ix.complete("", 5, false).is_empty());
+    // What the file imports leads its tier: a library class past project ones, one of two
+    // same-named classes, a star import's package.
+    let imp = |q: &str, i: &[&str]| names(&ix.complete_in(q, 10, false, &i.iter().map(|s| s.to_string()).collect::<Vec<_>>()));
+    assert_eq!(imp("Main", &["android.app.MainLib"])[0], "android.app.MainLib");
+    assert_eq!(imp("Main", &["android.app.*"])[0], "android.app.MainLib");
+    assert_eq!(imp("counter", &["dev.kiln.other.Counter"]), ["dev.kiln.other.Counter", "dev.kiln.app.Counter"]);
+    assert_eq!(imp("Main", &["android.app.MainLibrary"])[0], "dev.kiln.util.MainAdapter", "a longer name is not an import");
 }
 
 #[test]
