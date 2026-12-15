@@ -21,6 +21,7 @@ use kiln_proc::Supervisor;
 
 mod debug_cmds;
 mod device_cmds;
+mod instance_cmds;
 mod project_cmds;
 mod sdk_cmds;
 mod ui_cmds;
@@ -48,7 +49,9 @@ const USAGE: &str = "usage: kiln [--project <path>] [-v] <command>
   trace                                 summary of the newest trace
   emulator start <avd> [--headless] | emulator stop <serial>
   daemons [stop]                        Kiln-managed processes and their memory
-  mcp [--http]                          MCP server on stdio, or on 127.0.0.1
+  instance                              whether the Kiln app is running (pid, ping); exit 1 if not
+  mcp [--http]                          MCP server on stdio (through the running Kiln app if one
+                                        is up), or on 127.0.0.1
       [--allow-device-input] [--allow-gradle-tasks] [--allow-first-build]   agent opt-ins
   debug --port <p> --break <File.kt|class>:<line> [--step over|into|out] [--timeout <s>]
   screenshot [--serial S]               JPEG (1280 px, q70) of the screen
@@ -80,6 +83,7 @@ enum Cmd {
     EmulatorStart { avd: String, headless: bool },
     EmulatorStop { serial: String },
     Daemons { stop: bool },
+    Instance,
     Mcp { http: bool, allow: kiln_mcp::Allow },
     Device(device_cmds::Cmd),
     Debug(Vec<String>),
@@ -157,6 +161,7 @@ fn parse(mut a: Vec<String>) -> Result<Args, String> {
         ["daemons"] => Cmd::Daemons { stop: false },
         ["daemons", "stop"] => Cmd::Daemons { stop: true },
         ["mcp"] => Cmd::Mcp { http, allow },
+        ["instance"] => Cmd::Instance,
         [c] if project_cmds::COMMANDS.contains(c) => Cmd::Project(c.to_string()),
         [] => return Err("missing command".into()),
         _ => return Err(format!("unknown command `{}`", pos.join(" "))),
@@ -341,11 +346,8 @@ fn run(args: Args, root: &Path) -> anyhow::Result<bool> {
             catch_signals();
             project_cmds::run(&c, &flags, root, verbose, &INTERRUPTED)
         }
-        Cmd::Mcp { http: false, allow } => supervised(|sup| {
-            // stdout belongs to JSON-RPC; default signal handling, so a client's SIGTERM ends us.
-            kiln_mcp::serve_stdio_with(Arc::new(ctx(sup)?), allow)?;
-            Ok(true)
-        }),
+        Cmd::Instance => instance_cmds::status(),
+        Cmd::Mcp { http: false, allow } => supervised(|sup| instance_cmds::mcp(root, allow, &|| ctx(sup))),
         Cmd::Mcp { http: true, allow } => {
             catch_signals();
             supervised(|sup| {
@@ -545,6 +547,7 @@ mod tests {
         assert_eq!(cmd("emulator start Pixel --headless"), Cmd::EmulatorStart { avd: "Pixel".into(), headless: true });
         assert_eq!(cmd("emulator stop emulator-5556"), Cmd::EmulatorStop { serial: "emulator-5556".into() });
         assert_eq!(cmd("daemons stop"), Cmd::Daemons { stop: true });
+        assert_eq!(cmd("instance"), Cmd::Instance);
         assert_eq!(cmd("mcp --http"), Cmd::Mcp { http: true, allow: Default::default() });
         assert_eq!(cmd("--help"), Cmd::Help);
         let a = p("build --project /tmp/x -v").unwrap();

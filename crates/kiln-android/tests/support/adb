@@ -1,0 +1,23 @@
+#!/bin/sh
+# Fake adb for tests (spec M1). Never talks to a device or an adb server.
+#
+# Rules, one per line in $FAKE_ADB_RULES: <glob> TAB <exit code> TAB <output>. The first glob
+# that matches the arguments joined by spaces wins; its output goes through printf %b, so \n is
+# a newline. Blank lines and lines starting with # are skipped. No match: exit 1, nothing on
+# stdout (so `pm path` of an app that is not installed needs no rule).
+# Each call is appended to $FAKE_LOG as "adb <args>".
+args="$*"
+[ -n "$FAKE_LOG" ] && printf 'adb %s\n' "$args" >> "$FAKE_LOG"
+tab=$(printf '\t')
+while IFS="$tab" read -r pat code out; do
+    case "$pat" in '' | '#'*) continue ;; esac
+    # shellcheck disable=SC2254 # the rule is a glob on purpose
+    case "$args" in
+        $pat)
+            printf '%b' "$out"
+            exit "$code"
+            ;;
+    esac
+done < "${FAKE_ADB_RULES:-/dev/null}"
+echo "fake adb: no rule for: $args" >&2
+exit 1

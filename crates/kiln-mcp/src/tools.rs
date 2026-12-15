@@ -48,6 +48,26 @@ impl Allow {
         };
         Allow { device_input: take(Self::FLAGS[0]), gradle_tasks: take(Self::FLAGS[1]), first_build: take(Self::FLAGS[2]) }
     }
+
+    /// The wire form for kiln.sock.
+    pub fn to_json(self) -> Value {
+        json!({"device_input": self.device_input, "gradle_tasks": self.gradle_tasks, "first_build": self.first_build})
+    }
+
+    /// Anything but a literal `true` is off.
+    pub fn from_json(v: &Value) -> Allow {
+        let on = |k: &str| v.get(k) == Some(&Value::Bool(true));
+        Allow { device_input: on("device_input"), gradle_tasks: on("gradle_tasks"), first_build: on("first_build") }
+    }
+
+    /// Allowed only where both allow.
+    pub fn and(self, o: Allow) -> Allow {
+        Allow {
+            device_input: self.device_input && o.device_input,
+            gradle_tasks: self.gradle_tasks && o.gradle_tasks,
+            first_build: self.first_build && o.first_build,
+        }
+    }
 }
 
 struct Hints {

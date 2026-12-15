@@ -1,0 +1,45 @@
+#!/bin/sh
+# Fake gradlew for tests (spec M1). Runs no Gradle and starts no daemon.
+#
+# The sync's `kilnDumpModels` succeeds with no models. Any other task: print the file
+# $FAKE_GRADLE_OUT (KILN-TASK lines, AGPBI problems, ...), sleep $FAKE_GRADLE_SLEEP seconds if
+# set (SIGINT ends it like Gradle: BUILD FAILED, exit 130), then exit $FAKE_GRADLE_EXIT
+# (default 0). On success an `assemble<Variant>` task writes the APK, output-metadata.json
+# (applicationId $FAKE_APP_ID) and AGP's IDE redirect file, where Kiln looks for them.
+# Each call is appended to $FAKE_LOG as "gradlew <args>".
+[ -n "$FAKE_LOG" ] && printf 'gradlew %s\n' "$*" >> "$FAKE_LOG"
+task=
+for a; do
+    case "$a" in -*) ;; *) task=$a ;; esac # the last non-option argument (Kiln puts --offline last)
+done
+if [ "$task" = kilnDumpModels ]; then
+    echo "BUILD SUCCESSFUL in 1s"
+    exit 0
+fi
+trap 'echo "BUILD FAILED in 1s"; exit 130' INT
+[ -n "$FAKE_GRADLE_OUT" ] && cat "$FAKE_GRADLE_OUT"
+if [ -n "$FAKE_GRADLE_SLEEP" ]; then
+    sleep "$FAKE_GRADLE_SLEEP" &
+    wait $!
+fi
+code=${FAKE_GRADLE_EXIT:-0}
+if [ "$code" != 0 ]; then
+    echo "BUILD FAILED in 1s"
+    exit "$code"
+fi
+case "$task" in
+    *:assemble*)
+        V=${task##*:assemble}
+        v=$(printf %s "$V" | cut -c1 | tr '[:upper:]' '[:lower:]')$(printf %s "$V" | cut -c2-)
+        mod=$(printf %s "${task%:assemble*}" | sed 's/^://; s#:#/#g')
+        name=$(basename "$mod")
+        out="$mod/build/outputs/apk/$v"
+        red="$mod/build/intermediates/apk_ide_redirect_file/$v/create${V}ApkListingFileRedirect"
+        mkdir -p "$out" "$red"
+        printf 'fake apk %s\n' "$v" > "$out/$name-$v.apk"
+        printf '{"version":3,"applicationId":"%s","variantName":"%s","elements":[{"type":"SINGLE","outputFile":"%s-%s.apk"}]}\n' \
+            "$FAKE_APP_ID" "$v" "$name" "$v" > "$out/output-metadata.json"
+        printf 'listingFile=../../../../outputs/apk/%s/output-metadata.json\n' "$v" > "$red/redirect.txt"
+        ;;
+esac
+echo "BUILD SUCCESSFUL in 1s"

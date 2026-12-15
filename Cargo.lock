@@ -2669,6 +2669,7 @@ dependencies = [
  "kiln-proc",
  "kiln-trace",
  "libc",
+ "serde_json",
 ]
 
 [[package]]
