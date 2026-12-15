@@ -189,9 +189,12 @@ the New Project sheet, the start screen and File menu, the save prompt and the a
 - **Not seen on screen:** the approval card's Allow Once clicked live; the card in dark mode; the
   window coming forward on a single-instance hand-off; hover popups (the tools can't move the
   pointer without taking the screen); drag selection and ⌘C/⌘V in the terminal; the crash
-  journal's offer after a real crash; VS Code theme import and draggable docks; Running
-  Devices over gRPC (frames were counted by `--frames`, but nobody looked at the panel, dragged
-  on the screen or clicked its new Back, Home and Overview buttons).
+  journal's offer after a real crash; VS Code theme import and draggable docks; a real-pointer
+  drag on Running Devices opening the app drawer (synthetic drag moves reached the device, with
+  no elapsed time).
+- **Running Devices over gRPC, seen on screen** (6e9b01c): frames streaming, the first in 1–2 s;
+  Back, Home and Overview; a tap opening Gallery at the right device coordinates; the stream
+  closing when the pane is hidden, with Kiln's CPU idle and RSS back to about 120 MB.
 - **Not run on the real machine:** Stop during a real build in the app (the CLI's cancel path is
   tested); JDK ladder rungs 1–3; `install-multiple` for split APKs.
 - **Known limits:**
