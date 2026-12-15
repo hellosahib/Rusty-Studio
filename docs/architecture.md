@@ -207,6 +207,27 @@ a line containing the text arrives, so scripts and tests terminate.
   `--logcat-filter`, `--debug --break F:l [--step k] --expect-hit`, `--sdk-list`, `--sdk-root`,
   `--sdk-install`, `--sdk-uninstall`, `--nav files|devices|screen|sdk` (screen opens the right
   panel, sdk the pane) and `--appearance light|dark` drive the same code
-  paths for scripted checks. The app also starts the MCP
+  paths for scripted checks. `--settings-path`, `--settings <file>`, `--import-theme <file>`,
+  `--journal-check <project>` and `--session <project>` check settings, themes, the journal and
+  the session without a window. The app also starts the MCP
   HTTP server.
+- Settings: `~/Library/Application Support/Kiln/settings.json` (`settings.rs`; font size, tab
+  width, theme, LSP idle minutes, kotlin-lsp heap, autosave), written with defaults on first run,
+  reread on save from the editor and on window activation; an invalid file keeps the last good
+  values and shows the error in the footer. The values are a gpui global (`settings::Settings`)
+  for other views. Kiln › Settings… opens it; Kiln › Import Theme… and `--import-theme` convert a
+  VS Code theme (JSONC) to `themes/<name>.json` (`vstheme.rs`: workbench keys and tokenColors
+  scopes onto `Palette` fields) and select it.
+- Crash journal (`journal.rs`): dirty buffers to `Application Support/Kiln/journal/<project
+  hash>/<path hash>.json` 2 s after the last edit, from the UI pump; removed when saved or closed
+  and on a clean quit, so entries at open mean an unclean exit: a banner offers Restore (the
+  text as one undoable edit) or Discard per file.
+- Session (`session.rs`): `.kiln/session.json` holds tabs (cursor, first visible line), the
+  active tab, navigator and console tabs, open panels and dock sizes; written every second when
+  it changes and on quit, restored on open (command-line flags win).
+- Docks: the 10 px gaps beside the navigator, above the console and beside the right panel are
+  splitters (`workspace/dock.rs`), clamped per panel and to the window; double-click resets.
+- Selections paint in the accent tint while the window is active and in macOS's unemphasized
+  grey while it isn't. Edit › Find… (⌘F) works whenever an editor tab is open, also from the
+  sidebar search, and focuses that tab's find bar.
 - Work runs on background threads; the UI thread only drains channels.

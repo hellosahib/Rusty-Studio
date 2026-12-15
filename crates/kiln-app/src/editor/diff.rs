@@ -9,7 +9,7 @@ use gpui::{Context, SharedString, Window, div, prelude::*, px};
 use kiln_mcp::{Call, Done, Outcome};
 use serde_json::json;
 
-use super::{Editor, LINE_H};
+use super::Editor;
 use crate::services::Ev;
 use crate::theme::Palette;
 
@@ -164,7 +164,7 @@ impl Editor {
                     _ => text.clone(),
                 };
                 div()
-                    .h(px(LINE_H))
+                    .h(px(self.line_h()))
                     .w_full()
                     .flex()
                     .items_center()

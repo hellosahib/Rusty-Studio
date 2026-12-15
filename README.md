@@ -112,6 +112,42 @@ target/Kiln.app/Contents/MacOS/kiln-app --project fixtures/hello
 
 The app also starts the MCP server on a random loopback port.
 
+### Settings, themes and recovery
+
+Kiln › Settings… opens `~/Library/Application Support/Kiln/settings.json` in the editor. Kiln
+writes the file with the defaults on first run and reads it again when you save it, or when the
+window comes back to the front. If the file doesn't parse, Kiln keeps the last good values and
+shows the error in the footer. JSON has no comments, so the keys are listed here:
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `font_size` | `13` | Editor font size in points, 9 to 24. |
+| `tab_width` | `4` | Spaces that Tab inserts, 1 to 8. |
+| `theme` | `"auto"` | `"auto"` follows macOS; `"light"`, `"dark"`, or an imported theme's name. |
+| `lsp_idle_minutes` | `15` | Stop a language server after this many idle minutes. |
+| `kotlin_lsp_heap_mb` | `768` | kotlin-lsp's maximum heap (`-Xmx`), in MB. |
+| `autosave` | `false` | Save every changed file when the Kiln window loses focus. |
+
+Unknown keys are ignored. Kiln › Import Theme… (or `kiln-app --import-theme <file.json>`) reads a
+VS Code colour theme, comments and trailing commas included. Kiln takes the editor background,
+foreground, selection, line highlight and line numbers, plus the token colours for keywords,
+strings, comments, numbers, constants, types, functions and variables. It saves the result to
+`themes/<name>.json` beside settings.json and selects it.
+
+- **Crash journal.** Two seconds after you stop typing, Kiln copies each unsaved file to
+  `journal/<project hash>/` in the same folder. Saving or closing the file removes its copy, and so
+  does a clean quit. If Kiln crashes or is killed, it lists the files when you next open the
+  project, with Restore and Discard for each one. Restore opens the file with your unsaved text,
+  and ⌘Z goes back to the version on disk.
+- **Session.** Each project's open tabs (with cursor and scroll position), the navigator and
+  console tabs, the open panels and the panel sizes are saved to `.kiln/session.json` and come back
+  when you open the project again. `.kiln/` is ignored by Git.
+- **Panels.** To resize the navigator, the console or the right panel, drag the gap at its edge.
+  Double-click the gap to reset the size.
+
+Headless checks: `--settings-path`, `--settings <file>`, `--import-theme <file>`,
+`--journal-check <project>` and `--session <project>`.
+
 ## Install on other Macs (DMG)
 
 ```sh

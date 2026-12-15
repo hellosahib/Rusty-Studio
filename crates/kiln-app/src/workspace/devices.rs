@@ -87,7 +87,7 @@ impl Workspace {
     pub(super) fn right_panel(&self, p: &Palette, cx: &mut Context<Self>) -> impl IntoElement {
         div()
             .id("right-panel")
-            .w(px(340.))
+            .w(px(self.shown.right_w))
             .flex_none()
             .overflow_y_scroll()
             .flex()

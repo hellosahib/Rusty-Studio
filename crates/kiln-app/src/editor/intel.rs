@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 use gpui::{Context, Pixels, Window, anchored, deferred, div, point, prelude::*, px};
 use kiln_lsp::Diagnostic;
 
-use super::{Editor, LINE_H};
+use super::Editor;
 use crate::highlight::Lang;
 use crate::lsp::{Ask, char_col};
 use crate::theme::Palette;
@@ -233,7 +233,7 @@ impl Editor {
 }
 
 /// The hover text under the hovered column: monospace, at most 16 lines.
-pub fn hover_popup(p: &Palette, text: &str, x: Pixels) -> impl IntoElement {
+pub fn hover_popup(p: &Palette, text: &str, x: Pixels, line_h: f32) -> impl IntoElement {
     let lines: Vec<String> = text.lines().filter(|l| !l.starts_with("```")).take(16).map(str::to_string).collect();
     let card = div()
         .max_w(px(560.))
@@ -249,7 +249,7 @@ pub fn hover_popup(p: &Palette, text: &str, x: Pixels) -> impl IntoElement {
         .text_size(px(12.))
         .text_color(p.text)
         .children(lines.into_iter().map(|l| div().whitespace_normal().child(l)));
-    deferred(anchored().offset(point(x, px(LINE_H))).snap_to_window().child(card)).with_priority(1)
+    deferred(anchored().offset(point(x, px(line_h))).snap_to_window().child(card)).with_priority(1)
 }
 
 #[cfg(test)]
