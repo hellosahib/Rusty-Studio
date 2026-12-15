@@ -21,6 +21,9 @@ holds the open items in detail.
   a `rusty new --template compose` project; cold and warm render time and peak memory of its
   process family; any downloads (anything beyond sample builds goes to the owner first). No
   decompiling, no javap. If it isn't viable, stop and report the options: no hosted layoutlib.
+  **Feasibility: viable** (report "D13 feasibility"): works on a plain `@Preview` without the
+  screenshot plugin; 5–9 s per render after an edit, about 400 MB only while rendering; one
+  295 MB download already done; pass Rusty Studio's JDK so it shares the Gradle daemon.
 
 ## Waiting on the owner
 

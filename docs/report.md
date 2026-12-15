@@ -313,32 +313,37 @@ Read with care:
   last server (checked live: none left after quit).
 
 
-### D13 feasibility, light Compose previews (first pass, stopped before any render)
+### D13 feasibility, light Compose previews
 
-2026-12-15. Android CLI 1.1.17205650 (Homebrew cask), `android --no-metrics preview`.
+**Viable.** 2026-12-15, Android CLI 1.1.17205650 (`android --no-metrics preview`), the
+`rusty new --template compose` sample (AGP 8.13, Kotlin 2.2.20, plain `@Preview` in `main`, no
+screenshot-testing plugin). The owner allowed the renderer download ("Yes, allow it").
 
-- **It exists:** `preview list`, `preview render` and `preview release`. `render` "builds a
-  target and renders its Jetpack Compose @Preview functions to PNG images", with `--fqn` per
-  preview (repeatable, one build for several), `-o` for the output folder, `--format json`, and
-  optional `--component-tree` JSON. The renderer runs once per call unless `--daemon` is passed
-  (a background renderer that stops after 10 minutes idle); `release` frees it.
-- **The renderer is not installed yet.** The CLI's cache (`~/.android/cli`) holds only its own
-  JRE and a partial "device-hub" pack, and the CLI fetches packs on demand. The docs don't say
-  what `render` downloads; a third-party layoutlib renderer fetches about 300 MB from Google
-  Maven on first use. Not run, because that download goes to the owner first.
-- **Project setup is unclear.** The CLI pages list no prerequisites. Google's screenshot-testing
-  pages, which this command comes from, render previews from a `screenshotTest` source set marked
-  `@PreviewTest`, with the `com.android.compose.screenshot` plugin (0.0.1-alpha16, AGP 8.5+,
-  now "no longer maintained") or AGP 9.5 test suites, and gradle.properties flags. If `render`
-  needs that, previews would only work in projects set up for it, and Rusty Studio would have to
-  add the plugin through an init script, never by editing the project.
-- **The sample builds:** `rusty new --template compose` (AGP 8.13, Kotlin 2.2.20) built in 55 s
-  online on first build (Compose dependencies fetched from Google Maven: sample-build downloads);
-  it does not build offline from a clean cache.
+- **Works on an ordinary project.** `preview list --format=json :app` returned the preview's
+  `methodFqn` (`com.example.previewprobe.MainActivityKt.GreetingPreview`) and its parameters;
+  `preview render --format=json -o <dir> --fqn=<fqn> :app` wrote a correct PNG (white
+  background from `showBackground`, the text as edited) and printed its path as JSON.
+- **Downloads, once:** a 15.5 MB "gradle pack" on the first `list` and a 279.9 MB "preview pack"
+  on the first `render`, into `~/.android/cli` (288 → 582 MB). After that, renders with
+  `-- --offline` (passed to Gradle) downloaded nothing.
+- **Time:** first render 29.3 s (including the 280 MB download); after an edit, 7.0, 5.8 and
+  8.5 s; no change, 5.0 s. A compile error fails in 2.5 s with `"success": false` and the
+  compiler's `file:line:col` message in the output, so the last good image can stay up with the
+  error under it.
+- **Memory:** each render's own processes (the CLI, its Gradle client, the renderer JVM) peak
+  at 401–438 MB footprint, 505–776 MB RSS, and all exit when it finishes. Nothing is resident
+  without `--daemon`.
+- **The Gradle daemon is the real cost.** The CLI builds with its own JDK (JBR 17), so by
+  default it starts a second Gradle daemon (1.1 GB footprint, Gradle's 3-hour idle stop) beside
+  Rusty Studio's (JBR 21). Passing `-Dorg.gradle.java.home=<Rusty Studio's JDK>` after `--`
+  made the build run on Rusty Studio's own daemon (its CPU time rose, the other's did not), so
+  previews add no daemon.
 
-Next, once the owner allows the renderer download: run `preview list` and `render` on the sample
-(plain `@Preview` in `main`), record what was downloaded and its size, cold and warm render time
-and peak memory of the process family, and whether a second render works offline.
+What building D13 would take (no layoutlib or JVM inside Rusty Studio): on save of a file with
+`@Preview`, run `preview list` (cached per file until it changes) and one `render` with every
+`--fqn` of that file, with `-- --offline -Dorg.gradle.java.home=<JDK>`, the process in the ledger
+and stopped by pid; show the PNGs in the right panel with a picker; on failure keep the last
+image with the error. Cost per save: 5–9 s and about 400 MB for those seconds.
 
 ### G6, AGP 8 and 9
 
