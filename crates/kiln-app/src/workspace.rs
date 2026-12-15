@@ -148,6 +148,7 @@ enum Pane {
     Problems,
     Tests,
     Debug,
+    Terminal,
 }
 
 pub struct Workspace {
@@ -251,6 +252,9 @@ pub struct Workspace {
     persist_ticks: u32,
     /// MCP calls waiting for the user's click.
     approvals: approve::Approvals,
+    /// The console's Terminal tab, started the first time it shows (after the login environment
+    /// is captured) and stopped with the project.
+    terminal: Option<Entity<crate::terminal::TerminalView>>,
     _tasks: Vec<Task<()>>,
     _subs: Vec<Subscription>,
 }
@@ -291,6 +295,12 @@ impl Workspace {
                 w.apply_prefs(cx);
             }),
             cx.on_app_quit(|w, cx| {
+                // SIGHUP the shell first: the supervisor's shutdown (the language servers' too,
+                // which stops every non-daemon entry of this process) sends SIGTERM, which a
+                // login shell ignores, and waits about 3 s for SIGKILL.
+                if let Some(t) = &w.terminal {
+                    t.update(cx, |t, _| t.hang_up());
+                }
                 if let Some(e) = &w.editor {
                     e.update(cx, |ed, _| ed.lsp.as_mut().map(crate::lsp::Lsp::shutdown));
                 }
@@ -423,6 +433,7 @@ impl Workspace {
             session_saved: None,
             persist_ticks: 0,
             approvals: approve::Approvals::new(cx.focus_handle()),
+            terminal: None,
             expect,
             _tasks: tasks.into_iter().chain([pump]).collect(),
             _subs: subs,
@@ -473,6 +484,7 @@ impl Workspace {
             if let Some(m) = self.mcp.take() {
                 m.stop();
             }
+            self.terminal = None;
             (self.recovered, self.session_saved) = (Vec::new(), None);
         }
         self.name = root.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
@@ -769,6 +781,25 @@ impl Workspace {
         // Forwarded calls now run in `kiln mcp` itself; waiting ones are refused.
         *crate::instance::FORWARD.lock().unwrap_or_else(|e| e.into_inner()) = None;
         self.drop_approvals();
+        // Its Drop hangs up the shell (SIGHUP, then SIGKILL after 3 s).
+        self.terminal = None;
+    }
+
+    /// Show the Terminal tab's shell, starting it the first time, and give it the keys.
+    fn show_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.terminal.is_none()
+            && let (Some(ctx), Some(root)) = (self.services.ctx.clone(), self.root.clone())
+        {
+            let s = self.prefs.as_ref().map(|p| p.values.clone()).unwrap_or_default();
+            let sup = ctx.sup.clone();
+            // The login environment kiln-android captured (one owner), plus JAVA_HOME and
+            // ANDROID_HOME, so gradlew and adb work as they do for Kiln.
+            let make: crate::terminal::view::Starter = Box::new(move || crate::terminal::pty::login_shell(&ctx.env.vars, &root, |sh| ctx.env.command(sh)));
+            self.terminal = Some(cx.new(|cx| crate::terminal::TerminalView::new(Some((make, sup)), s.terminal_scrollback, s.font_size, s.terminal_option_as_meta, cx)));
+        }
+        if let Some(t) = &self.terminal {
+            window.focus(&t.focus_handle(cx), cx);
+        }
     }
 
     /// `kiln <path>` or a second launch: open that project here and come to the front.
@@ -840,6 +871,10 @@ impl Workspace {
                     self.services.ctx = Some(o.ctx);
                     self.mcp = o.mcp;
                     self.status = Status::Ready;
+                    // A restored session's Terminal tab starts now that the environment is in.
+                    if self.pane == Pane::Terminal {
+                        self.show_terminal(window, cx);
+                    }
                     self.refresh_app_id();
                     self.maybe_load_xml(cx);
                     if !self.auto.avds {
@@ -1671,7 +1706,7 @@ impl Workspace {
 
     fn console(&self, p: &Palette, cx: &mut Context<Self>) -> impl IntoElement {
         let errors = self.all_problems(cx).iter().filter(|p| p.severity == Severity::Error).count();
-        let seg = [("Logcat", Some(Pane::Logcat)), ("Build", Some(Pane::Build)), ("Problems", Some(Pane::Problems)), ("Tests", Some(Pane::Tests)), ("Debug", Some(Pane::Debug)), ("Terminal", None)];
+        let seg = [("Logcat", Some(Pane::Logcat)), ("Build", Some(Pane::Build)), ("Problems", Some(Pane::Problems)), ("Tests", Some(Pane::Tests)), ("Debug", Some(Pane::Debug)), ("Terminal", Some(Pane::Terminal))];
         div()
             .h(px(self.shown.console_h))
             .flex_none()
@@ -1704,8 +1739,11 @@ impl Workspace {
                             .when(!on, |d| d.text_color(p.muted))
                             .when(pane.is_none(), |d| d.opacity(0.5))
                             .when_some(pane, |d, pane| {
-                                d.on_click(cx.listener(move |w, _, _, cx| {
+                                d.on_click(cx.listener(move |w, _, window, cx| {
                                     w.pane = pane;
+                                    if pane == Pane::Terminal {
+                                        w.show_terminal(window, cx);
+                                    }
                                     cx.notify();
                                 }))
                             })
@@ -1777,6 +1815,10 @@ impl Workspace {
                     .size_full()
                     .into_any_element(),
                 Pane::Debug => self.debug_pane(p, cx).into_any_element(),
+                Pane::Terminal => match &self.terminal {
+                    Some(t) => div().size_full().pt(px(2.)).child(t.clone()).into_any_element(),
+                    None => div().pt(px(4.)).text_size(px(13.)).text_color(p.muted).child("The terminal starts once the project's environment is loaded.").into_any_element(),
+                },
             }))
     }
 
@@ -2184,7 +2226,9 @@ impl Render for Workspace {
         // With nothing focused (welcome screen) or the editor hidden behind the SDK pane, gpui
         // dispatches menu actions to the window root only, above this view's listeners.
         let editor_hidden = self.sdk.open && self.editor.as_ref().is_some_and(|e| e.focus_handle(cx).contains_focused(window, cx));
-        if window.focused(cx).is_none() || editor_hidden {
+        // The same for a terminal whose tab was switched away (a click, or ⌘B from it).
+        let terminal_hidden = self.pane != Pane::Terminal && self.terminal.as_ref().is_some_and(|t| t.focus_handle(cx).contains_focused(window, cx));
+        if window.focused(cx).is_none() || editor_hidden || terminal_hidden {
             window.focus(&self.focus, cx);
         }
         let root = div()
@@ -2489,6 +2533,37 @@ mod tests {
         assert_eq!(device_label(&dev("emulator-5558", model, Some("Other_Tablet")), &avds), "Other Tablet, API 35");
         assert_eq!(device_label(&dev("emulator-5560", model, None), &avds), "sdk gphone64 arm64, API 35");
         assert_eq!(device_label(&dev("R5CT1", None, None), &[]), "R5CT1");
+    }
+
+    /// ⌘B from the terminal reaches Build, and the terminal, hidden by the Build tab, gives the
+    /// keys back to the window.
+    #[gpui::test]
+    fn terminal_keys_and_hidden_focus(cx: &mut gpui::TestAppContext) {
+        let root = std::env::temp_dir().join(format!("kiln-app-term-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("settings.gradle.kts"), "rootProject.name = \"r\"\n").unwrap();
+        cx.update(|cx| {
+            cx.set_global(Theme(Palette::light()));
+            cx.bind_keys([gpui::KeyBinding::new("cmd-b", Build, None)]);
+            cx.bind_keys(crate::terminal::bindings());
+        });
+        let (w, vcx) = cx.add_window_view(|window, cx| Workspace::new(Some(root.clone()), Auto::default(), Some(Mock::Ok), None, window, cx));
+        vcx.run_until_parked();
+        let t = w.update_in(vcx, |w, window, cx| {
+            let t = cx.new(|cx| crate::terminal::TerminalView::new(None, 100, 13., false, cx));
+            (w.terminal, w.pane) = (Some(t.clone()), Pane::Terminal);
+            w.show_terminal(window, cx);
+            t
+        });
+        vcx.run_until_parked();
+        vcx.simulate_keystrokes("x cmd-b");
+        assert_eq!(t.read_with(vcx, |t, _| t.sent.clone()), b"x");
+        assert!(w.read_with(vcx, |w, _| w.job == Job::Build && w.pane == Pane::Build));
+        vcx.run_until_parked();
+        assert!(!vcx.update(|window, cx| t.focus_handle(cx).contains_focused(window, cx)), "focus stayed on the hidden terminal");
+        vcx.simulate_keystrokes("y");
+        assert_eq!(t.read_with(vcx, |t, _| t.sent.clone()), b"x");
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[gpui::test]

@@ -128,6 +128,8 @@ shows the error in the footer. JSON has no comments, so the keys are listed here
 | `lsp_idle_minutes` | `15` | Stop a language server after this many idle minutes. |
 | `kotlin_lsp_heap_mb` | `1536` | kotlin-lsp's maximum heap (`-Xmx`), in MB. |
 | `autosave` | `false` | Save every changed file when the Kiln window loses focus. |
+| `terminal_scrollback` | `5000` | Lines the terminal keeps above the screen, 100 to 100,000. |
+| `terminal_option_as_meta` | `false` | ⌥ sends ESC + the key in the terminal (Meta) instead of the character macOS composes. |
 
 Unknown keys are ignored. Kiln › Import Theme… (or `kiln-app --import-theme <file.json>`) reads a
 VS Code colour theme, comments and trailing commas included. Kiln takes the editor background,

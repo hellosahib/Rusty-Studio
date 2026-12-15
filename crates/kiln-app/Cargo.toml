@@ -33,6 +33,11 @@ tree-sitter-xml = "0.7.0"
 image = { version = "0.25", default-features = false, features = ["png"] }
 # Already built for gpui and tree-sitter; find and project search.
 regex = "1"
+# Terminal: the VT parser only (no `ansi` feature); the grid is ours (terminal/grid.rs).
+vte = "0.15"
+# Already built for gpui: cell widths of wide characters, and the terminal's output wake-up.
+unicode-width = "0.2"
+async-channel = "2"
 # Project search: walks the tree honouring .gitignore (adds globset and bstr).
 ignore = "0.4"
 
