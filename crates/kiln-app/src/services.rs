@@ -126,6 +126,9 @@ pub enum Ev {
     Mcp(crate::editor::diff::McpUi),
     /// An MCP call waits for the user's answer on the approval card.
     Approve(kiln_mcp::Ask, Sender<kiln_mcp::Answer>),
+    /// A Compose preview's image, decoded and scaled, or the render's error. `done`: a render
+    /// ended (false: the last PNG on disk, shown while it renders).
+    Preview(crate::workspace::PreviewKey, Result<Arc<gpui::RenderImage>, String>, bool),
 }
 
 /// An AVD for the Device Manager, with its emulator if one runs.
@@ -158,6 +161,8 @@ pub struct Services {
     press: Mutex<Option<(i32, i32)>>,
     /// `--mock`: screen presses recorded instead of sent (tests).
     pub pointed: Mutex<Vec<(Pointer, i32, i32)>>,
+    /// `--mock`: preview renders recorded instead of run (tests).
+    pub previews: Mutex<Vec<crate::workspace::PreviewKey>>,
 }
 
 impl Services {
@@ -173,6 +178,7 @@ impl Services {
             frame_pending: Arc::default(),
             press: Mutex::default(),
             pointed: Mutex::default(),
+            previews: Mutex::default(),
         }
     }
 
@@ -403,6 +409,53 @@ impl Services {
     }
 
     /// AVDs with their running emulators (discovery files) and whether Kiln started them.
+/// Render one Compose preview off the UI thread (D13); its image or error comes back as
+    /// `Ev::Preview`. Ok is the command line it runs; Err says why it can't run.
+    pub fn preview(&self, key: crate::workspace::PreviewKey, module: String, variant: Option<String>, pid: Arc<AtomicU32>) -> Result<String, String> {
+        use kiln_android::preview;
+        if self.mock.is_some() {
+            self.previews.lock().unwrap().push(key);
+            return Ok(format!("android --no-metrics preview render (mock) {module}"));
+        }
+        let ctx = self.ctx.clone().ok_or("The project is still opening")?;
+        let cli = preview::cli(&ctx.env).ok_or("Android CLI not found")?;
+        let job = preview::job(&ctx.project.root, &cli, &ctx.env.java_home, &key.1, &module, variant.as_deref());
+        let (line, tx, daemon) = (job.line(), self.tx.clone(), self.daemon.clone());
+        thread::spawn(move || {
+            let t0 = Instant::now();
+            let mut started = Vec::new();
+            let res = preview::run(&ctx.env, &ctx.sup, &job, &pid, &mut started).and_then(|png| decode_preview(&png));
+            // A Gradle daemon the render started is this project's, stopped with it like a build's.
+            if let Some(&d) = started.iter().find(|&&p| kiln_proc::has_arg(p, "org.gradle.launcher.daemon.bootstrap.GradleDaemon")) {
+                let _ = daemon.compare_exchange(0, d, Ordering::Relaxed, Ordering::Relaxed);
+            }
+            eprintln!("kiln-app: preview {} rendered in {:.1} s: {}", key.1, t0.elapsed().as_secs_f64(), if res.is_ok() { "ok" } else { "failed" });
+            let _ = tx.send(Ev::Preview(key, res, true));
+        });
+        Ok(line)
+    }
+
+    /// The last PNG of a preview, decoded off the UI thread for a window that has none in memory.
+    pub fn preview_from_disk(&self, key: crate::workspace::PreviewKey, png: Option<PathBuf>) {
+        let (Some(png), tx) = (png, self.tx.clone()) else { return };
+        thread::spawn(move || {
+            if let Ok(image) = decode_preview(&png) {
+                let _ = tx.send(Ev::Preview(key, Ok(image), false));
+            }
+        });
+    }
+
+    /// Whether previews can render. Err says why not (still opening, no Android CLI); Ok(false):
+    /// the CLI's renderer is not downloaded yet. Always Ok(true) under `--mock`.
+    pub fn preview_ready(&self) -> Result<bool, String> {
+        if self.mock.is_some() {
+            return Ok(true);
+        }
+        let ctx = self.ctx.as_ref().ok_or("The project is still opening")?;
+        kiln_android::preview::cli(&ctx.env).ok_or("Android CLI not found")?;
+        Ok(kiln_android::preview::renderer_present(Path::new(&std::env::var_os("HOME").unwrap_or_default())))
+    }
+
     pub fn avds(&self) {
         let (Some(ctx), None) = (self.ctx.clone(), self.mock) else { return };
         let tx = self.tx.clone();
@@ -682,9 +735,16 @@ fn bgra(mut f: kiln_emu::Frame) -> gpui::RenderImage {
     gpui::RenderImage::new(vec![image::Frame::new(img)])
 }
 
-/// PNG → BGRA scaled to `width`, as gpui draws it.
+/// A preview PNG, scaled down to the panel's width at 2×.
+fn decode_preview(png: &Path) -> Result<Arc<gpui::RenderImage>, String> {
+    let bytes = std::fs::read(png).map_err(|e| format!("{}: {e}", png.display()))?;
+    scale_png(&bytes, crate::workspace::PREVIEW_WIDTH).map(Arc::new).map_err(|e| format!("{}: {e:#}", png.display()))
+}
+
+/// PNG → BGRA scaled down to `width` (never up), as gpui draws it.
 pub fn scale_png(png: &[u8], width: u32) -> anyhow::Result<gpui::RenderImage> {
     let img = image::load_from_memory_with_format(png, image::ImageFormat::Png)?;
+    let width = width.min(img.width());
     let height = (img.height() as u64 * width as u64 / img.width().max(1) as u64) as u32;
     let mut data = img.thumbnail(width, height.max(1)).into_rgba8();
     for px in data.as_chunks_mut::<4>().0 {

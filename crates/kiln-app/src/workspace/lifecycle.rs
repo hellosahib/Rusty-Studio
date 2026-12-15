@@ -81,6 +81,7 @@ impl Workspace {
     fn close_project(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         eprintln!("kiln-app: closed {}", self.root.as_deref().map(Path::display).map(|d| d.to_string()).unwrap_or_default());
         self.persist_close(cx);
+        self.preview_stop(Some(window));
         self.stop_project();
         if let Some(e) = self.editor.take() {
             // Dropped now, not when gpui frees the window: Lsp and Index stop their children on Drop.
