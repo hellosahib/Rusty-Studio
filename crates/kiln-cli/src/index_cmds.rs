@@ -19,6 +19,7 @@ enum Cmd {
     Def { name: Option<String>, file: PathBuf, at: Option<(u32, u32)> },
     Serve,
     Bench { synthetic: Option<usize> },
+    Agree { log: Option<PathBuf> },
 }
 
 /// Handles `index …`; None for every other command.
@@ -97,6 +98,7 @@ fn parse(mut a: Vec<String>) -> Result<Cmd, String> {
         }
         ["serve"] => Cmd::Serve,
         ["bench"] => Cmd::Bench { synthetic },
+        ["agree"] => Cmd::Agree { log: file.map(PathBuf::from) },
         _ => return Err(format!("unknown command `index {}`", pos.join(" "))),
     })
 }
@@ -156,6 +158,7 @@ fn run(cmd: Cmd, root: &Path) -> anyhow::Result<()> {
         Cmd::Serve => unreachable!("handled in dispatch"),
         Cmd::Bench { synthetic: Some(n) } => bench_synthetic(n),
         Cmd::Bench { synthetic: None } => bench_project(root)?,
+        Cmd::Agree { log } => agree(root, log.as_deref())?,
     }
     Ok(())
 }
@@ -287,28 +290,273 @@ fn bench_project(root: &Path) -> anyhow::Result<()> {
     let child_pid = c.pid();
     let in_ledger = sup.entries().iter().any(|e| e.pid == child_pid && e.kind == kiln_proc::Kind::Indexer);
     let idle = kiln_proc::footprint(child_pid).unwrap_or(0);
-    let t = Instant::now();
-    let opened = c.call("project", json!({ "root": root, "cache_dir": cache }))?;
-    let open_ms = t.elapsed().as_secs_f64() * 1e3;
-    let cs = c.call("stats", json!({}))?;
+    println!("child                pid {child_pid}, in the ledger as Indexer: {in_ledger}; footprint before open {}", mb(idle));
+    // Cold (no cache) first: the footprint after the first index of a project; then warm.
+    for cold in [true, false] {
+        let t = Instant::now();
+        let opened = c.call("project", json!({ "root": root, "cache_dir": cache, "no_cache": cold }))?;
+        let open_ms = t.elapsed().as_secs_f64() * 1e3;
+        let cs = c.call("stats", json!({}))?;
+        println!(
+            "child {}           open {open_ms:.0} ms, {} symbols; footprint {} (RSS {})",
+            if cold { "cold" } else { "warm" },
+            opened["stats"]["symbols"],
+            mb(cs["footprint_bytes"].as_u64().unwrap_or(0)),
+            mb(cs["rss_bytes"].as_u64().unwrap_or(0))
+        );
+    }
     let mut ct = Vec::new();
     for q in queries(&names).iter().take(200) {
         let t = Instant::now();
         c.call("complete", json!({ "prefix": q, "limit": 50 }))?;
         ct.push(t.elapsed().as_secs_f64() * 1e3);
     }
-    println!(
-        "child (warm)         pid {child_pid} in ledger as Indexer: {in_ledger}; footprint idle {}, after open {} (RSS {}); open {open_ms:.0} ms, {} symbols",
-        mb(idle),
-        mb(cs["footprint_bytes"].as_u64().unwrap_or(0)),
-        mb(cs["rss_bytes"].as_u64().unwrap_or(0)),
-        opened["stats"]["symbols"]
-    );
     println!("child completion     {} (round trip, JSON included)", pct(ct));
     c.shutdown(&sup);
     sup.shutdown(Duration::from_secs(5));
     let _ = std::fs::remove_dir_all(&cache);
     Ok(())
+}
+
+const KEYWORDS: &[&str] = &[
+    // Kotlin, hard and soft keywords and modifiers.
+    "as", "break", "class", "continue", "do", "else", "false", "for", "fun", "if", "in", "interface", "is", "null", "object", "package", "return",
+    "super", "this", "throw", "true", "try", "typealias", "typeof", "val", "var", "when", "while", "by", "catch", "constructor", "finally", "get",
+    "import", "init", "set", "where", "abstract", "annotation", "companion", "const", "data", "enum", "final", "infix", "inline", "inner",
+    "internal", "lateinit", "open", "operator", "out", "override", "private", "protected", "public", "sealed", "suspend", "vararg", "it",
+    // Java.
+    "assert", "boolean", "byte", "case", "char", "default", "double", "extends", "float", "goto", "implements", "instanceof", "int", "long",
+    "native", "new", "short", "static", "switch", "synchronized", "throws", "transient", "void", "volatile", "record", "yield",
+];
+
+/// Identifier references in `text`, as (0-based line, byte column, name): outside comments,
+/// strings, package and import lines, keywords and `it`, and not at a declaration's name
+/// (`decls`, plus a name after val/var/fun/class/object/interface, a Kotlin `name:` and a Java
+/// name after its type).
+fn references(text: &str, java: bool, decls: &std::collections::HashSet<(u32, u32)>) -> Vec<(u32, u32, String)> {
+    let mut out = Vec::new();
+    let mut block = false;
+    let mut raw = false;
+    for (ln, line) in text.lines().enumerate() {
+        let t = line.trim_start();
+        if t.starts_with("package ") || t.starts_with("import ") {
+            continue;
+        }
+        let b = line.as_bytes();
+        let mut i = 0;
+        let mut prev = String::new();
+        while i < b.len() {
+            if block {
+                if b[i..].starts_with(b"*/") {
+                    block = false;
+                    i += 2;
+                } else {
+                    i += 1;
+                }
+                continue;
+            }
+            if raw {
+                if b[i..].starts_with(b"\"\"\"") {
+                    raw = false;
+                    i += 3;
+                } else {
+                    i += 1;
+                }
+                continue;
+            }
+            let c = b[i];
+            if b[i..].starts_with(b"//") {
+                break;
+            } else if b[i..].starts_with(b"/*") {
+                block = true;
+                i += 2;
+            } else if b[i..].starts_with(b"\"\"\"") {
+                raw = true;
+                i += 3;
+            } else if c == b'"' || c == b'\'' {
+                i += 1;
+                while i < b.len() && b[i] != c {
+                    i += if b[i] == b'\\' { 2 } else { 1 };
+                }
+                i += 1;
+                prev.clear();
+            } else if c.is_ascii_alphabetic() || c == b'_' {
+                let s = i;
+                while i < b.len() && (b[i].is_ascii_alphanumeric() || b[i] == b'_') {
+                    i += 1;
+                }
+                let w = &line[s..i];
+                let next = line[i..].trim_start();
+                let decl_kw = matches!(prev.as_str(), "val" | "var" | "fun" | "class" | "object" | "interface" | "typealias" | "enum");
+                let kt_param = !java && next.starts_with(':') && !next.starts_with("::");
+                let java_decl = java && !prev.is_empty() && !KEYWORDS.contains(&prev.as_str()) && (prev.as_bytes()[0].is_ascii_alphabetic() || prev == ">" || prev == "]");
+                if !KEYWORDS.contains(&w) && !decl_kw && !kt_param && !java_decl && !decls.contains(&(ln as u32, s as u32)) {
+                    out.push((ln as u32, s as u32, w.to_string()));
+                }
+                prev = w.to_string();
+            } else {
+                if !c.is_ascii_whitespace() {
+                    prev = (c as char).to_string();
+                }
+                i += 1;
+            }
+        }
+    }
+    out
+}
+
+/// The class and member a definition answer names: "android.util.Log.i" from a kotlin-lsp
+/// library location (a path inside a jar or a decompiled copy), with the member taken from the
+/// reference's own name when the location is a class file.
+fn lsp_target(uri: &str) -> String {
+    let path = uri.split_once("!/").map_or(uri, |x| x.1);
+    let path = path.trim_end_matches(".class").trim_end_matches(".java").trim_end_matches(".kt");
+    path.trim_start_matches('/').replace(['/', '$'], ".")
+}
+
+/// G5 accuracy: every reference in the project's Kotlin and Java files, kotlin-lsp's definition
+/// against the index's. kotlin-lsp must be installed (`kiln lsp install kotlin-lsp`); its Gradle
+/// import may start a Gradle daemon (its pid is printed, not stopped).
+fn agree(root: &Path, log: Option<&Path>) -> anyhow::Result<()> {
+    use kiln_lsp::servers::{self, Server};
+    use std::collections::HashSet;
+    use std::io::Write;
+    let (opts, notes) = project::options(root);
+    for n in &notes {
+        println!("note: {n}");
+    }
+    let ix = Index::open(&Options { no_cache: true, ..opts.clone() });
+    println!("index: {} symbols, {} jar(s), errors {:?}", ix.stats().symbols, ix.report.jars, ix.report.errors);
+    let mut files: Vec<PathBuf> = Vec::new();
+    let mut dirs = opts.roots.clone();
+    while let Some(d) = dirs.pop() {
+        for e in std::fs::read_dir(&d).into_iter().flatten().flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                dirs.push(p);
+            } else if p.extension().is_some_and(|x| x == "kt" || x == "java") {
+                files.push(p);
+            }
+        }
+    }
+    files.sort();
+    let mut refs = Vec::new();
+    for f in &files {
+        let text = std::fs::read_to_string(f)?;
+        let decls: HashSet<(u32, u32)> = ix.outline(f).iter().filter_map(|h| Some((h.line?, h.col?))).collect();
+        let java = f.extension().is_some_and(|x| x == "java");
+        for (l, c, w) in references(&text, java, &decls) {
+            refs.push((f.clone(), text.clone(), l, c, w));
+        }
+    }
+    println!("{} file(s), {} reference(s)", files.len(), refs.len());
+
+    let daemons = || -> HashSet<u32> {
+        let out = std::process::Command::new("pgrep").args(["-f", "GradleDaemon"]).output().map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default();
+        out.lines().filter_map(|l| l.trim().parse().ok()).collect()
+    };
+    let before = daemons();
+    let jdk = kiln_android::env::detect(root).map(|e| (e.java_home, e.java_version))?;
+    let spec = servers::spec(Server::KotlinLsp, root, &servers::servers_dir(), (&jdk.0, jdk.1))?;
+    let sup = std::sync::Arc::new(Supervisor::open(std::env::temp_dir().join("kiln-index-agree/ledger.json"))?);
+    let r = (|| -> anyhow::Result<()> {
+        let t0 = Instant::now();
+        let mut c = kiln_lsp::Client::start(spec, root, sup.clone())?;
+        let rx = c.take_events().ok_or_else(|| anyhow::anyhow!("no events"))?;
+        for f in &files {
+            let lang = if f.extension().is_some_and(|x| x == "java") { "java" } else { "kotlin" };
+            c.did_open(&kiln_lsp::file_uri(f), lang, 1, &std::fs::read_to_string(f)?);
+        }
+        // Ready: first diagnostics, then 15 s without progress (the import's tail).
+        let mut diag = false;
+        let mut quiet = Instant::now();
+        while t0.elapsed() < Duration::from_secs(900) && !(diag && quiet.elapsed() > Duration::from_secs(15)) {
+            match rx.recv_timeout(Duration::from_secs(1)) {
+                Ok(kiln_lsp::Event::Diagnostics { .. }) => diag = true,
+                Ok(kiln_lsp::Event::Progress { .. }) => quiet = Instant::now(),
+                Ok(kiln_lsp::Event::Exited) => anyhow::bail!("kotlin-lsp exited"),
+                _ => {}
+            }
+        }
+        println!("kotlin-lsp ready after {:.1} s (pid {})", t0.elapsed().as_secs_f64(), c.pid());
+        let mut out: Box<dyn Write> = match log {
+            Some(p) => Box::new(std::fs::File::create(p)?),
+            None => Box::new(std::io::sink()),
+        };
+        let (mut top, mut any, mut miss, mut wrong, mut lsp_none, mut both_none) = (0, 0, 0, 0, 0, 0);
+        for (f, text, l, col, w) in &refs {
+            let line = text.lines().nth(*l as usize).unwrap_or("");
+            let pos = kiln_lsp::Pos { line: *l, character: kiln_lsp::utf16_col(line, *col as usize) };
+            let lsp = c.definition(&kiln_lsp::file_uri(f), pos, Duration::from_secs(30)).unwrap_or_default();
+            let hits = ix.definition_at(f, Some(text), *l, *col);
+            let lsp_key = lsp.first().map(|loc| match kiln_lsp::uri_path(&loc.uri).filter(|p| p.starts_with(root) || files.contains(p)) {
+                Some(p) => format!("{}:{}", p.display(), loc.range.start.line),
+                None => lsp_target(&loc.uri),
+            });
+            let key = |h: &kiln_index::Hit| match h.line {
+                Some(line) => format!("{}:{line}", h.path),
+                None => h.fqn.clone(),
+            };
+            // A library class location names the class; the reference's name picks the member.
+            let same = |h: &kiln_index::Hit, k: &str| {
+                let hk = key(h);
+                hk == k || (h.library && (hk == format!("{k}.{w}") || h.fqn.strip_suffix(&format!(".{}", h.name)) == Some(k) && h.name == *w || k.ends_with(&format!(".{}", h.fqn))))
+            };
+            let verdict = match (&lsp_key, hits.is_empty()) {
+                (None, true) => {
+                    both_none += 1;
+                    "both-none"
+                }
+                (None, false) => {
+                    lsp_none += 1;
+                    "lsp-none"
+                }
+                (Some(_), true) => {
+                    miss += 1;
+                    "index-none"
+                }
+                (Some(k), false) if same(&hits[0], k) => {
+                    top += 1;
+                    any += 1;
+                    "agree"
+                }
+                (Some(k), false) if hits.iter().any(|h| same(h, k)) => {
+                    any += 1;
+                    "agree-not-first"
+                }
+                _ => {
+                    wrong += 1;
+                    "disagree"
+                }
+            };
+            writeln!(
+                out,
+                "{verdict}\t{}:{}:{}\t{w}\tlsp={}\tindex={}",
+                f.file_name().unwrap_or_default().to_string_lossy(),
+                l + 1,
+                col + 1,
+                lsp.first().map(|l| l.uri.clone()).unwrap_or_default() + &lsp_key.clone().map(|k| format!(" ({k})")).unwrap_or_default(),
+                hits.iter().take(3).map(|h| format!("{} [{}]", h.fqn, h.via.unwrap_or(""))).collect::<Vec<_>>().join(", ")
+            )?;
+        }
+        let comparable = top + (any - top) + miss + wrong;
+        let pctf = |n: usize| if comparable == 0 { 0.0 } else { n as f64 * 100.0 / comparable as f64 };
+        println!(
+            "references {}: comparable {comparable} (kotlin-lsp answered); index first answer agrees {top} ({:.0}%), any answer {any} ({:.0}%), index none {miss}, disagree {wrong}; kotlin-lsp none {lsp_none} (index answered), both none {both_none}",
+            refs.len(),
+            pctf(top),
+            pctf(any)
+        );
+        let gone = c.shutdown();
+        println!("kotlin-lsp shut down: {}", if gone { "gone" } else { "STILL RUNNING" });
+        Ok(())
+    })();
+    sup.shutdown(Duration::from_secs(5));
+    let new: Vec<u32> = daemons().difference(&before).copied().collect();
+    if !new.is_empty() {
+        println!("Gradle daemon(s) started meanwhile (not stopped): {new:?}");
+    }
+    r
 }
 
 #[cfg(test)]
@@ -332,6 +580,18 @@ mod tests {
         assert_eq!(p("index serve"), Ok(Cmd::Serve));
         assert!(p("index").is_err());
         assert!(p("index build --what").is_err());
+    }
+
+    #[test]
+    fn finds_references() {
+        let src = "package a\nimport b.C\nclass X(val p: Int) : Base() {\n    fun go(who: String) = Log.i(\"t\", who) // Log here\n    /* Gone */ val n = it.size\n}\n";
+        let decls = [(2u32, 6u32)].into_iter().collect();
+        let got: Vec<String> = references(src, false, &decls).into_iter().map(|r| format!("{}:{} {}", r.0, r.1, r.2)).collect();
+        assert_eq!(got, ["2:15 Int", "2:22 Base", "3:16 String", "3:26 Log", "3:30 i", "3:37 who", "4:26 size"]);
+        let j = "class G { static String greet(String who) { return who; } }\n";
+        let got: Vec<String> = references(j, true, &Default::default()).into_iter().map(|r| r.2).collect();
+        assert_eq!(got, ["String", "String", "who"]);
+        assert_eq!(lsp_target("jar:///sdk/android.jar!/android/util/Log.class"), "android.util.Log");
     }
 
     #[test]
