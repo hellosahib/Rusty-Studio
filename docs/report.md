@@ -208,7 +208,9 @@ nowinandroid at 7d45eae4 (AGP 9.0.0, Gradle 9.4.0), Kiln.app from 66f4dd3, under
 | IDE process RSS | 105 MB | 4.1–4.4 GB |
 | Gradle daemon RSS | 2.5 GB | 1.2–1.6 GB |
 
-The project's gradle.properties sets the daemon heap (`-Xmx4g -Xms4g`) for both IDEs, and the
+Daemon heaps vary between machines: `~/.gradle/gradle.properties` overrides a project's
+`org.gradle.jvmargs` (on this Mac it sets `-Xmx4g`, so a project asking for `-Xmx2048m` gets a
+3.4 GB daemon). Kiln honours it and never edits it. The project's gradle.properties sets the daemon heap (`-Xmx4g -Xms4g`) for both IDEs, and the
 two daemon samples were taken at different points, so they are not comparable. Kiln found
 `:app` and `:app-nia-catalog` as application modules and picked `:app` with `demoDebug`.
 Found here and fixed in 2109ef5: with an included build, every KILN-TASK line was
@@ -311,6 +313,11 @@ Each of these is recorded in `docs/decisions.md`, with the safer default chosen.
     notary profile to pass Gatekeeper; this Mac has only Apple Development and Distribution.
 
 ## Process hygiene
+
+- During the G2 runs the review session ran `./gradlew --stop` once in its scratch project. That
+  stops every daemon of that Gradle version, and it took down Gradle 9.0.0 daemon 17033, which a
+  Kiln agent had started. The review session has since stopped only pids it started; affected
+  agent runs were re-run.
 
 Processes this team started were stopped by pid:
 - the Gradle daemon, with `kiln daemons stop`; the Kotlin daemon was already gone right after;
