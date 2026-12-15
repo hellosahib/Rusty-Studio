@@ -1112,4 +1112,34 @@ mod tests {
             Path::new("/p/.kiln/deps-feature-login-debug.json")
         );
     }
+
+    /// Live, offline: syncs a copy of fixtures/convention (an included build-logic build) and
+    /// checks each task is reported once. Init scripts run for every build of a composite, so the
+    /// trace listener must register only in the root build. Stops the daemon it started.
+    #[test]
+    #[ignore = "runs Gradle offline; needs the fixtures' versions in the local caches"]
+    fn live_composite_reports_each_task_once() {
+        let dir = std::env::temp_dir().join(format!("kiln-composite-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/convention");
+        assert!(std::process::Command::new("cp").arg("-R").arg(&src).arg(&dir).status().unwrap().success());
+        let root = dir.join("convention");
+        let sup = std::sync::Arc::new(kiln_proc::Supervisor::open(dir.join("ledger.json")).unwrap());
+        let ctx = Ctx { offline: true, ..Ctx::open(&root, sup.clone()).unwrap() };
+        let r = run(&ctx, &AtomicBool::new(false), &mut |_, _| {}).unwrap();
+        let log = fs::read_to_string(&r.log).unwrap();
+        for e in sup.entries() {
+            sup.stop(e.pid, kiln_proc::TERM_LADDER);
+        }
+        let _ = fs::remove_dir_all(&dir);
+        assert!(r.success, "{log}");
+        let tasks: Vec<&str> = log.lines().filter_map(|l| l.strip_prefix("KILN-TASK ")?.split(' ').next()).collect();
+        let mut unique = tasks.clone();
+        unique.sort();
+        unique.dedup();
+        assert!(tasks.iter().any(|t| t.starts_with(":build-logic:")), "{tasks:?}");
+        assert_eq!(tasks.len(), unique.len(), "{tasks:?}");
+        assert_eq!(log.lines().filter(|l| l.starts_with("KILN-DAEMON ")).count(), 1);
+    }
 }
