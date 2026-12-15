@@ -78,6 +78,10 @@ holds the open items in detail.
   `$/progress` flips Ready back to Indexing for a moment. Unproven which; a `KILN_LSP_TRACE` run
   shows whether `textDocument/completion` went out. The index answer itself is fixed: Kotlin's
   mangled JVM names (`Text-Nvy7gAk`) are stored as `Text`, and the file's imports rank first.
+  Seen (ec69a49): once kotlin-lsp answers, Compose `Text` is first. Before that (about 20 s per
+  server start, again after each 2-minute background stop) the index answers, and with the model
+  not synced it holds only android.jar, so no Compose names at all. An imported simple name could
+  be offered from the file's own import lines when the index lacks it.
 - File > Save is disabled while the app is in the background, so ⌘S sent to a background
   window is refused (on-screen checks need full control for saves).
 - A click maps x to a column with one fixed character width: wrong after a tab or a
@@ -118,10 +122,14 @@ holds the open items in detail.
   gpui's surface size for hidden windows.
 - Reopen (49–55 ms) was timed for model and tree only, not window creation, the first frame or
   services coming up.
-- Not seen on screen: the quit prompt for unsaved files across windows, an MCP call forwarded to
-  the right window, and the 2-minute stop of a background window's server. Window positions on
-  relaunch are built (d8e1cba, unit test) but not checked: the owner said stacked windows are
-  "Fine no issue".
+- Seen on screen (ec69a49): the quit prompt across two windows with unsaved files (Cancel keeps
+  running; Save in one, Don't Save in the other), MCP `open_file` reaching only the named
+  project's window, the 2-minute stop of a background window's kotlin-lsp, and both windows
+  reopening at their saved bounds with their last tab. Left & Right tiling on a 1512-pt screen
+  overlaps the windows by 288 pt: 900 is the minimum width.
+- `rusty` (mcp, open) always looks for the app's socket under the home folder, while the app binds
+  it in `settings::support_dir()`, which honours `KILN_SUPPORT_DIR`: an app started with that
+  variable can't be reached without setting HOME for `rusty` too. Checks only.
 - Focus-driven server starts (and the cap stopping a third window's) can only be checked
   reliably with real clicks or full-screen control: under background control the app never
   becomes active, so no window reports focus. One earlier run passed while the app was active.
