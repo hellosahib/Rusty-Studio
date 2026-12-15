@@ -27,6 +27,10 @@ tree-sitter-java = "0.23.5"
 tree-sitter-xml = "0.7.0"
 # Already built for gpui; decodes and scales Running Devices frames off the UI thread.
 image = { version = "0.25", default-features = false, features = ["png"] }
+# Already built for gpui and tree-sitter; find and project search.
+regex = "1"
+# Project search: walks the tree honouring .gitignore (adds globset and bstr).
+ignore = "0.4"
 
 [dev-dependencies]
 gpui = { version = "0.3.0", features = ["test-support"] }

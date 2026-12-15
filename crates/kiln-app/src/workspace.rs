@@ -3,6 +3,7 @@
 
 mod debug;
 mod devices;
+mod project_search;
 mod sdk;
 
 use devices::print_avds;
@@ -41,7 +42,7 @@ use crate::tree;
 
 actions!(kiln, [Run, Stop, Quit, Build, BuildApk, BuildAab, Debug, Test, Lint, Sync, Resume, StepOver, StepInto, StepOut, ToggleBreakpoint, SdkManager]);
 // The standard menus (main.rs builds them).
-actions!(kiln, [About, Settings, Hide, Open, CloseWindow, Minimize, Zoom, ToggleSidebar, ToggleRightPanel, Help]);
+actions!(kiln, [About, Settings, Hide, Open, CloseWindow, Minimize, Zoom, ToggleSidebar, ToggleRightPanel, Help, FindInProject]);
 
 /// What `main` asks for on the command line: a job to start once the project opens (Build,
 /// Test, Lint and Sync then quit with 0 or 1), the run configuration, and `--complete`.
@@ -77,6 +78,7 @@ pub struct Auto {
 #[derive(Clone, Copy, PartialEq)]
 enum Nav {
     Files,
+    Search,
     Devices,
 }
 
@@ -173,6 +175,7 @@ pub struct Workspace {
     dbg: debug::DebugUi,
     sdk: sdk::SdkUi,
     sdk_input: Entity<LineInput>,
+    search: project_search::SearchUi,
     /// The query the stream runs with, and the device it streams from.
     log_query: String,
     log_serial: Option<String>,
@@ -249,6 +252,7 @@ impl Workspace {
         let log_query = auto.logcat_filter.clone().unwrap_or_else(|| DEFAULT_QUERY.into());
         let log_input = cx.new(|cx| LineInput::new(&log_query, "Filter: package:mine tag:Foo level:W text", cx));
         let sdk_input = cx.new(|cx| LineInput::new("", "Package, e.g. platforms;android-36", cx));
+        let search_input = cx.new(|cx| LineInput::new("", "Search in project", cx));
         let subs = subs
             .into_iter()
             .chain([
@@ -256,6 +260,7 @@ impl Workspace {
                     w.log_query = if q.trim().is_empty() { DEFAULT_QUERY.into() } else { q.clone() };
                     w.restart_logcat(cx);
                 }),
+                cx.observe(&search_input, |w, _, cx| w.search_changed(cx)),
                 cx.subscribe(&sdk_input, |w, _, Submitted(q), cx| {
                     let pkgs: Vec<String> = q.split_whitespace().map(str::to_string).collect();
                     if !pkgs.is_empty() {
@@ -313,6 +318,7 @@ impl Workspace {
             dbg: debug::DebugUi::default(),
             sdk,
             sdk_input,
+            search: project_search::SearchUi::new(search_input),
             log_query,
             log_serial: None,
             saved_filters: Vec::new(),
@@ -816,6 +822,9 @@ impl Workspace {
         }
         if changed && self.pane == Pane::Build {
             self.build_scroll.scroll_to_item(self.build_lines.len(), ScrollStrategy::Bottom);
+        }
+        if self.drain_search() {
+            cx.notify();
         }
         if changed {
             cx.notify();
@@ -1340,7 +1349,7 @@ impl Workspace {
     // ---------------------------------------------------------------- navigator
 
     fn navigator(&self, p: &Palette, cx: &mut Context<Self>) -> impl IntoElement {
-        let tabs = [("files", Some(Nav::Files)), ("search", None), ("branch", None), ("phone", Some(Nav::Devices)), ("download", None)];
+        let tabs = [("files", Some(Nav::Files)), ("search", Some(Nav::Search)), ("branch", None), ("phone", Some(Nav::Devices)), ("download", None)];
         div()
             .w(px(260.))
             .flex_none()
@@ -1384,6 +1393,7 @@ impl Workspace {
                     .track_scroll(&self.tree_scroll)
                     .flex_1()
                     .into_any_element(),
+                Nav::Search => self.search_panel(p, cx).into_any_element(),
                 Nav::Devices => self.device_manager(p, cx).into_any_element(),
             })
             .child(
@@ -1933,6 +1943,7 @@ impl Render for Workspace {
             .on_action(cx.listener(|_, _: &Minimize, window, _| window.minimize_window()))
             .on_action(cx.listener(|_, _: &Zoom, window, _| window.zoom_window()))
             .on_action(cx.listener(|w, _: &ToggleSidebar, _, cx| w.toggle_sidebar(cx)))
+            .on_action(cx.listener(|w, _: &FindInProject, window, cx| w.find_in_project(window, cx)))
             .on_action(cx.listener(|w, _: &ToggleRightPanel, window, cx| w.toggle_right(window, cx)))
             .on_action(cx.listener(|w, _: &Quit, _, cx| {
                 if w.may_quit(cx) {

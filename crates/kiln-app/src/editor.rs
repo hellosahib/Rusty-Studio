@@ -1,10 +1,13 @@
-//! The editor card: tabs, breadcrumb and the code view over [`Buffer`].
+//! The editor card: tabs, breadcrumb, the find bar and the code view over [`Buffer`].
+
+pub mod find;
 
 use std::cell::Cell;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
+use std::time::Instant;
 
 use gpui::{
     App, Bounds, ClipboardItem, Context, ElementInputHandler, EntityInputHandler, EventEmitter, FocusHandle, Focusable, FontWeight,
@@ -25,14 +28,25 @@ actions!(
     editor,
     [
         Backspace, Delete, Newline, Indent, Left, Right, Up, Down, SelectLeft, SelectRight, SelectUp, SelectDown, Home,
-        End, SelectHome, SelectEnd, SelectAll, Save, Copy, Cut, Paste, Cancel, Undo, Redo
+        End, SelectHome, SelectEnd, SelectAll, Save, Copy, Cut, Paste, Cancel, Undo, Redo, SelectNext, AddCursorAbove,
+        AddCursorBelow, Find, FindNext, FindPrevious
     ]
 );
 
 pub fn bindings() -> Vec<gpui::KeyBinding> {
     use gpui::KeyBinding as K;
-    let c = Some("Editor");
+    // Editing keys stay out of the find bar's fields, which sit inside the editor.
+    let c = Some("Editor && !LineInput");
+    let any = Some("Editor");
     vec![
+        K::new("cmd-f", Find, any),
+        K::new("cmd-g", FindNext, any),
+        K::new("cmd-shift-g", FindPrevious, any),
+        K::new("cmd-d", SelectNext, c),
+        K::new("alt-shift-up", AddCursorAbove, c),
+        K::new("alt-shift-down", AddCursorBelow, c),
+        K::new("alt-shift-left", SelectLeft, c),
+        K::new("alt-shift-right", SelectRight, c),
         K::new("backspace", Backspace, c),
         K::new("delete", Delete, c),
         K::new("enter", Newline, c),
@@ -86,6 +100,9 @@ pub struct Editor {
     char_w: Option<Pixels>,
     marked: Option<Range<usize>>,
     dragging: bool,
+    /// Where an ⌥-drag (column selection) started: line, column.
+    column: Option<(usize, usize)>,
+    find: Option<find::FindBar>,
     root: PathBuf,
     /// A build error to show inline: (file, 0-based line, message).
     pub error: Option<(PathBuf, usize, String)>,
@@ -121,6 +138,8 @@ impl Editor {
             char_w: None,
             marked: None,
             dragging: false,
+            column: None,
+            find: None,
             root,
             error: None,
             note: None,
@@ -150,6 +169,12 @@ impl Editor {
         xmlcomplete::at(&b.rope.slice(..b.cursor).to_string(), self.xml.as_deref()?)
     }
 
+    /// The primary selection's text, if any.
+    pub fn selected_text(&self) -> Option<String> {
+        let b = self.buf()?;
+        b.selection().map(|r| b.rope.slice(r).to_string())
+    }
+
     pub fn has_unsaved(&self) -> bool {
         self.tabs.iter().any(|t| t.buf.dirty)
     }
@@ -177,6 +202,7 @@ impl Editor {
         self.marked = None;
         self.completion = None;
         if let Some((line, col)) = pos {
+            self.tabs[ix].buf.collapse();
             self.tabs[ix].buf.set_cursor(line, col, false);
             self.scroll.scroll_to_item(line, ScrollStrategy::Center);
         }
@@ -194,15 +220,12 @@ impl Editor {
         cx.notify();
     }
 
-    /// Run `f` on the active buffer, then reparse if the text changed and keep the cursor visible.
-    fn edit(&mut self, cx: &mut Context<Self>, f: impl FnOnce(&mut Buffer)) {
+    /// Run `f` at every cursor of the active buffer as one undo step, then reparse if the text
+    /// changed and keep the cursor visible.
+    fn edit(&mut self, cx: &mut Context<Self>, f: impl FnMut(&mut Buffer)) {
         let Some(tab) = self.tabs.get_mut(self.active) else { return };
-        let version = tab.buf.version;
-        let before = (tab.buf.rope.clone(), tab.buf.cursor);
-        f(&mut tab.buf);
-        let changed = tab.buf.version != version;
+        let changed = tab.buf.command(Instant::now(), f);
         if changed {
-            tab.buf.record(before);
             reparse(&mut self.hl, tab);
         }
         self.scroll.scroll_to_item(tab.buf.line_col().0, ScrollStrategy::Nearest);
@@ -237,6 +260,27 @@ impl Editor {
         }
     }
 
+    /// Change the cursors without editing (⌘D, ⌥⇧↑/↓, ⌥-drag), keeping the primary visible.
+    fn cursors(&mut self, cx: &mut Context<Self>, f: impl FnOnce(&mut Buffer)) {
+        let Some(tab) = self.tabs.get_mut(self.active) else { return };
+        f(&mut tab.buf);
+        self.scroll.scroll_to_item(tab.buf.line_col().0, ScrollStrategy::Nearest);
+        self.completion = None;
+        cx.notify();
+    }
+
+    /// Esc: close the completion popup, else the find bar, else drop the extra cursors.
+    fn cancel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.completion.take().is_none() {
+            if self.find.as_ref().is_some_and(|f| f.open) {
+                self.close_find(window, cx);
+            } else if let Some(t) = self.tabs.get_mut(self.active) {
+                t.buf.collapse();
+            }
+        }
+        cx.notify();
+    }
+
     fn move_selection(&mut self, down: bool, cx: &mut Context<Self>) -> bool {
         let Some((c, sel)) = &mut self.completion else { return false };
         let n = c.items.len();
@@ -252,6 +296,12 @@ impl Editor {
                 Ok(()) => cx.emit(Saved(t.buf.path.clone())),
                 Err(e) => self.note = Some(format!("Save failed: {e}")),
             }
+        }
+    }
+
+    fn collapse(&mut self) {
+        if let Some(t) = self.tabs.get_mut(self.active) {
+            t.buf.collapse();
         }
     }
 
@@ -272,19 +322,24 @@ impl Editor {
         cx.notify();
     }
 
+    /// Every selection's text, in document order, one per line.
     fn copy(&mut self, _: &Copy, _: &mut Window, cx: &mut Context<Self>) {
-        if let Some(b) = self.buf()
-            && let Some(r) = b.selection()
-        {
-            cx.write_to_clipboard(ClipboardItem::new_string(b.rope.slice(r).to_string()));
+        let Some(b) = self.buf() else { return };
+        let mut sels: Vec<_> = b.sels().into_iter().filter(|(a, c)| a != c).map(|(a, c)| a.min(c)..a.max(c)).collect();
+        sels.sort_by_key(|r| r.start);
+        if !sels.is_empty() {
+            let parts: Vec<String> = sels.into_iter().map(|r| b.rope.slice(r).to_string()).collect();
+            cx.write_to_clipboard(ClipboardItem::new_string(parts.join("\n")));
         }
     }
 
     fn cut(&mut self, _: &Cut, window: &mut Window, cx: &mut Context<Self>) {
         self.copy(&Copy, window, cx);
-        if self.buf().is_some_and(|b| b.selection().is_some()) {
-            self.edit(cx, |b| b.insert(""));
-        }
+        self.edit(cx, |b| {
+            if b.selection().is_some() {
+                b.insert("")
+            }
+        });
     }
 
     fn paste(&mut self, _: &Paste, _: &mut Window, cx: &mut Context<Self>) {
@@ -304,6 +359,9 @@ impl Editor {
         let (line, col) = self.row_col(ix, e.position.x);
         self.dragging = true;
         self.marked = None;
+        // ⌥-click starts a column selection.
+        self.column = e.modifiers.alt.then_some((line, col));
+        self.collapse();
         self.edit(cx, |b| b.set_cursor(line, col, e.modifiers.shift));
     }
 
@@ -313,7 +371,10 @@ impl Editor {
             return;
         }
         let (line, col) = self.row_col(ix, e.position.x);
-        self.edit(cx, |b| b.set_cursor(line, col, true));
+        match self.column {
+            Some(from) => self.cursors(cx, |b| b.column_select(from, (line, col))),
+            None => self.edit(cx, |b| b.set_cursor(line, col, true)),
+        }
     }
 
     fn rows(&mut self, range: Range<usize>, window: &mut Window, cx: &mut Context<Self>) -> Vec<gpui::AnyElement> {
@@ -326,7 +387,7 @@ impl Editor {
         let Some(tab) = self.tabs.get(self.active) else { return vec![] };
         let b = &tab.buf;
         let (cur_line, cur_col) = b.line_col();
-        let sel = b.selection();
+        let matches = self.find.as_ref().filter(|f| f.open).map(|f| f.matches.as_slice()).unwrap_or_default();
         let lines = b.rope.len_lines();
         let range = range.start.min(lines)..range.end.min(lines);
         let bytes = b.rope.line_to_byte(range.start)..b.rope.line_to_byte(range.end);
@@ -358,12 +419,11 @@ impl Editor {
                 let current = ix == cur_line;
                 let err_here = err.filter(|(_, l, _)| *l == ix);
                 let line_start = b.rope.line_to_char(ix);
-                let line_chars = text.chars().count();
-                let sel_cols = sel.as_ref().and_then(|r| {
-                    let s = r.start.max(line_start);
-                    let e = r.end.min(line_start + line_chars + 1);
-                    (s < e).then(|| (s - line_start, e - line_start))
-                });
+                let found = find::spans_on_line(matches, line_start, line_start + text.chars().count());
+                let (sel_cols, carets) = b.marks_on_line(ix);
+                let band = |(s, e): (usize, usize), color| {
+                    div().absolute().top(px(2.)).left(cw * s as f32).w(cw * (e - s) as f32).h(px(LINE_H - 4.)).bg(color)
+                };
                 let exec_here = exec == Some(ix);
                 let marker_color = if err_here.is_some() { p.err } else if exec_here { p.accent } else { p.ok };
                 let bp = self.breakpoints.iter().find(|(f, l, _)| *f == b.path && *l == ix).map(|(_, _, m)| *m);
@@ -419,17 +479,8 @@ impl Editor {
                             .items_center()
                             .whitespace_nowrap()
                             .text_color(p.text)
-                            .when_some(sel_cols, |d, (s, e)| {
-                                d.child(
-                                    div()
-                                        .absolute()
-                                        .top(px(2.))
-                                        .left(cw * s as f32)
-                                        .w(cw * (e - s) as f32)
-                                        .h(px(LINE_H - 4.))
-                                        .bg(p.accent_tint),
-                                )
-                            })
+                            .children(found.into_iter().map(|s| band(s, p.warn_tint)))
+                            .children(sel_cols.into_iter().map(|s| band(s, p.accent_tint)))
                             .child(StyledText::new(text).with_highlights(hl))
                             .when_some(err_here, |d, (_, _, msg)| {
                                 d.child(
@@ -445,8 +496,10 @@ impl Editor {
                                         .child(msg.clone()),
                                 )
                             })
-                            .when(current && focused && sel_cols.is_none(), |d| {
-                                d.child(div().absolute().top(px(2.)).left(cw * cur_col as f32).w(px(2.)).h(px(LINE_H - 4.)).bg(p.accent))
+                            .when(focused, |d| {
+                                d.children(carets.into_iter().map(|c| {
+                                    div().absolute().top(px(2.)).left(cw * c as f32).w(px(2.)).h(px(LINE_H - 4.)).bg(p.accent)
+                                }))
                             })
                             .when_some(self.completion.as_ref().filter(|_| current), |d, (c, sel)| {
                                 d.child(popup(&p, c, *sel, cw * cur_col.saturating_sub(c.replace) as f32))
@@ -529,6 +582,7 @@ impl Focusable for Editor {
 impl Render for Editor {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = cx.global::<Theme>().0;
+        self.refresh_find(cx);
         let tabs = self.tabs.iter().enumerate().map(|(ix, t)| {
             let on = ix == self.active;
             div()
@@ -598,10 +652,13 @@ impl Render for Editor {
                     ed.edit(cx, |b| b.insert("    "))
                 }
             }))
-            .on_action(cx.listener(|ed, _: &Cancel, _, cx| {
-                ed.completion = None;
-                cx.notify();
-            }))
+            .on_action(cx.listener(|ed, _: &Cancel, w, cx| ed.cancel(w, cx)))
+            .on_action(cx.listener(|ed, _: &SelectNext, _, cx| ed.cursors(cx, Buffer::select_next)))
+            .on_action(cx.listener(|ed, _: &AddCursorAbove, _, cx| ed.cursors(cx, |b| b.add_vertical(false))))
+            .on_action(cx.listener(|ed, _: &AddCursorBelow, _, cx| ed.cursors(cx, |b| b.add_vertical(true))))
+            .on_action(cx.listener(|ed, _: &Find, w, cx| ed.open_find(w, cx)))
+            .on_action(cx.listener(|ed, _: &FindNext, _, cx| ed.find_step(false, cx)))
+            .on_action(cx.listener(|ed, _: &FindPrevious, _, cx| ed.find_step(true, cx)))
             .on_action(cx.listener(|ed, _: &Left, _, cx| ed.edit(cx, |b| b.left(false))))
             .on_action(cx.listener(|ed, _: &Right, _, cx| ed.edit(cx, |b| b.right(false))))
             .on_action(cx.listener(|ed, _: &Up, _, cx| {
@@ -655,6 +712,7 @@ impl Render for Editor {
                     .child(crumb)
                     .when_some(note, |d, n| d.child(div().text_color(p.err).child(n))),
             )
+            .children(self.find_bar(&p, cx))
             .child(
                 div()
                     .relative()
@@ -712,9 +770,15 @@ impl EntityInputHandler for Editor {
 
     fn replace_text_in_range(&mut self, r: Option<Range<usize>>, text: &str, _: &mut Window, cx: &mut Context<Self>) {
         let marked = self.marked.take();
+        // Plain typing goes to every cursor.
+        if r.is_none() && marked.is_none() {
+            return self.edit(cx, |b| b.insert(text));
+        }
+        // ponytail: IME composition and ranged replacements act on the primary cursor only.
+        self.collapse();
         let Some(b) = self.buf() else { return };
         let range = r.map(|r| utf16_to_chars(b, r)).or(marked).or_else(|| b.selection()).unwrap_or(b.cursor..b.cursor);
-        self.edit(cx, |b| b.replace(range, text));
+        self.edit(cx, |b| b.replace(range.clone(), text));
     }
 
     fn replace_and_mark_text_in_range(
@@ -726,11 +790,12 @@ impl EntityInputHandler for Editor {
         cx: &mut Context<Self>,
     ) {
         let marked = self.marked.take();
+        self.collapse();
         let Some(b) = self.buf() else { return };
         let range = r.map(|r| utf16_to_chars(b, r)).or(marked).or_else(|| b.selection()).unwrap_or(b.cursor..b.cursor);
         let n = text.chars().count();
         self.marked = (n > 0).then(|| range.start..range.start + n);
-        self.edit(cx, |b| b.replace(range, text));
+        self.edit(cx, |b| b.replace(range.clone(), text));
     }
 
     // ponytail: no IME candidate-window placement; return the cursor's bounds if that matters.

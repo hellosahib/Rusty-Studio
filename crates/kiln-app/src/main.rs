@@ -7,6 +7,8 @@ mod highlight;
 mod icons;
 mod input;
 mod logring;
+mod script;
+mod search;
 mod services;
 mod theme;
 mod tree;
@@ -20,8 +22,8 @@ use gpui::{App, Bounds, KeyBinding, Menu, MenuItem, OsAction, TitlebarOptions, W
 use crate::services::{Job, Mock};
 use crate::theme::Theme;
 use crate::workspace::{
-    About, Auto, Build, BuildAab, BuildApk, CloseWindow, Debug, Help, Hide, Lint, Minimize, Open, Quit, Resume, Run, SdkManager, Settings, StepInto, StepOut, StepOver, Stop,
-    Sync, Test, ToggleBreakpoint, ToggleRightPanel, ToggleSidebar, Workspace, Zoom, palette_for,
+    About, Auto, Build, BuildAab, BuildApk, CloseWindow, Debug, FindInProject, Help, Hide, Lint, Minimize, Open, Quit, Resume, Run, SdkManager, Settings, StepInto, StepOut,
+    StepOver, Stop, Sync, Test, ToggleBreakpoint, ToggleRightPanel, ToggleSidebar, Workspace, Zoom, palette_for,
 };
 use kiln_android::sdk::Op;
 use kiln_debug::StepKind;
@@ -33,6 +35,11 @@ fn main() {
     let mut expect = None;
     let mut sdk_list = false;
     let mut appearance = None;
+    // Headless editor checks: `--find`, `--search`, `--edit-script`.
+    let mut find = None;
+    let mut query = editor::find::Query::default();
+    let mut search = None;
+    let mut edit_script = None;
     let mut args = std::env::args().skip(1);
     let job = |j: Job, quit: bool, auto: &mut Auto| {
         auto.job = Some(j);
@@ -85,6 +92,11 @@ fn main() {
                     _ => usage(),
                 })
             }
+            "--find" => find = Some((PathBuf::from(value()), value())),
+            "--case" => query.case = true,
+            "--regex" => query.regex = true,
+            "--search" => search = Some(value()),
+            "--edit-script" => edit_script = Some((PathBuf::from(value()), value())),
             "--complete" => auto.complete = Some(parse_pos(&value()).unwrap_or_else(|| usage())),
             "--expect-log" => expect = Some(value()),
             "--mock" => {
@@ -105,17 +117,42 @@ fn main() {
              \x20      [--appearance light|dark]\n\
              \x20      [--debug --break <File.kt>:<line> [--step over|into|out] --expect-hit]\n\
              \x20      [--sdk-list | --sdk-install <package> | --sdk-uninstall <package>] [--sdk-root <dir>]\n\
+             \x20      [--find <file> <text> [--case] [--regex] | --search <text> | --edit-script <file> <script>]\n\
              --build, --build-aab, --test, --lint, --sync, --avds and --frames quit when done, with 0 on success.\n\
              --expect-hit quits after the first hit (and the step), printing frames and locals; 1 if none.\n\
              --sdk-list prints the SDK Manager's rows. --sdk-install/--sdk-uninstall run the command the panel\n\
              shows, against --sdk-root only, and decline every licence (accepting is the dialog's, by hand).\n\
-             --appearance forces the window's light or dark appearance and palette, whatever the system's."
+             --appearance forces the window's light or dark appearance and palette, whatever the system's.\n\
+             --find prints each match's line:col; --search searches --project (or .) and prints the results\n\
+             by file and the time; --edit-script runs editor commands on a copy in memory and prints the\n\
+             text (ops in src/script.rs). None of the three opens a window."
         );
         std::process::exit(2);
     }
     if auto.sdk_op.is_some() && auto.sdk_root.is_none() {
         eprintln!("kiln-app: --sdk-install and --sdk-uninstall need --sdk-root");
         std::process::exit(2);
+    }
+    if let Some((file, text)) = find {
+        query.text = text;
+        std::process::exit(if editor::find::print(&file, &query) { 0 } else { 1 });
+    }
+    if let Some(text) = search {
+        search::print(&project.clone().unwrap_or_else(|| PathBuf::from(".")), &text);
+        return;
+    }
+    if let Some((file, ops)) = edit_script {
+        let mut b = buffer::Buffer::open(&file).unwrap_or_else(|e| {
+            eprintln!("kiln-app: {}: {e}", file.display());
+            std::process::exit(1)
+        });
+        if let Err(e) = script::run(&mut b, &ops) {
+            eprintln!("kiln-app: {e}");
+            std::process::exit(1);
+        }
+        print!("{}", b.rope);
+        eprintln!("kiln-app: cursors {}; {} undo steps", script::describe(&b), b.undo_len());
+        return;
     }
     if sdk_list {
         let root = match auto.sdk_root.clone() {
@@ -161,6 +198,7 @@ fn main() {
             KeyBinding::new("cmd-m", Minimize, None),
             KeyBinding::new("cmd-0", ToggleSidebar, None),
             KeyBinding::new("cmd-alt-0", ToggleRightPanel, None),
+            KeyBinding::new("cmd-shift-f", FindInProject, None),
         ]);
         cx.on_action(|_: &Hide, cx| cx.hide());
         cx.set_menus([
@@ -187,6 +225,15 @@ fn main() {
                 MenuItem::os_action("Copy", editor::Copy, OsAction::Copy),
                 MenuItem::os_action("Paste", editor::Paste, OsAction::Paste),
                 MenuItem::os_action("Select All", editor::SelectAll, OsAction::SelectAll),
+                MenuItem::separator(),
+                MenuItem::action("Find…", editor::Find),
+                MenuItem::action("Find Next", editor::FindNext),
+                MenuItem::action("Find Previous", editor::FindPrevious),
+                MenuItem::action("Find in Project…", FindInProject),
+                MenuItem::separator(),
+                MenuItem::action("Add Next Occurrence", editor::SelectNext),
+                MenuItem::action("Add Cursor Above", editor::AddCursorAbove),
+                MenuItem::action("Add Cursor Below", editor::AddCursorBelow),
             ]),
             Menu::new("View").items([MenuItem::action("Toggle Navigator", ToggleSidebar), MenuItem::action("Toggle Running Devices", ToggleRightPanel)]),
             Menu::new("Product").items([

@@ -1,16 +1,22 @@
-//! A text buffer with one cursor and an optional selection. Positions are char indices.
+//! A text buffer with a primary cursor (and optional selection) plus extra cursors. Positions
+//! are char indices. Every edit goes through [`Buffer::splice`], which logs it for undo; only
+//! undo and redo themselves replay logged edits directly.
+
+mod cursors;
+pub mod undo;
 
 use std::fs;
 use std::io::{self, Write};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
+use std::time::Instant;
 
 use ropey::Rope;
 
+use undo::{Edit, History, Source, Txn};
+
 /// Spec "Limits": refuse files we would not edit sensibly.
 const MAX_BYTES: u64 = 16 << 20;
-/// Undo steps kept per buffer.
-const UNDO_MAX: usize = 1000;
 
 pub struct Buffer {
     pub path: PathBuf,
@@ -21,11 +27,13 @@ pub struct Buffer {
     pub dirty: bool,
     /// Bumped on every text change.
     pub version: u64,
+    /// Extra cursors as (anchor, cursor); equal when nothing is selected.
+    pub others: Vec<(usize, usize)>,
     /// Column kept while moving up and down through shorter lines.
     goal_col: Option<usize>,
-    /// Text and cursor before each edit, and the steps undone since the last edit.
-    undo: Vec<(Rope, usize)>,
-    redo: Vec<(Rope, usize)>,
+    history: History,
+    /// Edits since the current transaction began.
+    log: Vec<Edit>,
 }
 
 impl Buffer {
@@ -42,7 +50,18 @@ impl Buffer {
     }
 
     pub fn from_str(path: &Path, text: &str) -> Self {
-        Self { path: path.to_path_buf(), rope: Rope::from_str(text), cursor: 0, anchor: None, dirty: false, version: 0, goal_col: None, undo: Vec::new(), redo: Vec::new() }
+        Self {
+            path: path.to_path_buf(),
+            rope: Rope::from_str(text),
+            cursor: 0,
+            anchor: None,
+            dirty: false,
+            version: 0,
+            others: Vec::new(),
+            goal_col: None,
+            history: History::default(),
+            log: Vec::new(),
+        }
     }
 
     pub fn name(&self) -> String {
@@ -74,41 +93,82 @@ impl Buffer {
 
     /// Replace the selection (or insert at the cursor).
     pub fn insert(&mut self, s: &str) {
-        let at = match self.selection() {
-            Some(r) => {
-                self.rope.remove(r.clone());
-                r.start
-            }
-            None => self.cursor,
-        };
-        self.rope.insert(at, s);
-        self.cursor = at + s.chars().count();
+        let r = self.selection().unwrap_or(self.cursor..self.cursor);
+        self.splice(r.clone(), s);
+        self.cursor = r.start + s.chars().count();
         self.anchor = None;
         self.goal_col = None;
+    }
+
+    /// The one place the text changes: replace a char range and log the edit for undo.
+    pub fn splice(&mut self, r: Range<usize>, s: &str) {
+        if r.is_empty() && s.is_empty() {
+            return;
+        }
+        let byte = self.rope.char_to_byte(r.start);
+        let old = self.rope.slice(r.clone()).to_string();
+        self.rope.remove(r.clone());
+        self.rope.insert(r.start, s);
+        self.log.push(Edit { byte, old, new: s.to_string() });
         self.changed();
     }
 
-    /// Remember the state from before an edit that changed the text.
-    // ponytail: one step per edit (each keystroke), no grouping; ropes share nodes, so a step
-    // costs little. Group typing runs if single-char undo annoys.
-    pub fn record(&mut self, before: (Rope, usize)) {
-        self.redo.clear();
-        if self.undo.len() == UNDO_MAX {
-            self.undo.remove(0);
+    /// Run a command as one undo step (typing may merge into the previous one). True if the
+    /// text changed.
+    pub fn transact(&mut self, source: Source, now: Instant, f: impl FnOnce(&mut Self)) -> bool {
+        let before = self.sels();
+        self.log.clear();
+        f(self);
+        let edits = std::mem::take(&mut self.log);
+        if edits.is_empty() {
+            return false;
         }
-        self.undo.push(before);
+        self.history.push(Txn::new(edits, before, self.sels(), source, now));
+        true
+    }
+
+    /// A user command run at every cursor, as one undo step.
+    pub fn command(&mut self, now: Instant, f: impl FnMut(&mut Self)) -> bool {
+        self.transact(Source::User, now, |b| b.each(f))
     }
 
     /// Undo one step, or redo one; false when there is none.
     pub fn undo(&mut self, redo: bool) -> bool {
-        let (from, to) = if redo { (&mut self.redo, &mut self.undo) } else { (&mut self.undo, &mut self.redo) };
-        let Some((rope, cursor)) = from.pop() else { return false };
-        to.push((std::mem::replace(&mut self.rope, rope), self.cursor));
-        self.cursor = cursor.min(self.rope.len_chars());
-        self.anchor = None;
+        let Some(t) = self.history.step(redo) else { return false };
+        let (edits, sels) = if redo { (t.edits.clone(), t.sel_after.clone()) } else { (t.inverse(), t.sel_before.clone()) };
+        for e in &edits {
+            let s = self.rope.byte_to_char(e.byte);
+            let end = self.rope.byte_to_char(e.byte + e.old.len());
+            self.rope.remove(s..end);
+            self.rope.insert(s, &e.new);
+        }
+        self.set_sels(&sels);
         self.goal_col = None;
         self.changed();
         true
+    }
+
+    /// Steps that undo can take.
+    pub fn undo_len(&self) -> usize {
+        self.history.len()
+    }
+
+    /// The file changed on disk: take its text as one undoable step (only the changed middle
+    /// is stored).
+    pub fn reload(&mut self, text: &str, now: Instant) {
+        let new: Vec<char> = text.chars().collect();
+        let old_len = self.rope.len_chars();
+        let pre = self.rope.chars().zip(&new).take_while(|(a, b)| a == *b).count();
+        let max_suf = old_len.min(new.len()) - pre;
+        let suf = self.rope.chars_at(old_len).reversed().zip(new.iter().rev()).take(max_suf).take_while(|(a, b)| a == *b).count();
+        if pre == old_len && pre == new.len() {
+            return;
+        }
+        let mid: String = new[pre..new.len() - suf].iter().collect();
+        self.transact(Source::External, now, |b| b.splice(pre..old_len - suf, &mid));
+        let sels: Vec<_> = self.sels().into_iter().map(|(a, c)| (a.min(new.len()), c.min(new.len()))).collect();
+        self.set_sels(&sels);
+        self.dirty = false;
     }
 
     fn changed(&mut self) {
@@ -139,10 +199,9 @@ impl Buffer {
         if self.selection().is_some() {
             self.insert("");
         } else if self.cursor > 0 {
-            self.rope.remove(self.cursor - 1..self.cursor);
+            self.splice(self.cursor - 1..self.cursor, "");
             self.cursor -= 1;
             self.anchor = None;
-            self.changed();
         }
     }
 
@@ -150,9 +209,8 @@ impl Buffer {
         if self.selection().is_some() {
             self.insert("");
         } else if self.cursor < self.rope.len_chars() {
-            self.rope.remove(self.cursor..self.cursor + 1);
+            self.splice(self.cursor..self.cursor + 1, "");
             self.anchor = None;
-            self.changed();
         }
     }
 
@@ -206,6 +264,12 @@ impl Buffer {
         self.move_to(self.rope.line_to_char(line) + self.line_len(line), select);
     }
 
+    /// Char position of a line and column, both clamped.
+    pub fn pos(&self, line: usize, col: usize) -> usize {
+        let line = line.min(self.rope.len_lines().saturating_sub(1));
+        self.rope.line_to_char(line) + col.min(self.line_len(line))
+    }
+
     pub fn set_cursor(&mut self, line: usize, col: usize, select: bool) {
         let line = line.min(self.rope.len_lines().saturating_sub(1));
         self.goal_col = None;
@@ -213,6 +277,7 @@ impl Buffer {
     }
 
     pub fn select_all(&mut self) {
+        self.others.clear();
         self.anchor = Some(0);
         self.cursor = self.rope.len_chars();
     }
@@ -260,24 +325,46 @@ mod tests {
     #[test]
     fn undo_and_redo() {
         let mut b = buf("ab");
-        let edit = |b: &mut Buffer, s: &str| {
-            let before = (b.rope.clone(), b.cursor);
-            b.insert(s);
-            b.record(before);
-        };
-        edit(&mut b, "x");
-        edit(&mut b, "y");
+        let t0 = Instant::now();
+        let edit = |b: &mut Buffer, s: &str, ms: u64| b.transact(Source::User, t0 + std::time::Duration::from_millis(ms), |b| b.insert(s));
+        edit(&mut b, "x", 0);
+        edit(&mut b, "y", 2000);
         assert_eq!(b.rope.to_string(), "xyab");
         assert!(b.undo(false));
         assert_eq!((b.rope.to_string(), b.cursor), ("xab".into(), 1));
         assert!(b.undo(true));
-        assert_eq!(b.rope.to_string(), "xyab");
+        assert_eq!((b.rope.to_string(), b.cursor), ("xyab".into(), 2));
         assert!(b.undo(false) && b.undo(false));
         assert_eq!(b.rope.to_string(), "ab");
         assert!(!b.undo(false));
-        edit(&mut b, "z"); // a new edit drops the redo steps
+        edit(&mut b, "z", 4000); // a new edit drops the redo steps
         assert!(!b.undo(true));
         assert_eq!(b.rope.to_string(), "zab");
+        // Typing within a second is one step; a selection comes back with its text.
+        edit(&mut b, "1", 5100);
+        edit(&mut b, "2", 5200);
+        assert!(b.undo(false));
+        assert_eq!(b.rope.to_string(), "zab");
+        b.select_all();
+        b.transact(Source::User, t0, |b| b.insert("é"));
+        assert!(b.undo(false));
+        assert_eq!((b.rope.to_string(), b.selection()), ("zab".into(), Some(0..3)));
+    }
+
+    #[test]
+    fn reload_is_one_step() {
+        let mut b = buf("fun a() {\n    x\n}\n");
+        b.set_cursor(1, 5, false);
+        b.reload("fun a() {\n    yy\n}\n", Instant::now());
+        assert_eq!(b.rope.to_string(), "fun a() {\n    yy\n}\n");
+        assert!(!b.dirty);
+        b.reload("fun a() {\n    yy\n}\n", Instant::now()); // unchanged: no step
+        assert_eq!(b.undo_len(), 1);
+        assert!(b.undo(false));
+        assert_eq!(b.rope.to_string(), "fun a() {\n    x\n}\n");
+        assert_eq!(b.line_col(), (1, 5));
+        b.reload("", Instant::now());
+        assert_eq!((b.rope.len_chars(), b.cursor), (0, 0));
     }
 
     #[test]
