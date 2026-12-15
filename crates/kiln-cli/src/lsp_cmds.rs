@@ -20,7 +20,7 @@ enum Cmd {
     Status,
     CheckFake,
     Install { name: String, yes: bool },
-    Bench { server: String, file: PathBuf, at: Option<(u32, usize)>, heap: Option<u32> },
+    Bench { server: String, file: PathBuf, at: Option<(u32, usize)>, heap: Option<u32>, shrink: bool },
     FakeServer(Vec<String>),
 }
 
@@ -68,6 +68,7 @@ fn parse(mut a: Vec<String>) -> Result<Cmd, String> {
     }
     let yes = take_flag(&mut a, "--yes");
     let is_fake = take_flag(&mut a, "--fake");
+    let shrink = take_flag(&mut a, "--shrink-heap");
     let at = match take_opt(&mut a, "--at")? {
         None => None,
         Some(s) => {
@@ -91,14 +92,14 @@ fn parse(mut a: Vec<String>) -> Result<Cmd, String> {
         ["check"] if is_fake => Cmd::CheckFake,
         ["check"] => return Err("only `lsp check --fake` exists so far".into()),
         ["install", name] => Cmd::Install { name: name.to_string(), yes },
-        ["bench", server, file] => Cmd::Bench { server: server.to_string(), file: file.into(), at, heap },
+        ["bench", server, file] => Cmd::Bench { server: server.to_string(), file: file.into(), at, heap, shrink },
         _ => return Err(format!("unknown command `lsp {}`", pos.join(" "))),
     };
     if yes && !matches!(cmd, Cmd::Install { .. }) {
         return Err("--yes only applies to `lsp install`".into());
     }
-    if (at.is_some() || heap.is_some()) && !matches!(cmd, Cmd::Bench { .. }) {
-        return Err("--at and --heap only apply to `lsp bench`".into());
+    if (at.is_some() || heap.is_some() || shrink) && !matches!(cmd, Cmd::Bench { .. }) {
+        return Err("--at, --heap and --shrink-heap only apply to `lsp bench`".into());
     }
     Ok(cmd)
 }
@@ -115,7 +116,7 @@ fn run(cmd: Cmd, root: &Path) -> anyhow::Result<bool> {
         Cmd::Status => status(root),
         Cmd::CheckFake => check_fake(),
         Cmd::Install { name, yes } => install(&name, yes),
-        Cmd::Bench { server, file, at, heap } => bench(&server, &file, at, heap, root),
+        Cmd::Bench { server, file, at, heap, shrink } => bench(&server, &file, at, heap, shrink, root),
         Cmd::FakeServer(_) => unreachable!("handled in dispatch"),
     }
 }
@@ -266,7 +267,7 @@ fn bench_pos(text: &str, at: Option<(u32, usize)>) -> Option<Pos> {
 }
 
 /// Cold start to first diagnostics, 3 hovers, 3 completions, settled memory, then shutdown.
-fn bench(name: &str, file: &Path, at: Option<(u32, usize)>, heap: Option<u32>, root: &Path) -> anyhow::Result<bool> {
+fn bench(name: &str, file: &Path, at: Option<(u32, usize)>, heap: Option<u32>, shrink_heap: bool, root: &Path) -> anyhow::Result<bool> {
     let server = Server::from_name(name).with_context(|| format!("unknown server `{name}` (jdtls, kotlin-lsp)"))?;
     let file = file.canonicalize().with_context(|| format!("{}", file.display()))?;
     let text = std::fs::read_to_string(&file)?;
@@ -276,7 +277,7 @@ fn bench(name: &str, file: &Path, at: Option<(u32, usize)>, heap: Option<u32>, r
     if let Some(j) = &java {
         println!("model feed: {} source root(s), {} jar(s)", j.source_paths.len(), j.libraries.len());
     }
-    let launch = servers::Launch { heap_mb: heap, java, trigger: Some(file.clone()) };
+    let launch = servers::Launch { heap_mb: heap, java, trigger: Some(file.clone()), shrink_heap };
     let spec = servers::spec_with(server, root, &servers::servers_dir(), (&jdk, major), &launch)?;
     let heap_arg = spec.args.iter().chain(spec.env.iter().map(|(_, v)| v)).find(|a| a.contains("-Xmx")).cloned();
     println!("{} on {}  at {}:{}  heap {}", name, file.display(), pos.line + 1, pos.character + 1, heap_arg.as_deref().unwrap_or("server default"));
@@ -367,12 +368,13 @@ mod tests {
         assert!(p("lsp status --yes").is_err());
         assert_eq!(
             p("lsp bench jdtls A.java --at 3:7"),
-            Ok(Cmd::Bench { server: "jdtls".into(), file: "A.java".into(), at: Some((3, 7)), heap: None })
+            Ok(Cmd::Bench { server: "jdtls".into(), file: "A.java".into(), at: Some((3, 7)), heap: None, shrink: false })
         );
         assert!(p("lsp bench jdtls A.java --at 0:1").is_err());
         assert!(matches!(p("lsp bench kotlin-lsp A.kt --heap 0"), Ok(Cmd::Bench { heap: Some(0), .. })));
         assert!(p("lsp bench kotlin-lsp A.kt --heap 1g").is_err());
         assert!(p("lsp status --heap 1").is_err());
+        assert!(matches!(p("lsp bench kotlin-lsp A.kt --shrink-heap"), Ok(Cmd::Bench { shrink: true, .. })));
         assert_eq!(p("lsp fake-server s.json"), Ok(Cmd::FakeServer(vec!["s.json".into()])));
     }
 

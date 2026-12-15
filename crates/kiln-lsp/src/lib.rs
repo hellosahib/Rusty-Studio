@@ -192,6 +192,7 @@ pub struct Client {
     stopped: bool,
     /// Import daemons found under this server before it was asked to exit.
     imports: Vec<u32>,
+    started: Instant,
 }
 
 /// Main classes of the daemons a server's own Gradle import starts (kotlin-lsp, jdtls).
@@ -203,6 +204,9 @@ const IMPORT_DAEMONS: [(&str, Kind); 2] = [
 /// Per ledger: how many servers are running, and the import daemons adopted from stopped ones,
 /// kept while a running server may reuse them.
 static IMPORTS: Mutex<BTreeMap<PathBuf, (usize, Vec<u32>)>> = Mutex::new(BTreeMap::new());
+
+/// The last `$/progress` from any server of this process: imports report through it.
+static PROGRESS_AT: Mutex<Option<Instant>> = Mutex::new(None);
 
 const INIT_TIMEOUT: Duration = Duration::from_secs(60);
 /// Spec "Stop ladders": LSP shutdown 3 s, exit 2 s, then SIGTERM to the group 3 s, SIGKILL.
@@ -284,6 +288,7 @@ impl Client {
             capabilities: Value::Null,
             stopped: false,
             imports: Vec::new(),
+            started: Instant::now(),
         };
         IMPORTS.lock().unwrap().entry(client.sup.ledger_path().to_path_buf()).or_default().0 += 1;
         let root_uri = file_uri(root);
@@ -431,6 +436,42 @@ impl Client {
         gone
     }
 
+    /// Stop the Gradle and Kotlin daemons this server's import started (its descendants), and
+    /// those kept from stopped servers, once imports have been quiet for `quiet`: this server
+    /// started and every server of this process reported `$/progress` longer ago than that, no
+    /// gradlew of the ledger runs (a build may be on the daemon), and the daemon has no client
+    /// connected (a build or import from elsewhere). A daemon it merely reused is no descendant
+    /// and is left alone. The next import or build starts a daemon cold. Returns the pids stopped.
+    pub fn stop_idle_imports(&mut self, quiet: Duration) -> Vec<u32> {
+        let recent = |t: Instant| t.elapsed() < quiet;
+        if recent(self.started) || PROGRESS_AT.lock().unwrap().is_some_and(recent) {
+            return Vec::new();
+        }
+        let mut pids: Vec<(u32, Kind)> = kiln_proc::descendants(self.pid)
+            .into_iter()
+            .filter_map(|pid| IMPORT_DAEMONS.iter().find(|(main, _)| kiln_proc::has_arg(pid, main)).map(|(_, k)| (pid, *k)))
+            .collect();
+        let held = IMPORTS.lock().unwrap().get(self.sup.ledger_path()).map(|(_, d)| d.clone()).unwrap_or_default();
+        pids.extend(held.into_iter().map(|p| (p, Kind::GradleDaemon)));
+        if pids.is_empty() || self.sup.entries().iter().any(|e| e.kind == Kind::Gradle) {
+            return Vec::new();
+        }
+        let mut stopped = Vec::new();
+        for (pid, kind) in pids {
+            if connected(pid) {
+                continue;
+            }
+            let known = self.sup.entries().iter().any(|e| e.pid == pid);
+            if (known || self.sup.adopt(kind, pid).is_ok()) && self.sup.stop(pid, TERM_LADDER) {
+                stopped.push(pid);
+            }
+        }
+        if let Some((_, held)) = IMPORTS.lock().unwrap().get_mut(self.sup.ledger_path()) {
+            held.retain(|p| !stopped.contains(p));
+        }
+        stopped
+    }
+
     /// A server's Gradle import starts daemons that Gradle detaches from the server's process
     /// group, so the group's stop misses them, and once the server exits they belong to launchd.
     /// While it runs they are ours by parentage (D5): record them in the ledger (so `rusty
@@ -460,6 +501,15 @@ impl Drop for Client {
             self.kill();
         }
     }
+}
+
+/// Whether `pid` has an established TCP connection: a Gradle daemon has one while a client
+/// (gradlew, an IDE's import) is connected, and none while idle. Unknown counts as connected.
+/// ponytail: spawns lsof; libproc's socket fd info would avoid the process if this runs often.
+fn connected(pid: u32) -> bool {
+    let out = Command::new("lsof").args(["-nP", "-a", "-p", &pid.to_string(), "-iTCP", "-sTCP:ESTABLISHED"]).output();
+    // lsof exits 1 when nothing matches.
+    out.map_or(true, |o| !String::from_utf8_lossy(&o.stdout).trim().is_empty())
 }
 
 fn client_capabilities() -> Value {
@@ -527,7 +577,10 @@ fn route(shared: &Shared, settings: &Value, events: &Sender<Event>, msg: &Value)
                         .map_or(Vec::new(), |d| d.iter().map(diagnostic).collect()),
                 },
                 "window/logMessage" | "window/showMessage" => log_event(params),
-                "$/progress" => Event::Progress { token: params["token"].clone(), value: params["value"].clone() },
+                "$/progress" => {
+                    *PROGRESS_AT.lock().unwrap() = Some(Instant::now());
+                    Event::Progress { token: params["token"].clone(), value: params["value"].clone() }
+                }
                 _ => Event::Notification { method: method.to_string(), params: params.clone() },
             };
             let _ = events.send(ev);

@@ -169,7 +169,8 @@ impl Workspace {
                 live.then_some((h, w.focused_at))
             })
             .collect();
-        for h in crate::lsp::evict(live) {
+        let cap = cx.try_global::<crate::settings::Settings>().map_or(2, |s| s.lsp_live_windows);
+        for h in crate::lsp::evict(live, cap) {
             let _ = h.update(cx, |w, _, cx| {
                 if let Some(ed) = &w.editor {
                     ed.update(cx, |ed, _| ed.lsp.as_mut().map(crate::lsp::Lsp::stop_all));

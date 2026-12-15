@@ -23,6 +23,14 @@ pub struct Settings {
     pub lsp_idle_minutes: u32,
     /// kotlin-lsp's -Xmx in MB.
     pub kotlin_lsp_heap_mb: u32,
+    /// kotlin-lsp hands idle heap back to the OS (G1 periodic collections, tighter free ratios).
+    pub kotlin_lsp_shrink_heap: bool,
+    /// Stop the Gradle daemons a language server's import started once imports have been quiet
+    /// for 30 s; the next import or build starts one cold.
+    pub lsp_stop_import_daemons: bool,
+    /// Windows whose language servers may run at once (D12's cap): 2 (the focused window and
+    /// one more) or 1 (the focused window only).
+    pub lsp_live_windows: usize,
     /// Save every changed file when the window loses focus.
     pub autosave: bool,
     /// Lines the terminal keeps above the screen, 100 to 100,000.
@@ -44,6 +52,9 @@ impl Default for Settings {
             theme: "auto".into(),
             lsp_idle_minutes: 15,
             kotlin_lsp_heap_mb: 1536,
+            kotlin_lsp_shrink_heap: false,
+            lsp_stop_import_daemons: false,
+            lsp_live_windows: 2,
             autosave: false,
             terminal_scrollback: 5000,
             terminal_option_as_meta: false,
@@ -61,6 +72,7 @@ impl Settings {
         self.tab_width = self.tab_width.clamp(1, 8);
         self.lsp_idle_minutes = self.lsp_idle_minutes.max(1);
         self.kotlin_lsp_heap_mb = self.kotlin_lsp_heap_mb.clamp(256, 16384);
+        self.lsp_live_windows = self.lsp_live_windows.clamp(1, 2);
         self.terminal_scrollback = self.terminal_scrollback.clamp(100, 100_000);
         if !["auto", "grpc", "screencap"].contains(&self.emulator_stream.as_str()) {
             self.emulator_stream = "auto".into();
@@ -199,6 +211,8 @@ mod tests {
         assert_eq!((s.values.terminal_scrollback, s.values.terminal_option_as_meta), (100, false));
         assert_eq!(Settings::parse("{\"emulator_stream\": \"grpc\"}").unwrap().emulator_stream, "grpc");
         assert_eq!(Settings::parse("{\"emulator_stream\": \"vnc\"}").unwrap().emulator_stream, "auto");
+        assert_eq!(Settings::parse("{\"lsp_live_windows\": 5}").unwrap().lsp_live_windows, 2);
+        assert_eq!(Settings::parse("{\"lsp_live_windows\": 0}").unwrap().lsp_live_windows, 1);
         // Invalid JSON keeps the last good values and reports the line.
         fs::write(&path, "{\n  \"tab_width\": 3,\n  \"font_size\": oops\n}").unwrap();
         assert!(s.reload());
