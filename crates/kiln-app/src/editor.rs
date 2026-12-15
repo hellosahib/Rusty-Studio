@@ -1,6 +1,8 @@
 //! The editor card: tabs, breadcrumb, the find bar and the code view over [`Buffer`].
 
+pub mod diff;
 pub mod find;
+mod intel;
 
 use std::cell::Cell;
 use std::ops::Range;
@@ -29,7 +31,7 @@ actions!(
     [
         Backspace, Delete, Newline, Indent, Left, Right, Up, Down, SelectLeft, SelectRight, SelectUp, SelectDown, Home,
         End, SelectHome, SelectEnd, SelectAll, Save, Copy, Cut, Paste, Cancel, Undo, Redo, SelectNext, AddCursorAbove,
-        AddCursorBelow, Find, FindNext, FindPrevious
+        AddCursorBelow, Find, FindNext, FindPrevious, Complete, GoToDefinition
     ]
 );
 
@@ -75,6 +77,8 @@ pub fn bindings() -> Vec<gpui::KeyBinding> {
         K::new("cmd-z", Undo, c),
         K::new("cmd-shift-z", Redo, c),
         K::new("escape", Cancel, c),
+        K::new("ctrl-space", Complete, c),
+        K::new("f12", GoToDefinition, c),
     ]
 }
 
@@ -115,6 +119,18 @@ pub struct Editor {
     pub breakpoints: Vec<(PathBuf, usize, Mark)>,
     /// Where the debugger is paused: file, 0-based line.
     pub exec: Option<(PathBuf, usize)>,
+    /// Language servers for .kt and .java tabs, once the project's services are up.
+    pub lsp: Option<crate::lsp::Lsp>,
+    /// The last LSP completion reply, which the popup narrows as the prefix grows.
+    lsp_items: Vec<xmlcomplete::Item>,
+    /// Typing asks for completion once this passes.
+    complete_due: Option<Instant>,
+    /// Where the mouse rests (line, col) and since when, for hover.
+    rest: Option<(usize, usize, Instant)>,
+    /// The hover popup: file, line, col, text.
+    hover: Option<(PathBuf, usize, usize, String)>,
+    /// A proposed change (MCP show_diff), shown read-only in place of the code until Esc.
+    diff: Option<diff::DiffView>,
 }
 
 /// Emitted after a file is written.
@@ -147,6 +163,12 @@ impl Editor {
             completion: None,
             breakpoints: Vec::new(),
             exec: None,
+            lsp: None,
+            lsp_items: Vec::new(),
+            complete_due: None,
+            rest: None,
+            hover: None,
+            diff: None,
         }
     }
 
@@ -201,6 +223,12 @@ impl Editor {
         self.active = ix;
         self.marked = None;
         self.completion = None;
+        self.hover = None;
+        self.diff = None;
+        // An open by the user attaches the file's language server (starting it if need be).
+        if let Some(l) = &mut self.lsp {
+            l.want(path);
+        }
         if let Some((line, col)) = pos {
             self.tabs[ix].buf.collapse();
             self.tabs[ix].buf.set_cursor(line, col, false);
@@ -232,6 +260,9 @@ impl Editor {
         self.note = None;
         // Typing in XML opens or narrows the popup; moving the cursor closes it.
         self.completion = if changed && self.active_is_xml() { self.completions().map(|c| (c, 0)) } else { None };
+        if changed {
+            self.lsp_typed();
+        }
         cx.notify();
     }
 
@@ -271,7 +302,8 @@ impl Editor {
 
     /// Esc: close the completion popup, else the find bar, else drop the extra cursors.
     fn cancel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.completion.take().is_none() {
+        self.complete_due = None;
+        if self.completion.take().is_none() && self.hover.take().is_none() && self.diff.take().is_none() {
             if self.find.as_ref().is_some_and(|f| f.open) {
                 self.close_find(window, cx);
             } else if let Some(t) = self.tabs.get_mut(self.active) {
@@ -291,11 +323,16 @@ impl Editor {
 
     /// Save every changed tab (before a build).
     pub fn save_all(&mut self, cx: &mut Context<Self>) {
+        let mut saved = Vec::new();
         for t in self.tabs.iter_mut().filter(|t| t.buf.dirty) {
             match t.buf.save() {
-                Ok(()) => cx.emit(Saved(t.buf.path.clone())),
+                Ok(()) => saved.push(t.buf.path.clone()),
                 Err(e) => self.note = Some(format!("Save failed: {e}")),
             }
+        }
+        for p in saved {
+            self.lsp_saved(&p);
+            cx.emit(Saved(p));
         }
     }
 
@@ -313,8 +350,10 @@ impl Editor {
         let Some(tab) = self.tabs.get_mut(self.active) else { return };
         self.note = match tab.buf.save() {
             Ok(()) => {
-                eprintln!("kiln-app: saved {}", tab.buf.path.display());
-                cx.emit(Saved(tab.buf.path.clone()));
+                let path = tab.buf.path.clone();
+                eprintln!("kiln-app: saved {}", path.display());
+                self.lsp_saved(&path);
+                cx.emit(Saved(path));
                 None
             }
             Err(e) => Some(format!("Save failed: {e}")),
@@ -370,9 +409,18 @@ impl Editor {
                 b.select_word();
             }
         });
+        if e.modifiers.platform {
+            self.definition(cx);
+        }
     }
 
     fn mouse_move(&mut self, ix: usize, e: &MouseMoveEvent, cx: &mut Context<Self>) {
+        let (line, col) = self.row_col(ix, e.position.x);
+        let had = self.hover.is_some();
+        self.mouse_rest(line, col.saturating_sub(1), e.modifiers.platform);
+        if had && self.hover.is_none() {
+            cx.notify();
+        }
         if !self.dragging || e.pressed_button != Some(MouseButton::Left) {
             self.dragging = false;
             return;
@@ -428,6 +476,8 @@ impl Editor {
                 let line_start = b.rope.line_to_char(ix);
                 let found = find::spans_on_line(matches, line_start, line_start + text.chars().count());
                 let (sel_cols, carets) = b.marks_on_line(ix);
+                let squiggles = self.squiggles(&p, ix, &text);
+                let hover = self.hover_on(ix, cw);
                 let band = |(s, e): (usize, usize), color| {
                     div().absolute().top(px(2.)).left(cw * s as f32).w(cw * (e - s) as f32).h(px(LINE_H - 4.)).bg(color)
                 };
@@ -488,6 +538,9 @@ impl Editor {
                             .text_color(p.text)
                             .children(found.into_iter().map(|s| band(s, p.warn_tint)))
                             .children(sel_cols.into_iter().map(|s| band(s, p.accent_tint)))
+                            .children(squiggles.into_iter().map(|((s, e), color)| {
+                                div().absolute().top(px(LINE_H - 5.)).left(cw * s as f32).w(cw * (e - s) as f32).h(px(2.)).bg(color)
+                            }))
                             .child(StyledText::new(text).with_highlights(hl))
                             .when_some(err_here, |d, (_, _, msg)| {
                                 d.child(
@@ -510,7 +563,8 @@ impl Editor {
                             })
                             .when_some(self.completion.as_ref().filter(|_| current), |d, (c, sel)| {
                                 d.child(popup(&p, c, *sel, cw * cur_col.saturating_sub(c.replace) as f32))
-                            }),
+                            })
+                            .when_some(hover.filter(|_| self.completion.is_none()), |d, (t, x)| d.child(intel::hover_popup(&p, &t, x))),
                     )
                     .into_any_element()
             })
@@ -626,7 +680,7 @@ impl Render for Editor {
                 })
         });
         let lines = self.buf().map(|b| b.rope.len_lines()).unwrap_or(0);
-        let crumb = self.breadcrumb();
+        let crumb = self.diff_title().unwrap_or_else(|| self.breadcrumb());
         let note = self.note.clone();
         let origin = self.origin.clone();
         let entity = cx.entity();
@@ -660,6 +714,8 @@ impl Render for Editor {
                 }
             }))
             .on_action(cx.listener(|ed, _: &Cancel, w, cx| ed.cancel(w, cx)))
+            .on_action(cx.listener(|ed, _: &Complete, _, cx| ed.complete_now(cx)))
+            .on_action(cx.listener(|ed, _: &GoToDefinition, _, cx| ed.definition(cx)))
             .on_action(cx.listener(|ed, _: &SelectNext, _, cx| ed.cursors(cx, Buffer::select_next)))
             .on_action(cx.listener(|ed, _: &AddCursorAbove, _, cx| ed.cursors(cx, |b| b.add_vertical(false))))
             .on_action(cx.listener(|ed, _: &AddCursorBelow, _, cx| ed.cursors(cx, |b| b.add_vertical(true))))
@@ -729,12 +785,19 @@ impl Render for Editor {
                     .text_size(px(13.))
                     .line_height(px(LINE_H))
                     .cursor_text()
-                    .child(
-                        uniform_list("code", lines, cx.processor(|ed, range, window, cx| ed.rows(range, window, cx)))
-                            .track_scroll(&self.scroll)
-                            .py(px(10.))
-                            .size_full(),
-                    )
+                    .map(|d| match &self.diff {
+                        Some(v) => d.child(
+                            uniform_list("diff", v.rows.len(), cx.processor(|ed, range, _, cx| ed.diff_rows(range, &cx.global::<Theme>().0)))
+                                .py(px(10.))
+                                .size_full(),
+                        ),
+                        None => d.child(
+                            uniform_list("code", lines, cx.processor(|ed, range, window, cx| ed.rows(range, window, cx)))
+                                .track_scroll(&self.scroll)
+                                .py(px(10.))
+                                .size_full(),
+                        ),
+                    })
                     .child(
                         canvas(
                             move |bounds, _, _| origin.set(bounds.origin),

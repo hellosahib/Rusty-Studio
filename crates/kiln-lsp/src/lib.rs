@@ -35,6 +35,8 @@ pub struct ServerSpec {
     pub env: Vec<(String, String)>,
     pub initialization_options: Value,
     pub settings: Value,
+    /// The folder to open instead of the project (jdtls opens a project Kiln generates).
+    pub root: Option<PathBuf>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -200,6 +202,7 @@ impl Client {
     /// Spawn the server through the supervisor (`Kind::LanguageServer`, so the ledger owns its
     /// pid), then run initialize / initialized for `root`.
     pub fn start(spec: ServerSpec, root: &Path, sup: Arc<Supervisor>) -> anyhow::Result<Client> {
+        let root = spec.root.as_deref().unwrap_or(root);
         let mut cmd = Command::new(&spec.program);
         cmd.args(&spec.args)
             .envs(spec.env.iter().map(|(k, v)| (k, v)))
@@ -504,7 +507,8 @@ fn section(settings: &Value, section: &str) -> Value {
         .unwrap_or(Value::Null)
 }
 
-fn position_params(uri: &str, pos: Pos) -> Value {
+/// `{textDocument, position}`, the params of hover, completion and definition.
+pub fn position_params(uri: &str, pos: Pos) -> Value {
     json!({"textDocument": {"uri": uri}, "position": pos_json(pos)})
 }
 
@@ -538,8 +542,8 @@ fn diagnostic(v: &Value) -> Diagnostic {
     }
 }
 
-/// MarkupContent, MarkedString, or an array of MarkedStrings.
-fn hover_text(v: &Value) -> Option<String> {
+/// A hover reply: MarkupContent, MarkedString, or an array of MarkedStrings.
+pub fn hover_text(v: &Value) -> Option<String> {
     fn marked(m: &Value) -> Option<String> {
         match m {
             Value::String(s) => Some(s.clone()),
@@ -560,8 +564,8 @@ fn hover_text(v: &Value) -> Option<String> {
     (!text.trim().is_empty()).then_some(text)
 }
 
-/// CompletionItem[] or CompletionList.
-fn completion_items(v: &Value) -> Vec<CompletionItem> {
+/// A completion reply: CompletionItem[] or CompletionList.
+pub fn completion_items(v: &Value) -> Vec<CompletionItem> {
     let items = v.as_array().or_else(|| v["items"].as_array()).map_or(&[][..], |a| a);
     items
         .iter()
@@ -578,8 +582,8 @@ fn completion_items(v: &Value) -> Vec<CompletionItem> {
         .collect()
 }
 
-/// Location, Location[] or LocationLink[].
-fn locations(v: &Value) -> Vec<Location> {
+/// A definition reply: Location, Location[] or LocationLink[].
+pub fn locations(v: &Value) -> Vec<Location> {
     let one = |l: &Value| {
         let uri = l.get("targetUri").or(l.get("uri"))?.as_str()?.to_string();
         let r = l.get("targetSelectionRange").or(l.get("range"))?;

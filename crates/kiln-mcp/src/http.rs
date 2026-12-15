@@ -40,11 +40,20 @@ impl HttpServer {
     }
 
     pub fn start_with(ctx: Arc<Ctx>, allow: crate::Allow) -> anyhow::Result<Self> {
+        Self::start_handler(Arc::new(move |m| crate::handle_with(&ctx, allow, m)))
+    }
+
+    /// The app's server: `ui` runs open_file and show_diff in its window.
+    pub fn start_with_ui(ctx: Arc<Ctx>, allow: crate::Allow, ui: crate::Ui) -> anyhow::Result<Self> {
+        Self::start_handler(Arc::new(move |m| crate::handle_ui(&ctx, allow, m, &ui)))
+    }
+
+    fn start_handler(handler: Handler) -> anyhow::Result<Self> {
         let path = mcp_json_path();
         if let Some(pid) = live_owner(&path) {
             anyhow::bail!("another Kiln MCP server (pid {pid}) owns {}", path.display());
         }
-        let mut server = serve_http_with(Arc::new(move |m| crate::handle_with(&ctx, allow, m)))?;
+        let mut server = serve_http_with(handler)?;
         let pid = std::process::id();
         let info = json!({
             "port": server.addr.port(),

@@ -11,6 +11,7 @@ use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
+use kiln_lsp::{Change, Pos};
 use ropey::Rope;
 
 use undo::{Edit, History, Source, Txn};
@@ -34,6 +35,9 @@ pub struct Buffer {
     history: History,
     /// Edits since the current transaction began.
     log: Vec<Edit>,
+    /// Edits not yet sent to a language server, as LSP ranges taken just before each edit
+    /// applied, so they replay in order. None while no server follows this buffer.
+    lsp: Option<Vec<Change>>,
 }
 
 impl Buffer {
@@ -61,6 +65,7 @@ impl Buffer {
             goal_col: None,
             history: History::default(),
             log: Vec::new(),
+            lsp: None,
         }
     }
 
@@ -107,6 +112,7 @@ impl Buffer {
         }
         let byte = self.rope.char_to_byte(r.start);
         let old = self.rope.slice(r.clone()).to_string();
+        self.record(r.clone(), s);
         self.rope.remove(r.clone());
         self.rope.insert(r.start, s);
         self.log.push(Edit { byte, old, new: s.to_string() });
@@ -139,6 +145,7 @@ impl Buffer {
         for e in &edits {
             let s = self.rope.byte_to_char(e.byte);
             let end = self.rope.byte_to_char(e.byte + e.old.len());
+            self.record(s..end, &e.new);
             self.rope.remove(s..end);
             self.rope.insert(s, &e.new);
         }
@@ -171,6 +178,30 @@ impl Buffer {
         self.set_sels(&sels);
         self.history.mark_saved();
         self.dirty = false;
+    }
+
+    /// Start (or restart) logging edits for a language server; the server has the text as of now.
+    pub fn track_changes(&mut self) {
+        self.lsp = Some(Vec::new());
+    }
+
+    /// The edits since the last call, for `didChange`; empty when untracked.
+    pub fn take_changes(&mut self) -> Vec<Change> {
+        self.lsp.as_mut().map(std::mem::take).unwrap_or_default()
+    }
+
+    /// LSP position of a char index: line and UTF-16 column.
+    pub fn lsp_pos(&self, c: usize) -> Pos {
+        let line = self.rope.char_to_line(c);
+        let col = self.rope.char_to_utf16_cu(c) - self.rope.char_to_utf16_cu(self.rope.line_to_char(line));
+        Pos { line: line as u32, character: col as u32 }
+    }
+
+    fn record(&mut self, r: Range<usize>, new: &str) {
+        if self.lsp.is_some() {
+            let c = Change::new(self.lsp_pos(r.start), self.lsp_pos(r.end), new);
+            self.lsp.get_or_insert_default().push(c);
+        }
     }
 
     fn changed(&mut self) {
@@ -450,6 +481,52 @@ mod tests {
         b.replace(0..1, "X");
         assert_eq!(b.rope.to_string(), "Xb");
         assert_eq!(b.cursor, 1);
+    }
+
+    /// Replay LSP changes on a String, as a server would: UTF-16 positions, in order.
+    fn replay(text: &str, changes: &[Change]) -> String {
+        let mut t = text.to_string();
+        let byte = |t: &str, p: Pos| {
+            let start: usize = t.split_inclusive('\n').take(p.line as usize).map(str::len).sum();
+            let mut u = 0;
+            let line = &t[start..];
+            start + line.char_indices().find(|(_, c)| { let at = u >= p.character as usize; u += c.len_utf16(); at }).map_or(line.len(), |(i, _)| i)
+        };
+        for c in changes {
+            let r = c.range.expect("incremental");
+            let (s, e) = (byte(&t, r.start), byte(&t, r.end));
+            t.replace_range(s..e, &c.text);
+        }
+        t
+    }
+
+    #[test]
+    fn lsp_changes_replay() {
+        let text = "a😀b\nxy😀z\n€end\n";
+        let mut b = buf(text);
+        b.track_changes();
+        let t0 = Instant::now();
+        // Three cursors, one after an emoji on each line: typing and a backspace at each.
+        let starts = [2, 7, 10];
+        b.set_sels(&starts.map(|c| (c, c)));
+        b.command(t0, |b| b.insert("é"));
+        b.command(t0, |b| b.insert("\n"));
+        b.command(t0, Buffer::backspace);
+        b.command(t0, Buffer::backspace);
+        let c1 = b.take_changes();
+        assert!(c1.len() >= 9, "{c1:?}");
+        assert_eq!(replay(text, &c1), b.rope.to_string());
+        // Undo and redo bypass splice but must still be logged.
+        let before = b.rope.to_string();
+        assert!(b.undo(false) && b.undo(false) && b.undo(true));
+        assert_eq!(replay(&before, &b.take_changes()), b.rope.to_string());
+        // A reload is one change of the differing middle.
+        let before = b.rope.to_string();
+        b.reload("fresh 😀\n", t0);
+        assert_eq!(replay(&before, &b.take_changes()), "fresh 😀\n");
+        assert!(buf("q").take_changes().is_empty(), "untracked");
+        assert_eq!(b.lsp_pos(b.rope.len_chars()), Pos { line: 1, character: 0 });
+        assert_eq!(buf("x😀y").lsp_pos(2), Pos { line: 0, character: 3 });
     }
 
     #[test]

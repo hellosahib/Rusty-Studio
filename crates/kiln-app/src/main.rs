@@ -7,6 +7,7 @@ mod highlight;
 mod icons;
 mod input;
 mod logring;
+mod lsp;
 mod recent;
 mod script;
 mod search;
@@ -41,7 +42,12 @@ fn main() {
     let mut query = editor::find::Query::default();
     let mut search = None;
     let mut edit_script = None;
+    let (mut lsp_check, mut lsp_fake) = (None, None);
     let mut args = std::env::args().skip(1);
+    // The scripted LSP server, for the hub's tests and `--lsp-fake`.
+    if std::env::args().nth(1).as_deref() == Some("--fake-lsp") {
+        std::process::exit(kiln_lsp::fake::main(args.skip(1)));
+    }
     let job = |j: Job, quit: bool, auto: &mut Auto| {
         auto.job = Some(j);
         auto.quit_when_done = quit;
@@ -100,6 +106,8 @@ fn main() {
             "--edit-script" => edit_script = Some((PathBuf::from(value()), value())),
             "--complete" => auto.complete = Some(parse_pos(&value()).unwrap_or_else(|| usage())),
             "--expect-log" => expect = Some(value()),
+            "--lsp-check" => lsp_check = Some(parse_pos(&value()).unwrap_or_else(|| usage())),
+            "--lsp-fake" => lsp_fake = Some(PathBuf::from(value())),
             "--new-project-sheet" => auto.new_sheet = true,
             "--create-project" => {
                 auto.create_project = Some(std::path::absolute(value()).unwrap_or_else(|_| usage()));
@@ -129,6 +137,7 @@ fn main() {
              \x20      [--debug --break <File.kt>:<line> [--step over|into|out] --expect-hit]\n\
              \x20      [--sdk-list | --sdk-install <package> | --sdk-uninstall <package>] [--sdk-root <dir>]\n\
              \x20      [--find <file> <text> [--case] [--regex] | --search <text> | --edit-script <file> <script>]\n\
+             \x20      [--lsp-check <file>:<line>:<col> [--lsp-fake <script.json>]]\n\
              \x20      [--new-project-sheet | --create-project <dir>] [--template compose|views|none] [--recent]\n\
              --build, --build-aab, --test, --lint, --sync, --avds and --frames quit when done, with 0 on success.\n\
              --expect-hit quits after the first hit (and the step), printing frames and locals; 1 if none.\n\
@@ -140,7 +149,10 @@ fn main() {
              text (ops in src/script.rs). None of the three opens a window.\n\
              --new-project-sheet opens the New Project sheet and prints its state; --create-project fills it\n\
              for <dir>, presses Create, then opens and syncs the project and quits (0 on success).\n\
-             --recent prints the start screen's recent projects and exits."
+             --recent prints the start screen's recent projects and exits.\n\
+             --lsp-check starts the file's language server for --project (or .), prints the first diagnostics,\n\
+             hover and completion there with timings, stops it and checks its pid is gone; no window.\n\
+             --lsp-fake runs the check against kiln-lsp's scripted fake server instead."
         );
         std::process::exit(2);
     }
@@ -151,6 +163,12 @@ fn main() {
     if let Some((file, text)) = find {
         query.text = text;
         std::process::exit(if editor::find::print(&file, &query) { 0 } else { 1 });
+    }
+    if let Some((file, line, col)) = lsp_check {
+        let root = project.clone().unwrap_or_else(|| PathBuf::from("."));
+        let root = root.canonicalize().unwrap_or(root);
+        let file = if file.is_absolute() { file } else { root.join(file) };
+        std::process::exit(lsp::check(&root, &file, (line, col), lsp_fake));
     }
     if let Some(text) = search {
         search::print(&project.clone().unwrap_or_else(|| PathBuf::from(".")), &text);
