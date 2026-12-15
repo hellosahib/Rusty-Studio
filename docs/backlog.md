@@ -9,21 +9,24 @@ holds the open items in detail.
 
 ## Queued (owner-approved), after multi-project and G2
 
-- **Light Compose previews.** Owner (2026-12-15): "Yes, light previews". The spec keeps Compose
-  preview after v3; this pulls a light form forward. On save of a Kotlin file with `@Preview`
-  functions, run the Android CLI's `android --no-metrics preview` out of process and show the
-  PNGs in the right panel: static images only, a picker when a file has several previews, and the
-  last good render with a "stale" or error note when a render fails. The render process runs only
-  while rendering, is in the ledger and is stopped by pid; no resident JVM, no layoutlib inside
-  Rusty Studio.
-  First a feasibility check, reported before building: does `android preview` exist in the
-  installed CLI and what it needs (a build, AGP or Compose versions); whether it works offline on
-  a `rusty new --template compose` project; cold and warm render time and peak memory of its
-  process family; any downloads (anything beyond sample builds goes to the owner first). No
-  decompiling, no javap. If it isn't viable, stop and report the options: no hosted layoutlib.
-  **Feasibility: viable** (report "D13 feasibility"): works on a plain `@Preview` without the
-  screenshot plugin; 5–9 s per render after an edit, about 400 MB only while rendering; one
-  295 MB download already done; pass Rusty Studio's JDK so it shares the Gradle daemon.
+## Compose previews (D13)
+
+- Not seen on screen yet: the Preview tab, the picker, the banner, a stale image with its error,
+  the "Download renderer" button.
+- A later render can start a second Gradle daemon instead of reusing the first; only the first
+  becomes the project's daemon, the second stays in the ledger to Gradle's 3-hour idle stop.
+- A Kotlin daemon started by a reused Gradle daemon is not the CLI's descendant, so it is not
+  recorded.
+- FQN scan gaps: previews in a companion object are skipped; nested classes (`Outer.Inner`) not
+  checked against the CLI; custom multi-preview annotations not named `Preview…` are missed; a
+  multi-image preview shows its first image only.
+- Any version's preview pack counts as the renderer being present; renders have no timeout.
+
+## Flaky tests
+
+- kiln-android `logcat::live_binary_matches_text` runs whenever a device is online and compares
+  two logcat reads taken a moment apart; it failed once during the D13 merge's run (a device was
+  briefly attached) and passed on rerun.
 
 ## Waiting on the owner
 

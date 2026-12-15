@@ -38,16 +38,13 @@ Each line: what, the merge commit, how it was verified. Android features by ID a
 | Running Devices over emulator gRPC (`kiln-emu`), screencap fallback | 7f46edf, 1605d48, 6e9b01c | tests; live emulator test; seen on screen except a real drag |
 | Rename: the app is Rusty Studio, the CLI and MCP server `rusty` (D11) | 3217a4a, b96ee07, 7bea12e | tests; seen on screen (menus, window title, start screen, About, Dock, Running Devices, CLI) |
 | Many projects open at once: one window per project, routing, per-window shutdown, restore, live language-server cap (D12) | 2f6abaa (branch 198ed3c–3ebc7b4) | 390 tests; live run with 2 and 5 copies; budgets in report "Many projects"; seen on screen (second window, focus instead of duplicate, Window menu, per-window index, close stops only its children) |
+| Light Compose previews (D13): Preview tab, the shown preview only, cached image first with an "Updating preview" banner, 10 MB image cache | a6596d4 (branch 6a576d5–8793eaa) | 403 tests; fake-CLI and gpui tests; live render through `Services::preview` (10–11 s under load); not yet seen on screen |
 | Release workflow: manual run creates the tag and release with the DMG | 0822305 | YAML and scripts checked locally; never run on GitHub (not pushed) |
 
 Gate status: G0 measured (2 ms key budget missed), G1 measured, G5 met on fixtures, G6 passed,
 G2 passed (34% less family footprint at 5 projects with the cap; report "G2, many projects").
 
 ## In progress
-
-**D13, light Compose previews**, by a slice agent in its own worktree (branch named in the
-agent's report); brief: [briefs/compose-preview.md](briefs/compose-preview.md). The lead reviews and
-merges; then the review session checks it on screen.
 
 **Memory levers MVP** (owner: "Give all 5 to an agent, do an MVP and see how much we can save
 without affecting functionality or usability of the app"), by a second slice agent in its own
@@ -80,17 +77,14 @@ For whatever slice is in flight, with its worktree `<wt>` and agent id `<id>`:
 - Android Studio and its daemons.
 
 **Last good commit** means the newest main commit whose full checks passed (workspace tests,
-clippy, Rusty Studio.app build). Docs-only commits on top of it don't change that. Now: `5c8101b` (import daemons stopped with the
-last server; 392 tests and clippy passed, Rusty Studio.app built, checked live).
+clippy, Rusty Studio.app build). Docs-only commits on top of it don't change that. Now: `2f4ffca` (D13 merged; 403 tests and clippy
+passed, one flaky live logcat test passed on rerun; Rusty Studio.app built).
 
 ## Pending, in order
 
-1. **Light Compose previews** (D13, owner: "Yes, light previews"): feasibility check of
-   `android --no-metrics preview` first, reported before building. Full scope in
-   [backlog.md](backlog.md), "Queued".
-2. **Waiting on the owner:** a Developer ID Application certificate and notary profile (the DMG
+1. **Waiting on the owner:** a Developer ID Application certificate and notary profile (the DMG
    is ad hoc signed until then); the "Allow for This Session" scope.
-3. **At the end:** update README, architecture.md, android-scope.md and report.md; stop any
+2. **At the end:** update README, architecture.md, android-scope.md and report.md; stop any
    emulator and daemons Rusty Studio started, by pid; remove adb forwards; a final `pgrep` sweep;
    rebuild the DMG.
 
