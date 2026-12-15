@@ -46,11 +46,11 @@ pub struct Options {
 
 /// `~/Library/Caches/kiln/index`.
 /// A package completion leaves out: the JDK's own (`jdk.*`, `sun.*`, `com.sun.*`, which a
-/// server running on a full JDK offers beside Android's) and an `internal` package of Android,
-/// AndroidX or Kotlin libraries. A project's own `…internal` package is not one of these.
+/// server running on a full JDK offers beside Android's) and any `internal` package. Callers keep
+/// the project's own (the index hides library classes only).
 pub fn hidden_package(pkg: &str) -> bool {
     let under = |p: &str| pkg == p || pkg.strip_prefix(p).is_some_and(|r| r.starts_with('.'));
-    under("jdk") || under("sun") || under("com.sun") || (pkg.split('.').any(|s| s == "internal") && ["androidx", "android", "com.android", "kotlin", "kotlinx"].iter().any(|p| under(p)))
+    under("jdk") || under("sun") || under("com.sun") || pkg.split('.').any(|s| s == "internal")
 }
 
 pub fn default_cache_dir() -> PathBuf {

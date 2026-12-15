@@ -124,10 +124,10 @@ fn completion_ranks_exact_prefix_hump_and_project_first() {
     assert!(ix.complete("MainLib", 5, true).is_empty(), "project only");
     assert!(ix.complete("", 5, false).is_empty());
     assert!(ix.complete("MainHidden", 5, false).is_empty(), "a JDK-internal library class");
-    for p in ["jdk.javadoc.internal.doclets", "sun.misc", "com.sun.tools", "androidx.compose.material3.internal", "kotlin.internal"] {
+    for p in ["jdk.javadoc.internal.doclets", "sun.misc", "com.sun.tools", "androidx.compose.material3.internal", "kotlin.internal", "okhttp3.internal.http"] {
         assert!(crate::hidden_package(p), "{p}");
     }
-    for p in ["org.w3c.dom", "android.widget", "androidx.compose.material3", "com.example.internal", "jdkx.a", "sunny"] {
+    for p in ["org.w3c.dom", "android.widget", "androidx.compose.material3", "a.internalized", "jdkx.a", "sunny"] {
         assert!(!crate::hidden_package(p), "{p}");
     }
     // What the file imports leads its tier: a library class past project ones, one of two

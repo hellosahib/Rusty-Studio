@@ -82,8 +82,9 @@ holds the open items in detail.
   through those bursts (Lsp::answers); seen on screen (673c28b), members after `.` too. The
   server's own order put `Context.TEXT_*` constants above Compose `Text`; the popup now ranks
   names the file imports, then the typed case's prefix, first; seen on screen (e5428e6).
-- Unseen on screen: completion hides `jdk.*`, `sun.*`, `com.sun.*` and the `internal` packages
-  of androidx, android, kotlin and kotlinx, in the index and in kotlin-lsp's list (c119f07); index
+- Unseen on screen: completion hides `jdk.*`, `sun.*`, `com.sun.*` and any `internal` package
+  (library classes in the index; in kotlin-lsp's list all but the open file's own root, e.g.
+  `com.example`), c119f07 and the commit after d78f1e9; index
   suggestions show Kotlin source signatures from `@kotlin.Metadata`, e.g. `Text(text: String,
   modifier: Modifier = ..., color: Color = ...)`, not the descriptor's `long`. Property getters
   and setters (a value-class setter still reads `long`), enum `values()` and annotation members
