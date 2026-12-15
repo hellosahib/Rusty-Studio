@@ -36,7 +36,8 @@ pub fn login_shell(vars: &[(String, String)], root: &Path, mut cmd: impl FnMut(&
 pub struct Session {
     pub pid: u32,
     master: File,
-    sup: Arc<Supervisor>,
+    /// Taken by the stop, so it runs once.
+    sup: Option<Arc<Supervisor>>,
 }
 
 impl Session {
@@ -108,11 +109,19 @@ impl Session {
             drop(t);
             wake();
         })?;
-        Ok(Session { pid, master, sup })
+        Ok(Session { pid, master, sup: Some(sup) })
     }
 
     pub fn write(&self, bytes: &[u8]) {
         let _ = (&self.master).write_all(bytes);
+    }
+
+    /// Stop the shell now, on this thread: quit, where a thread could be cut short by exit.
+    /// Takes milliseconds for a shell that honours SIGHUP.
+    pub fn hang_up(&mut self) {
+        if let Some(sup) = self.sup.take() {
+            sup.stop(self.pid, LADDER);
+        }
     }
 
     pub fn resize(&self, cols: u16, rows: u16) {
@@ -123,11 +132,13 @@ impl Session {
 }
 
 impl Drop for Session {
-    /// SIGHUP the shell's group, SIGKILL after 3 s, off the caller's thread. On quit the
-    /// supervisor's own shutdown runs beside it and waits for both.
+    /// SIGHUP the shell's group, SIGKILL after 3 s, off the caller's thread (closing or
+    /// switching a project). Quit calls `hang_up` first.
     fn drop(&mut self) {
-        let (sup, pid) = (self.sup.clone(), self.pid);
-        thread::spawn(move || sup.stop(pid, LADDER));
+        if let Some(sup) = self.sup.take() {
+            let pid = self.pid;
+            thread::spawn(move || sup.stop(pid, LADDER));
+        }
     }
 }
 
@@ -258,8 +269,11 @@ mod tests {
             c
         });
         let term = Arc::new(Mutex::new(Term::new(120, 30, 5000)));
-        let s = Session::start(cmd, 120, 30, term, sup("zsh"), || {}).unwrap();
+        let mut s = Session::start(cmd, 120, 30, term, sup("zsh"), || {}).unwrap();
         thread::sleep(Duration::from_secs(3));
         println!("login shell rss {:.1} MB", kiln_proc::rss(s.pid).unwrap_or(0) as f64 / 1048576.);
+        let t0 = Instant::now();
+        s.hang_up();
+        println!("hang-up took {:?}", t0.elapsed());
     }
 }

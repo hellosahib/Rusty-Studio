@@ -101,6 +101,13 @@ impl TerminalView {
         cx.notify();
     }
 
+    /// Quit: stop the shell before the app exits (see `Session::hang_up`).
+    pub fn hang_up(&mut self) {
+        if let Some(s) = &mut self.session {
+            s.hang_up();
+        }
+    }
+
     fn lock(&self) -> std::sync::MutexGuard<'_, Term> {
         self.term.lock().unwrap_or_else(|e| e.into_inner())
     }

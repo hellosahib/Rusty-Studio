@@ -295,6 +295,12 @@ impl Workspace {
                 w.apply_prefs(cx);
             }),
             cx.on_app_quit(|w, cx| {
+                // SIGHUP the shell first: the supervisor's shutdown (the language servers' too,
+                // which stops every non-daemon entry of this process) sends SIGTERM, which a
+                // login shell ignores, and waits about 3 s for SIGKILL.
+                if let Some(t) = &w.terminal {
+                    t.update(cx, |t, _| t.hang_up());
+                }
                 if let Some(e) = &w.editor {
                     e.update(cx, |ed, _| ed.lsp.as_mut().map(crate::lsp::Lsp::shutdown));
                 }
@@ -2218,7 +2224,9 @@ impl Render for Workspace {
         // With nothing focused (welcome screen) or the editor hidden behind the SDK pane, gpui
         // dispatches menu actions to the window root only, above this view's listeners.
         let editor_hidden = self.sdk.open && self.editor.as_ref().is_some_and(|e| e.focus_handle(cx).contains_focused(window, cx));
-        if window.focused(cx).is_none() || editor_hidden {
+        // The same for a terminal whose tab was switched away (a click, or ⌘B from it).
+        let terminal_hidden = self.pane != Pane::Terminal && self.terminal.as_ref().is_some_and(|t| t.focus_handle(cx).contains_focused(window, cx));
+        if window.focused(cx).is_none() || editor_hidden || terminal_hidden {
             window.focus(&self.focus, cx);
         }
         let root = div()
@@ -2523,6 +2531,37 @@ mod tests {
         assert_eq!(device_label(&dev("emulator-5558", model, Some("Other_Tablet")), &avds), "Other Tablet, API 35");
         assert_eq!(device_label(&dev("emulator-5560", model, None), &avds), "sdk gphone64 arm64, API 35");
         assert_eq!(device_label(&dev("R5CT1", None, None), &[]), "R5CT1");
+    }
+
+    /// ⌘B from the terminal reaches Build, and the terminal, hidden by the Build tab, gives the
+    /// keys back to the window.
+    #[gpui::test]
+    fn terminal_keys_and_hidden_focus(cx: &mut gpui::TestAppContext) {
+        let root = std::env::temp_dir().join(format!("kiln-app-term-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("settings.gradle.kts"), "rootProject.name = \"r\"\n").unwrap();
+        cx.update(|cx| {
+            cx.set_global(Theme(Palette::light()));
+            cx.bind_keys([gpui::KeyBinding::new("cmd-b", Build, None)]);
+            cx.bind_keys(crate::terminal::bindings());
+        });
+        let (w, vcx) = cx.add_window_view(|window, cx| Workspace::new(Some(root.clone()), Auto::default(), Some(Mock::Ok), None, window, cx));
+        vcx.run_until_parked();
+        let t = w.update_in(vcx, |w, window, cx| {
+            let t = cx.new(|cx| crate::terminal::TerminalView::new(None, 100, 13., false, cx));
+            (w.terminal, w.pane) = (Some(t.clone()), Pane::Terminal);
+            w.show_terminal(window, cx);
+            t
+        });
+        vcx.run_until_parked();
+        vcx.simulate_keystrokes("x cmd-b");
+        assert_eq!(t.read_with(vcx, |t, _| t.sent.clone()), b"x");
+        assert!(w.read_with(vcx, |w, _| w.job == Job::Build && w.pane == Pane::Build));
+        vcx.run_until_parked();
+        assert!(!vcx.update(|window, cx| t.focus_handle(cx).contains_focused(window, cx)), "focus stayed on the hidden terminal");
+        vcx.simulate_keystrokes("y");
+        assert_eq!(t.read_with(vcx, |t, _| t.sent.clone()), b"x");
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[gpui::test]
