@@ -49,7 +49,7 @@ is given), **todo**, **deferred** (the spec puts it after v3 or rules it out).
 | C5 | Signing wizard | Writes a `signingConfig`; keystore through `keytool` | built (`kiln signing init`: keytool keystore, `signingConfigs` patch for Kotlin and Groovy DSL; signed release verified with apksigner; password only via env) |
 | C6 | Dependencies view | `VariantDependencies` through a `ModelBuilderParameter` | built (`kiln deps [--runtime]`: VariantDependencies through a proxy `ModelBuilderParameter` from the init script; conflicts `a -> b` from Gradle's resolution result). Reaches AGP's builder through a Gradle internal wrapper field; tried on AGP 8.13 / Gradle 9.0 only |
 | C7 | Rust SDK and AVD writers | Replace `sdkmanager` / `avdmanager` | built (zip installer with repository checksum, licence hashes; Rust AVD writer). Temp roots only; Rust-written AVDs never booted |
-| C8 | Running Devices | Embedded device screen; spec: gRPC `streamScreenshot` | built: Running Devices from `screencap` frames (3.9 fps) with click-to-tap, plus `android device hub` button. Click-to-tap only unit-tested; see question Q1 |
+| C8 | Running Devices | Embedded device screen; spec: gRPC `streamScreenshot` | built: emulator gRPC frames and input (`kiln-emu`, about 18 fps animating, 150 ms key to frame) for Kiln-started emulators with a token, `screencap` fallback otherwise; Back, Home, Overview; taps seen on screen, a real-pointer drag not yet (report "Q1, Running Devices") |
 | C9 | Resource index | Own `res/values` index for XML intelligence | built (`res::ResIndex`, used by XML completion) |
 
 ## v3
@@ -59,15 +59,15 @@ work, not here.
 
 ## Deferred by the spec
 
-Apply Changes (after v3), Compose Live Edit (not planned), Compose and XML preview, profilers,
+Apply Changes (after v3), Compose Live Edit (not planned), full Compose and XML preview (a light
+form, PNGs from `android preview`, is queued by the owner), profilers,
 App Inspection, Layout and Database Inspector (non-goals), Firebase and Play integrations.
 
 ## Questions for the owner
 
-- **Q1. Embedded emulator timing and transport.** The command contract puts the embedded display
-  in v2, while the roadmap keeps the embedded emulator until after v3. gRPC also needs an async
-  runtime, which D2 avoided. Default: a Running Devices view built from `screencap` frames over adb,
-  with no gRPC; gRPC waits for your call.
+- **Q1. Embedded emulator timing and transport. Decided by the owner: gRPC if faster; it is.**
+  Running Devices streams over the emulator's gRPC (`kiln-emu`, the one crate with tokio, D2
+  exception), with `screencap` as the fallback.
 - **Q2. NDK and C++** (clangd, LLDB) has no release in the spec. Default: not built.
 - **Q3. Which tool installs SDK packages.** The brief prefers the Android CLI, but its 1.1 jar
   writes licence files itself, with no per-licence prompt, against the spec's "licences shown

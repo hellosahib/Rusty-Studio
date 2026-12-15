@@ -4,7 +4,8 @@ Open work found while building v1: bugs, gaps and checks not done yet. Each item
 wrong or missing and, where known, the way to fix it. Remove an item when its fix is on main
 (name the commit in the commit message); add new ones as they are found.
 
-In progress elsewhere, not listed here: many projects open at once, then the G2 measurement.
+What is in progress and the order of the queue are in [worktasks.md](worktasks.md); this file
+holds the open items in detail.
 
 ## Queued (owner-approved), after multi-project and G2
 
