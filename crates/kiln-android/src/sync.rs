@@ -180,12 +180,12 @@ impl State {
     }
 }
 
-/// What a build file looked like when a sync started.
+/// What a build file looked like when a sync started: its bytes, not its mtime (something
+/// rewrites build files' mtimes by nanoseconds with the same bytes, which Gradle reads the same).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Stamp {
     /// Relative to the project root.
     pub path: String,
-    pub mtime_ns: u64,
     pub hash: u64,
 }
 
@@ -250,18 +250,8 @@ pub fn stamps(root: &Path) -> Vec<Stamp> {
             if !wanted {
                 continue;
             }
-            let mtime_ns = e
-                .metadata()
-                .and_then(|m| m.modified())
-                .ok()
-                .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-                .map_or(0, |d| d.as_nanos() as u64);
             let hash = fs::read(&path).map_or(0, |b| fnv1a(&b));
-            out.push(Stamp {
-                path: rel,
-                mtime_ns,
-                hash,
-            });
+            out.push(Stamp { path: rel, hash });
         }
     }
     out.sort_by(|a, b| a.path.cmp(&b.path));
@@ -1027,13 +1017,21 @@ mod tests {
         save(&root, &saved).unwrap();
         assert_eq!(state(&root).0, State::Synced);
 
-        // Same bytes, new mtime (touch): stale.
+        // Same bytes, new mtime (touch, or a rewrite by nanoseconds): still synced.
         let f = fs::File::options()
             .write(true)
             .open(root.join("app/build.gradle.kts"))
             .unwrap();
-        f.set_modified(SystemTime::now() + std::time::Duration::from_secs(5))
+        f.set_modified(SystemTime::now() + std::time::Duration::from_nanos(29))
             .unwrap();
+        assert_eq!(state(&root).0, State::Synced);
+        // A saved model from before carries mtimes too; it still loads.
+        let old = fs::read_to_string(root.join(".kiln/model.json")).unwrap().replace("\"hash\"", "\"mtime_ns\":1,\"hash\"");
+        assert!(old.contains("mtime_ns"));
+        fs::write(root.join(".kiln/model.json"), old).unwrap();
+        assert_eq!(state(&root).0, State::Synced);
+        // New bytes: stale.
+        fs::write(root.join("app/build.gradle.kts"), "plugins { }").unwrap();
         assert_eq!(state(&root).0, State::Stale);
         assert!(state(&root).0.needs_sync());
 
