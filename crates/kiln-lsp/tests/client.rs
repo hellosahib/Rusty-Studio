@@ -198,3 +198,36 @@ fn hung_server_is_stopped_by_the_ladder() {
     assert!(sup.entries().is_empty());
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A server's Gradle import starts a daemon in a process group of its own, which the server's
+/// stop (its group) misses. The client records it in the ledger, keeps it while another server
+/// of the ledger runs (that one's import may reuse it), and stops it with the last server.
+#[test]
+fn import_daemons_stop_with_the_last_server() {
+    let (dir, sup, spec) = setup("imports", &fake::demo_script());
+    // sh starts the "daemon" (its own process group, like Gradle's), then execs the fake server.
+    let daemon = r#"perl -e 'setpgrp(0,0); exec {"/bin/sh"} "sh", "-c", "sleep 60; :", "org.gradle.launcher.daemon.bootstrap.GradleDaemon"' & exec "$0" "$@""#;
+    let mut args = vec!["-c".to_string(), daemon.to_string(), spec.program.to_string_lossy().into_owned()];
+    args.extend(spec.args.clone());
+    let importing = ServerSpec { program: "/bin/sh".into(), args, ..spec.clone() };
+    let a = Client::start(importing, &dir, sup.clone()).unwrap();
+    let b = Client::start(spec, &dir, sup.clone()).unwrap();
+    let mut found = Vec::new();
+    for _ in 0..250 {
+        found = kiln_proc::descendants(a.pid()).into_iter().filter(|&p| kiln_proc::has_arg(p, "org.gradle.launcher.daemon.bootstrap.GradleDaemon")).collect();
+        if !found.is_empty() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let [d] = found[..] else { panic!("the fake import daemon: {found:?}") };
+
+    assert!(a.shutdown());
+    let entry = sup.entries().into_iter().find(|e| e.pid == d).expect("the daemon is in the ledger");
+    assert_eq!(entry.kind, kiln_proc::Kind::GradleDaemon);
+    assert!(kiln_proc::start_time(d).is_some(), "kept while another server may reuse it");
+
+    assert!(b.shutdown());
+    assert!(kiln_proc::start_time(d).is_none(), "stopped with the last server");
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -14,7 +14,7 @@ use std::io::{self, Write};
 use std::mem::{MaybeUninit, size_of};
 use std::os::fd::AsRawFd;
 use std::os::unix::process::CommandExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -193,6 +193,11 @@ impl Supervisor {
     /// A child of this process is reaped with `waitpid`, so its `Child::wait` will then fail.
     pub fn stop(&self, pid: u32, ladder: &[(Signal, Duration)]) -> bool {
         self.stop_by(pid, ladder, None)
+    }
+
+    /// The ledger file this supervisor records into.
+    pub fn ledger_path(&self) -> &Path {
+        &self.ledger
     }
 
     /// Live entries, in spawn order.
@@ -385,6 +390,27 @@ pub fn start_time(pid: u32) -> Option<u64> {
 }
 
 const SZOMB: u32 = 5; // exited, waiting to be reaped
+
+/// Live processes descended from `root` (children, theirs, and so on), by parent pid. One whose
+/// parent already exited belongs to launchd and is not found.
+pub fn descendants(root: u32) -> Vec<u32> {
+    let parents: Vec<(u32, u32)> = all_pids().into_iter().filter_map(|p| Some((p, bsdinfo(p)?.pbi_ppid))).collect();
+    let (mut out, mut todo) = (Vec::new(), vec![root]);
+    while let Some(p) = todo.pop() {
+        for &(c, parent) in &parents {
+            if parent == p && c != p && !out.contains(&c) {
+                out.push(c);
+                todo.push(c);
+            }
+        }
+    }
+    out
+}
+
+/// Whether one of `pid`'s arguments after argv[0] is exactly `arg` (a JVM main class, say).
+pub fn has_arg(pid: u32, arg: &str) -> bool {
+    argv(pid).is_some_and(|a| a.iter().skip(1).any(|s| s == arg))
+}
 
 fn start_of(i: &libc::proc_bsdinfo) -> u64 {
     i.pbi_start_tvsec * 1_000_000 + i.pbi_start_tvusec

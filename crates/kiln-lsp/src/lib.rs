@@ -6,7 +6,7 @@
 //!
 //! Positions are LSP positions: 0-based lines and UTF-16 columns (see [`utf16_col`]).
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -190,7 +190,19 @@ pub struct Client {
     /// The server's `capabilities` from its initialize reply.
     pub capabilities: Value,
     stopped: bool,
+    /// Import daemons found under this server before it was asked to exit.
+    imports: Vec<u32>,
 }
+
+/// Main classes of the daemons a server's own Gradle import starts (kotlin-lsp, jdtls).
+const IMPORT_DAEMONS: [(&str, Kind); 2] = [
+    ("org.gradle.launcher.daemon.bootstrap.GradleDaemon", Kind::GradleDaemon),
+    ("org.jetbrains.kotlin.daemon.KotlinCompileDaemon", Kind::KotlinDaemon),
+];
+
+/// Per ledger: how many servers are running, and the import daemons adopted from stopped ones,
+/// kept while a running server may reuse them.
+static IMPORTS: Mutex<BTreeMap<PathBuf, (usize, Vec<u32>)>> = Mutex::new(BTreeMap::new());
 
 const INIT_TIMEOUT: Duration = Duration::from_secs(60);
 /// Spec "Stop ladders": LSP shutdown 3 s, exit 2 s, then SIGTERM to the group 3 s, SIGKILL.
@@ -271,7 +283,9 @@ impl Client {
             stderr: tail,
             capabilities: Value::Null,
             stopped: false,
+            imports: Vec::new(),
         };
+        IMPORTS.lock().unwrap().entry(client.sup.ledger_path().to_path_buf()).or_default().0 += 1;
         let root_uri = file_uri(root);
         let name = root.file_name().map_or("root".into(), |n| n.to_string_lossy().into_owned());
         let init = client
@@ -389,6 +403,7 @@ impl Client {
     /// shutdown (3 s), exit, wait 2 s, then the supervisor's SIGTERM/SIGKILL ladder by pid.
     /// Returns whether the process is gone.
     pub fn shutdown(mut self) -> bool {
+        self.adopt_imports();
         let _ = self.request("shutdown", Value::Null).wait(SHUTDOWN_TIMEOUT);
         self.notify("exit", Value::Null);
         let deadline = Instant::now() + EXIT_TIMEOUT;
@@ -401,9 +416,40 @@ impl Client {
 
     fn kill(&mut self) -> bool {
         self.stopped = true;
-        // ponytail: only the group led by pid is signalled; a launcher that leaves it would
-        // need descendant tracking.
-        self.sup.stop(self.pid, TERM_LADDER)
+        self.adopt_imports();
+        let gone = self.sup.stop(self.pid, TERM_LADDER);
+        let idle = {
+            let mut all = IMPORTS.lock().unwrap();
+            let (running, daemons) = all.entry(self.sup.ledger_path().to_path_buf()).or_default();
+            *running = running.saturating_sub(1);
+            daemons.append(&mut self.imports);
+            if *running == 0 { std::mem::take(daemons) } else { Vec::new() }
+        };
+        for pid in idle {
+            self.sup.stop(pid, TERM_LADDER);
+        }
+        gone
+    }
+
+    /// A server's Gradle import starts daemons that Gradle detaches from the server's process
+    /// group, so the group's stop misses them, and once the server exits they belong to launchd.
+    /// While it runs they are ours by parentage (D5): record them in the ledger (so `rusty
+    /// daemons` lists them) and stop them when the ledger's last server stops, since until then
+    /// another server's import may reuse them.
+    /// ponytail: a server that crashes takes its daemons' parentage with it; they then live to
+    /// Gradle's own idle timeout (3 h).
+    fn adopt_imports(&mut self) {
+        if !self.imports.is_empty() {
+            return;
+        }
+        for pid in kiln_proc::descendants(self.pid) {
+            let kind = IMPORT_DAEMONS.iter().find(|(main, _)| kiln_proc::has_arg(pid, main)).map(|(_, k)| *k);
+            if let Some(kind) = kind
+                && self.sup.adopt(kind, pid).is_ok()
+            {
+                self.imports.push(pid);
+            }
+        }
     }
 }
 

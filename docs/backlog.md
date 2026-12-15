@@ -80,16 +80,10 @@ holds the open items in detail.
 - Focus-driven server starts (and the cap stopping a third window's) can only be checked
   reliably with real clicks or full-screen control: under background control the app never
   becomes active, so no window reports focus. One earlier run passed while the app was active.
-- **Leak:** the Gradle daemons kotlin-lsp's own import starts are not in the ledger and outlive
-  the server and the app's quit (seen: pid 34240, `-Xmx4g`, parent 1, after a visual check). The
-  cap and idle stop make this worse, since each restart can import again. Fix: before stopping a
-  kotlin-lsp, adopt its child Gradle and Kotlin daemons into the ledger, and stop them with the
-  window unless another window builds on them. Seen in every G2 run: one import daemon (about 540 MB footprint)
-  per first window, parent 1 after the quit.
-  One such daemon (no idle timeout of ours, so Gradle's 3-hour default) served 48 imports
-  across two app sessions, three server stops and two quits. Fix options: record daemons that
-  appear in `~/.gradle/daemon/<v>/` during a server's import; give kotlin-lsp's Gradle a short
-  idle timeout; stop them when the last kotlin-lsp exits.
+- Import daemons (kotlin-lsp's and jdtls's own Gradle import) are now adopted before their
+  server stops and stopped with the app's last server. Left open: a server that crashes loses
+  them (they live to Gradle's 3-hour idle stop), and a compatible Android Studio build could be
+  using one when it is stopped.
 - The cap's two live servers can exceed 2 GB on real projects: multi's kotlin-lsp reached
   1.40 GB RSS once indexed, hello's 528–821 MB (visual check, warm cache). A per-server heap cap
   or a one-server cap for low-memory Macs may be worth a setting.
