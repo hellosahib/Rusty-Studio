@@ -44,7 +44,7 @@ fn instance_and_mcp_forwarding() {
 
     let out = kiln(&home, &["instance"], "");
     assert_eq!(out.status.code(), Some(1));
-    assert_eq!(String::from_utf8_lossy(&out.stdout), "no Kiln instance running\n");
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "no Rusty Studio instance running\n");
 
     let dir = home.join("Library/Application Support/Kiln");
     let Instance::Primary(l) = Instance::acquire_in(&dir).unwrap() else { panic!() };
@@ -55,7 +55,7 @@ fn instance_and_mcp_forwarding() {
     let out = kiln(&home, &["instance"], "");
     let text = String::from_utf8_lossy(&out.stdout);
     assert!(out.status.success(), "{text}");
-    assert!(text.starts_with(&format!("Kiln instance: pid {}, ping ", std::process::id())), "{text}");
+    assert!(text.starts_with(&format!("Rusty Studio instance: pid {}, ping ", std::process::id())), "{text}");
 
     let input = [
         json!({"jsonrpc": "2.0", "id": 1, "method": "ping"}),

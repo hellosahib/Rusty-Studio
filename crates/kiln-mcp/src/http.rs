@@ -52,7 +52,7 @@ impl HttpServer {
     fn start_handler(handler: Handler) -> anyhow::Result<Self> {
         let path = mcp_json_path();
         if let Some(pid) = live_owner(&path) {
-            anyhow::bail!("another Kiln MCP server (pid {pid}) owns {}", path.display());
+            anyhow::bail!("another Rusty Studio MCP server (pid {pid}) owns {}", path.display());
         }
         let mut server = serve_http_with(handler)?;
         let pid = std::process::id();

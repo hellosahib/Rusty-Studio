@@ -398,7 +398,7 @@ pub fn run(
         }
     };
     let init =
-        kiln_trace::install_init_script(&cache_dir()).context("writing the Kiln init script")?;
+        kiln_trace::install_init_script(&cache_dir()).context("writing the Rusty Studio init script")?;
     let log = log_path(root);
     fs::create_dir_all(log.parent().unwrap())?;
     let mut log_file = std::io::BufWriter::new(fs::File::create(&log)?);
@@ -722,7 +722,7 @@ pub fn gradlew(ctx: &Ctx) -> anyhow::Result<PathBuf> {
 
 fn no_wrapper_message(root: &Path, installs: &[(PathBuf, String)]) -> String {
     let mut m = format!(
-        "{} has no gradlew, and Kiln never writes a Gradle wrapper on its own. Either:\n",
+        "{} has no gradlew, and Rusty Studio never writes a Gradle wrapper on its own. Either:\n",
         root.display()
     );
     if installs.is_empty() {

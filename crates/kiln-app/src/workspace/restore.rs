@@ -195,7 +195,7 @@ impl Workspace {
                         .flex()
                         .flex_col()
                         .gap(px(4.))
-                        .child(div().font_weight(FontWeight::SEMIBOLD).child("Kiln didn't quit cleanly. Unsaved changes were kept for:"))
+                        .child(div().font_weight(FontWeight::SEMIBOLD).child("Rusty Studio didn't quit cleanly. Unsaved changes were kept for:"))
                         .children(self.recovered.iter().enumerate().map(|(ix, e)| {
                             let name = e.path.strip_prefix(&root).unwrap_or(&e.path).display().to_string();
                             div()

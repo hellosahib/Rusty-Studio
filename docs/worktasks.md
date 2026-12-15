@@ -1,4 +1,4 @@
-# Work tasks: where Kiln stands, and how to resume
+# Work tasks: where Rusty Studio stands, and how to resume
 
 Read [AGENTS.md](../AGENTS.md) first: the rules, build commands and conventions are there.
 
@@ -58,7 +58,7 @@ G2 not yet run cleanly (early figures in report "G2, early").
   shared server if the numbers hold", else a live cap (focused project plus one more, LRU).
   State: measured by the agent (probe `crates/kiln-lsp/examples/multiroot.rs` in the worktree,
   fixtures ha, hb, mc, nd, he), **not yet in report.md or decisions.md**; the agent has been asked
-  to record it as D11 on its branch. Read from its log, provisional:
+  to record it as D12 on its branch (D11 is the rename). Read from its log, provisional:
   - One kotlin-lsp, folders added one by one: footprint 695 MB with one folder, 731 MB with five
     (RSS 565–1,076 MB, varying with GC). Removing four folders freed nothing (764 MB).
   - Completion was isolated per folder. Go-to-definition worked only in the first folder; every
@@ -78,13 +78,12 @@ G2 not yet run cleanly (early figures in report "G2, early").
   `pointed` mock field, and the branch's per-window code). The agent does not rebase; the lead
   merges.
 - **Owner, 2026-12-15:** "Wait for the full measurements, then decide." The agent runs the missing
-  cells next, ahead of more phase 2 work, and records them as D11 "awaiting the owner" with no
+  cells next, ahead of more phase 2 work, and records them as D12 "awaiting the owner" with no
   verdict. The cap (`97c599e`) is not merged until the owner rules.
 - **Next step (lead):** take the full matrix to the owner for the shared-or-cap call. When the
   agent reports: review the diff, merge into main, resolve the conflicts above, then the
-  after-merge steps in AGENTS.md; rebuild Kiln.app, ask the visual-check session to look at
-  multi-window, and add the Compose-previews decision as the next free D-number (D12 if the
-  agent's is D11).
+  after-merge steps in AGENTS.md; rebuild Rusty Studio.app, ask the visual-check session to look at
+  multi-window, and add the Compose-previews decision as the next free D-number (D13).
 
 ### If the slice agent is gone
 
@@ -96,31 +95,31 @@ G2 not yet run cleanly (early figures in report "G2, early").
 2. `git -C .claude/worktrees/agent-a9d5838305bcbe1b4 status` and `log main..HEAD`. Commit what is
    there to the branch as `wip: recovered checkpoint` (do not discard anything), then
    `git worktree unlock` it.
-3. Read the brief and this section. Rerun phase 1 if no D11 commit exists. Build and test in the
+3. Read the brief and this section. Rerun phase 1 if no D12 commit exists. Build and test in the
    worktree with its own `CARGO_TARGET_DIR`; pick up phase 2 from the last checkpoint.
 4. Processes the agent may have left: the probe's kotlin-lsp and the Gradle daemons that its
-   import starts are not in Kiln's ledger. Take their pids from `pids.txt` in the worktree, or the
+   import starts are not in Rusty Studio's ledger. Take their pids from `pids.txt` in the worktree, or the
    probe's own output ("Gradle daemons started meanwhile: [...]"), or parentage (a daemon's
    parent is the probe's kotlin-lsp while it runs). Stop those by pid. Leave Android Studio's
    daemons and the emulator below alone.
 
 ### Do not touch
 
-- The Kiln-started emulator: qemu pid 41607, `emulator-5554`, gRPC on 8554, headless and
+- The Rusty Studio-started emulator: qemu pid 41607, `emulator-5554`, gRPC on 8554, headless and
   read-only. It stays up for checks and is stopped by the lead at the very end with
   `kiln --project <dir> emulator stop emulator-5554`, where `<dir>` is any scratch project
   (`kiln new` one if none exists; the command only needs a project to find the SDK).
 - Android Studio and its daemons (the visual-check session uses Studio for G2).
 
 **Last good commit** means the newest main commit whose full checks passed (workspace tests,
-clippy, Kiln.app build). Docs-only commits on top of it don't change that. Now: `6e9b01c`; main
+clippy, Rusty Studio.app build). Docs-only commits on top of it don't change that. Now: `6e9b01c`; main
 is ahead of it by docs only.
 
 ## Pending, in order
 
-1. **G2, Kiln against Android Studio** (lead runs Kiln's side and the measurement; the
+1. **G2, Rusty Studio against Android Studio** (lead runs Rusty Studio's side and the measurement; the
    visual-check session drives Studio's GUI) at 1, 2 and 5 projects, same daemon `-Xmx`, on a quiet
-   machine with no agents running. Report footprint and RSS, Kiln with a Kotlin file open and
+   machine with no agents running. Report footprint and RSS, Rusty Studio with a Kotlin file open and
    kotlin-lsp ready, both "all servers live" and "focused project only". Under 25% saving fails.
    Studio's side needs its GUI (the visual-check session ran it before). Small fixtures only.
 2. **Light Compose previews** (owner: "Yes, light previews"): feasibility check of
@@ -129,7 +128,7 @@ is ahead of it by docs only.
 3. **Waiting on the owner:** a Developer ID Application certificate and notary profile (the DMG
    is ad hoc signed until then); the "Allow for This Session" scope.
 4. **At the end:** update README, architecture.md, android-scope.md and report.md; stop the
-   emulator Kiln started and any daemons by pid; remove adb forwards; a final `pgrep` sweep;
+   emulator Rusty Studio started and any daemons by pid; remove adb forwards; a final `pgrep` sweep;
    rebuild the DMG.
 
 Everything else open is in [backlog.md](backlog.md).

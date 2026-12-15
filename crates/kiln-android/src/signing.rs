@@ -37,7 +37,7 @@ pub fn generate_keystore(
     check_alias(alias)?;
     if keystore.exists() {
         bail!(
-            "{} already exists; Kiln never overwrites a keystore",
+            "{} already exists; Rusty Studio never overwrites a keystore",
             keystore.display()
         );
     }

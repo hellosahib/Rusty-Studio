@@ -15,7 +15,7 @@ holds the open items in detail.
   PNGs in the right panel: static images only, a picker when a file has several previews, and the
   last good render with a "stale" or error note when a render fails. The render process runs only
   while rendering, is in the ledger and is stopped by pid; no resident JVM, no layoutlib inside
-  Kiln.
+  Rusty Studio.
   First a feasibility check, reported before building: does `android preview` exist in the
   installed CLI and what it needs (a build, AGP or Compose versions); whether it works offline on
   a `kiln new --template compose` project; cold and warm render time and peak memory of its
@@ -30,7 +30,7 @@ holds the open items in detail.
   takes them as repository secrets (README, "Releases on GitHub").
 - **"Allow for This Session" scope.** Offered only for tap, swipe and type_text; Gradle tasks,
   create_project and the first build ask every time (spec, click-to-approve gate).
-- **Forwarded side effects while Kiln runs another project.** Refused today; multi-project may
+- **Forwarded side effects while Rusty Studio runs another project.** Refused today; multi-project may
   settle this by routing to the matching window.
 
 ## Editor
@@ -44,8 +44,8 @@ holds the open items in detail.
   `labelDetails.description` and show `v`; capture one with `KILN_LSP_TRACE`, then map a dotted
   lowercase description to `C`.
 - kotlin-lsp completion inserts the bare name: imports and parentheses come through a command
-  Kiln does not run yet.
-- A squiggle at 17:17 sat under `=`: Kiln's column mapping is identity (unit test); log
+  Rusty Studio does not run yet.
+- A squiggle at 17:17 sat under `=`: Rusty Studio's column mapping is identity (unit test); log
   kotlin-lsp's raw range in a live run to confirm the range is the server's.
 
 ## Language servers and the index
@@ -61,7 +61,7 @@ holds the open items in detail.
   types; no type inference through call chains.
 - Index: no restart after the child crashes (the chip shows "index failed").
 - Index: "Indexing… N files" shows no N (the count arrives only in the reply).
-- Index: a file edited outside Kiln while its buffer is modified, or any edit in a project that
+- Index: a file edited outside Rusty Studio while its buffer is modified, or any edit in a project that
   is not a Git repository, is picked up only at the next save, sync or HEAD move.
 - Index: Java definition agreement is unmeasured (needs jdtls); G5 agreement was measured on
   fixtures plus three written files, not a large app.

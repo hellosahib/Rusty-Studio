@@ -1,10 +1,10 @@
 # Run by hand (Actions > Release DMG > Run workflow) with a version such as 0.2.0. It builds
-# Kiln.app into Kiln-<version>-arm64.dmg from the chosen branch, then creates the tag v<version> at
+# Rusty Studio.app into Rusty-Studio-<version>-arm64.dmg from the chosen branch, then creates the tag v<version> at
 # that commit and a GitHub release for it with the DMG (and its .sha256) attached. Nothing is
 # tagged or released if the build fails.
 #
 # Signing is optional. Without the secrets below the DMG is signed ad hoc: it installs on other
-# Apple-silicon Macs, but Gatekeeper asks once (right-click Kiln > Open, or System Settings >
+# Apple-silicon Macs, but Gatekeeper asks once (right-click Rusty Studio > Open, or System Settings >
 # Privacy & Security > Open Anyway). With them it is Developer ID signed, notarized and stapled.
 #   MACOS_CERT_P12         base64 of a "Developer ID Application" certificate exported as .p12
 #   MACOS_CERT_PASSWORD    the .p12's password
@@ -31,7 +31,7 @@ concurrency:
 
 jobs:
   dmg:
-    runs-on: macos-15 # Apple silicon; Kiln is arm64-only
+    runs-on: macos-15 # Apple silicon; Rusty Studio is arm64-only
     env:
       KILN_VERSION: ${{ inputs.version }}
       TAG: v${{ inputs.version }}
@@ -107,5 +107,5 @@ jobs:
         run: |
           # gh creates the tag at this run's commit when it doesn't exist yet.
           gh release create "$TAG" "$DMG" "$DMG.sha256" \
-            --target "$GITHUB_SHA" --title "Kiln $TAG" --generate-notes \
+            --target "$GITHUB_SHA" --title "Rusty Studio $TAG" --generate-notes \
             ${{ inputs.prerelease && '--prerelease' || '' }}

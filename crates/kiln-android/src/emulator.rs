@@ -315,7 +315,7 @@ pub fn kill(ctx: &Ctx, serial: &str) -> anyhow::Result<()> {
                     .windows(2)
                     .any(|w| w[0] == "-port" && w[1] == port_arg))
     }) else {
-        bail!("{serial} was not started by Kiln; stop it from its own window");
+        bail!("{serial} was not started by Rusty Studio; stop it from its own window");
     };
     let mut c = ctx.env.command(ctx.env.adb());
     c.args(["-s", serial, "emu", "kill"]);

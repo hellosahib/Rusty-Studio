@@ -364,7 +364,7 @@ fn gradle(
     let root = &ctx.project.root;
     let gradlew = build::gradlew(ctx)?;
     let trace_init =
-        kiln_trace::install_init_script(&cache_dir()).context("writing the Kiln init script")?;
+        kiln_trace::install_init_script(&cache_dir()).context("writing the Rusty Studio init script")?;
     let sync_init = install(&cache_dir())?;
     let mut args: Vec<String> = vec![
         "--console=plain".into(),

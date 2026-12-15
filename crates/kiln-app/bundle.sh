@@ -1,5 +1,5 @@
 #!/bin/sh
-# Build kiln-app and the kiln CLI in release, wrap them in target/Kiln.app and sign it.
+# Build kiln-app and the kiln CLI in release, wrap them in "target/Rusty Studio.app" and sign it.
 # KILN_SIGN_ID: a "Developer ID Application" identity; default "-" signs ad hoc (this Mac only
 # trusts it without a prompt).
 set -eu
@@ -11,7 +11,7 @@ TARGET=target-dist
 VERSION=${KILN_VERSION:-$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)}
 RUSTFLAGS="--remap-path-prefix=$HOME=~ --remap-path-prefix=$PWD=." \
   CARGO_TARGET_DIR=$TARGET cargo build --release -p kiln-app -p kiln-cli
-APP=target/Kiln.app
+APP="target/Rusty Studio.app"
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS"
 cp "$TARGET/release/kiln-app" "$TARGET/release/kiln" "$APP/Contents/MacOS/"
@@ -21,7 +21,8 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 <plist version="1.0">
 <dict>
   <key>CFBundleIdentifier</key><string>dev.kiln.Kiln</string>
-  <key>CFBundleName</key><string>Kiln</string>
+  <key>CFBundleName</key><string>Rusty Studio</string>
+  <key>CFBundleDisplayName</key><string>Rusty Studio</string>
   <key>CFBundleExecutable</key><string>kiln-app</string>
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleShortVersionString</key><string>$VERSION</string>

@@ -11,12 +11,12 @@ use kiln_proc::instance::{Client, default_dir};
 /// Whether a Kiln app is running, with its pid and a ping. False (exit 1) when none is.
 pub fn status() -> anyhow::Result<bool> {
     let Some(mut c) = Client::connect_in(&default_dir())? else {
-        println!("no Kiln instance running");
+        println!("no Rusty Studio instance running");
         return Ok(false);
     };
     let t = Instant::now();
     let pid = c.ping()?;
-    println!("Kiln instance: pid {pid}, ping {:.2} ms", t.elapsed().as_secs_f64() * 1000.0);
+    println!("Rusty Studio instance: pid {pid}, ping {:.2} ms", t.elapsed().as_secs_f64() * 1000.0);
     Ok(true)
 }
 
@@ -26,11 +26,11 @@ pub fn open(path: &Path) -> anyhow::Result<bool> {
     let abs = std::path::absolute(path)?;
     let abs = abs.canonicalize().unwrap_or(abs);
     let Some(mut c) = Client::connect_in(&default_dir())? else {
-        println!("no Kiln running");
+        println!("no Rusty Studio running");
         return Ok(false);
     };
     c.open(&abs)?;
-    println!("opened {} in Kiln", abs.display());
+    println!("opened {} in Rusty Studio", abs.display());
     Ok(true)
 }
 

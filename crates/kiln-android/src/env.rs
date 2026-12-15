@@ -49,7 +49,7 @@ pub fn detect(project_root: &Path) -> anyhow::Result<Env> {
     let vars = match login_env() {
         Some(v) => v,
         None => {
-            warnings.push("could not read the login shell environment; using Kiln's own".into());
+            warnings.push("could not read the login shell environment; using Rusty Studio's own".into());
             std::env::vars().collect()
         }
     };

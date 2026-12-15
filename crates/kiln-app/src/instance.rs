@@ -45,7 +45,7 @@ impl Handler for AppHandler {
 
     fn mcp(&self, project: &Path, allow: &Value, msg: &Value) -> Result<Option<Value>, String> {
         let f = self.forward.lock().unwrap_or_else(|e| e.into_inner()).clone();
-        let f = f.ok_or("no project is open in Kiln")?;
+        let f = f.ok_or("no project is open in Rusty Studio")?;
         // The app has no opt-in flags of its own: the user's click stands in for them.
         kiln_mcp::handle_forwarded(&f.ctx, Allow::default(), Some(&f.approver), project, allow, msg, &f.ui)
     }
@@ -74,15 +74,15 @@ pub fn start(dir: &Path, project: Option<&Path>) -> Role {
         }
         Ok(Instance::Secondary(mut c)) => {
             let r = match project {
-                Some(p) => c.open(p).map(|()| format!("handed {} to the running Kiln", p.display())),
-                None => c.ping().map(|pid| format!("Kiln is already running (pid {pid})")),
+                Some(p) => c.open(p).map(|()| format!("handed {} to the running Rusty Studio", p.display())),
+                None => c.ping().map(|pid| format!("Rusty Studio is already running (pid {pid})")),
             };
             match r {
                 Ok(msg) => {
                     eprintln!("kiln-app: {msg}");
                     Role::HandedOff
                 }
-                Err(e) => Role::Failed(format!("the running Kiln: {e}")),
+                Err(e) => Role::Failed(format!("the running Rusty Studio: {e}")),
             }
         }
         Err(e) => {
@@ -137,7 +137,7 @@ mod tests {
         assert_eq!(open.lock().unwrap().len(), 1);
         let ping = json!({"jsonrpc": "2.0", "id": 1, "method": "ping"});
         let r = c.request(&json!({"mcp": ping, "project": d, "allow": {}})).unwrap();
-        assert_eq!(r["error"], "no project is open in Kiln");
+        assert_eq!(r["error"], "no project is open in Rusty Studio");
         let _ = std::fs::remove_dir_all(d);
     }
 

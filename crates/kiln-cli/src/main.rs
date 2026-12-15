@@ -31,7 +31,7 @@ mod sdk_cmds;
 mod ui_cmds;
 
 const USAGE: &str = "usage: kiln [--project <path>] [-v] <command>
-  env                                   SDK and JDK Kiln will use
+  env                                   SDK and JDK Rusty Studio will use
   devices [--watch]                     connected devices; --watch prints hotplug changes
   shell <serial> <command>              run a device shell command, print its exit code
   pid <app-id> [--serial S]             the app's pid (track-app, else pidof)
@@ -54,10 +54,10 @@ const USAGE: &str = "usage: kiln [--project <path>] [-v] <command>
   logcat [--serial S] [--until <text>] [--timeout <s>]
   trace                                 summary of the newest trace
   emulator start <avd> [--headless] | emulator stop <serial>
-  daemons [stop]                        Kiln-managed processes and their memory
-  instance                              whether the Kiln app is running (pid, ping); exit 1 if not
-  open <path> | <path>                  open the folder in the running Kiln app; exit 1 if none runs
-  mcp [--http]                          MCP server on stdio (through the running Kiln app if one
+  daemons [stop]                        Rusty Studio-managed processes and their memory
+  instance                              whether the Rusty Studio app is running (pid, ping); exit 1 if not
+  open <path> | <path>                  open the folder in the running Rusty Studio app; exit 1 if none runs
+  mcp [--http]                          MCP server on stdio (through the running Rusty Studio app if one
                                         is up), or on 127.0.0.1
       [--allow-device-input] [--allow-gradle-tasks] [--allow-first-build] [--allow-create-project]
                                         agent opt-ins
@@ -364,7 +364,7 @@ fn run(args: Args, root: &Path) -> anyhow::Result<bool> {
         Cmd::Daemons { stop: false } => supervised(|sup| {
             let entries = sup.entries();
             if entries.is_empty() {
-                println!("no Kiln-managed processes");
+                println!("no Rusty Studio-managed processes");
             }
             for e in entries {
                 let mem = kiln_proc::footprint(e.pid).map_or("?".into(), |b| format!("{} MB", b / (1024 * 1024)));

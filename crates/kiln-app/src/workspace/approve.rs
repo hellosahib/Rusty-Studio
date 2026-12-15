@@ -207,7 +207,7 @@ impl Workspace {
                 )
                 .child(div().font_family(MONO_FONT).text_size(px(12.)).child(self.approval_text(ask)))
                 .when(ask.first_build, |d| {
-                    d.child(div().text_color(p.muted).child("Kiln has never built this project: this runs the project's own build scripts."))
+                    d.child(div().text_color(p.muted).child("Rusty Studio has never built this project: this runs the project's own build scripts."))
                 })
                 .child(div().text_color(p.muted).child(who))
                 .child(div().text_color(p.muted).text_size(px(12.)).child(if waiting > 0 {

@@ -279,7 +279,7 @@ impl Client {
                 "initialize",
                 json!({
                     "processId": std::process::id(),
-                    "clientInfo": {"name": "Kiln", "version": env!("CARGO_PKG_VERSION")},
+                    "clientInfo": {"name": "Rusty Studio", "version": env!("CARGO_PKG_VERSION")},
                     "rootUri": root_uri,
                     "rootPath": root,
                     "workspaceFolders": [{"uri": root_uri, "name": name}],
@@ -467,7 +467,7 @@ fn route(shared: &Shared, settings: &Value, events: &Sender<Event>, msg: &Value)
                     let _ = events.send(log_event(params));
                     rpc::response(id, Value::Null)
                 }
-                _ => rpc::error_response(id, rpc::METHOD_NOT_FOUND, &format!("Kiln does not handle {method}")),
+                _ => rpc::error_response(id, rpc::METHOD_NOT_FOUND, &format!("Rusty Studio does not handle {method}")),
             };
             shared.send(&reply);
         }

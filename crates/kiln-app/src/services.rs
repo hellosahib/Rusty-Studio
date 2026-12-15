@@ -429,7 +429,7 @@ impl Services {
         thread::spawn(move || {
             if mode != "screencap" {
                 let stream = emulator::grpc_endpoint(&ctx.env, &ctx.sup, &serial)
-                    .context("no gRPC: not a Kiln-started emulator with a token")
+                    .context("no gRPC: not a Rusty Studio-started emulator with a token")
                     .and_then(|(port, token)| kiln_emu::open(port, &token, FRAME_WIDTH));
                 match stream {
                     Ok(s) => return grpc_frames(serial, Arc::new(s), &grpc, &pending, &stop, &tx),

@@ -5,14 +5,14 @@
 Owner (relayed, verbatim): "yes, build multi-project support first".
 Spec: docs/spec.md "### Many projects open at once" (line 353) and the Goals line on many projects.
 
-Build in one Kiln process:
+Build in one Rusty Studio process:
 - One window per project (spec allows tabs or windows; windows reuse Workspace as is). `kiln open <path>` /
   single-instance hand-off opens a NEW window for a project not open, or brings its window forward if
   already open; it no longer replaces the current project. File > Open / Open Recent / New Project
   open a new window too (unless the current window is the empty start screen — reuse it).
 - Window menu lists open projects (switch = bring window forward; starts nothing).
 - Closing a window closes only that project: its save prompt, its language servers, index child,
-  logcat stream, terminal(s) and its Gradle daemons Kiln started (per-project supervisor/ledger as
+  logcat stream, terminal(s) and its Gradle daemons Rusty Studio started (per-project supervisor/ledger as
   today) stop; other windows untouched. The app quits when the last window closes (or keeps the start
   screen — pick what macOS apps with a start window do; document).
 - Shared, not duplicated: adb/device registry, emulators (a device is not tied to a project; Run
@@ -23,11 +23,11 @@ Build in one Kiln process:
   share one server per language per JDK; if no or unclear, one server per active project, stopped after
   lsp_idle_minutes when its project is in the background. Record the finding in report.md.
 - MCP and the kiln.sock forward: route a forwarded call to the window whose project matches
-  (today: "Kiln is running another project" refusal goes away for open projects).
+  (today: "Rusty Studio is running another project" refusal goes away for open projects).
 - Memory chips: per window show its own project's children plus shared ones marked shared.
-- Budgets to measure: each additional idle project ≤ 20 MB of Kiln RSS; opening a previously synced
+- Budgets to measure: each additional idle project ≤ 20 MB of Rusty Studio RSS; opening a previously synced
   project to an interactive tree ≤ 300 ms; no JVM starts until build/run/sync/language server use.
-- Session restore: reopening Kiln restores all windows that were open (if cheap; else the last one,
+- Session restore: reopening Rusty Studio restores all windows that were open (if cheap; else the last one,
   and say so).
 Tests: gpui tests with two workspaces (open, switch, close one → its ledger empty, other alive);
 instance hand-off opens a second window; MCP routing by project. Live check with two fixture copies.

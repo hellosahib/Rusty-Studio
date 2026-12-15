@@ -95,11 +95,11 @@ impl Approver {
             }
             Ok(Answer::Session) => (Some("once"), Ok(())),
             Ok(Answer::Deny) | Err(RecvTimeoutError::Disconnected) => {
-                (Some("denied"), Err(format!("{tool} was not approved in Kiln: the user denied it.")))
+                (Some("denied"), Err(format!("{tool} was not approved in Rusty Studio: the user denied it.")))
             }
             Err(RecvTimeoutError::Timeout) => (
                 Some("timeout"),
-                Err(format!("{tool} was not approved in Kiln: nobody answered within {} s.", self.timeout.as_secs())),
+                Err(format!("{tool} was not approved in Rusty Studio: nobody answered within {} s.", self.timeout.as_secs())),
             ),
         }
     }
@@ -188,7 +188,7 @@ mod tests {
         let p = Policy { approver: Some(&a), ..Policy::flags(Allow::default()) };
         let (log, r) = p.check("run_gradle_task", &call("run_gradle_task", json!({"task": ":app:clean"})), true);
         assert_eq!(log, Some("denied"));
-        assert!(r.unwrap_err().contains("not approved in Kiln"));
+        assert!(r.unwrap_err().contains("not approved in Rusty Studio"));
     }
 
     #[test]
@@ -199,7 +199,7 @@ mod tests {
         let (log, r) = p.check("create_project", &call("create_project", json!({"template": "none", "name": "A", "min_sdk": 24, "dir": "/nonexistent/kiln-a"})), true);
         assert!(t.elapsed() >= Duration::from_millis(50));
         assert_eq!(log, Some("timeout"));
-        assert!(r.unwrap_err().contains("not approved in Kiln: nobody answered within"));
+        assert!(r.unwrap_err().contains("not approved in Rusty Studio: nobody answered within"));
         assert!(asked.lock().unwrap()[0].what.starts_with("create a none project \u{201c}A\u{201d}"));
         // The UI dropped the reply (project closed, app quitting): denied at once.
         let gone = Approver::new(Duration::from_secs(60), |_, reply| drop(reply));
@@ -263,7 +263,7 @@ mod tests {
         // The client allows, the user denies: refused.
         let (d, _) = user(Some(Answer::Deny), 1000);
         let p = Policy { client_flags: Some(ALL), approver: Some(&d), ..Policy::flags(Allow::default()) };
-        assert!(p.check("tap", &tap, true).1.unwrap_err().contains("not approved in Kiln"));
+        assert!(p.check("tap", &tap, true).1.unwrap_err().contains("not approved in Rusty Studio"));
     }
 
     #[test]

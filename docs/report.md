@@ -1,4 +1,4 @@
-# Kiln v1 slice: build report (2026-12-15)
+# Rusty Studio v1 slice: build report (2026-12-15)
 
 This report covers the vertical slice built in this repository. The scope was the panel's build
 order: supervisor → headless toolbelt (CLI and MCP) → desktop app → memory pass. Everything below
@@ -17,7 +17,7 @@ and a new `fixtures/multi` (two modules, free and paid flavours, a JUnit test).
 |---|---|
 | Sync and model (A1–A3) | `kiln sync` 1.0–1.6 s; never-synced, stale and failed states; `kiln model` lists modules, variants and each variant's source sets (a `src/free/java` file only under the free variants). `--variant paidDebug` and `--aab` (760 KB bundle) build. |
 | Run paths (A5–A8, C1, C3) | Signature mismatch classified and `--reinstall` retried; no launcher activity lists activities; `track-app` pid equals `pidof`; session install 72–75 ms vs 81–96 ms for `adb install`; `--delta` sent a 16 KB patch for a 20 MB APK and the new code ran. |
-| Dependencies (C6) | `kiln deps` showed `:core` and kotlin-stdlib; a pinned older stdlib in `:core` showed `2.0.21 -> 2.2.20`. One run with a made-up coordinate probably queried Google's and Maven Central's repositories for it, because Kiln's Gradle runs had no offline switch. Fixed: `build`, `run`, `sync`, `deps`, `test` and `lint` take `--offline`, and the MCP `build` and `sync_project` tools take `offline: true`; the build's recorded command ends in `--offline`. |
+| Dependencies (C6) | `kiln deps` showed `:core` and kotlin-stdlib; a pinned older stdlib in `:core` showed `2.0.21 -> 2.2.20`. One run with a made-up coordinate probably queried Google's and Maven Central's repositories for it, because Rusty Studio's Gradle runs had no offline switch. Fixed: `build`, `run`, `sync`, `deps`, `test` and `lint` take `--offline`, and the MCP `build` and `sync_project` tools take `offline: true`; the build's recorded command ends in `--offline`. |
 | Tests and lint (B2–B4) | `kiln test --module :core` (pass and fail runs, JUnit XML); `kiln lint` 2 warnings on the fixture. Instrumented tests built but not run (no androidTest). |
 | Debugger (A14, B1) | `kiln run --debug` then `kiln debug --break MainActivity.kt:20`: hit in `Counter.next` with `n = 1`, step over to `m = 2`; a blank line reports "no code on line 17 (nearest: 18)"; the forward is removed. |
 | Device tools (A9, A11) | `kiln avds`, `screenshot` (590×1280 JPEG, 0.3 s), `ui` (found the GREET button), `tap` (the app logged `Hello, tap`), `swipe`, `type`, `key`. |
@@ -26,7 +26,7 @@ and a new `fixtures/multi` (two modules, free and paid flavours, a JUnit test).
 | MCP (A15) | 20 tools over stdio, each annotated; tap and Gradle tasks refused without their opt-in flag; build, install and run, ui_tree, tap then logcat, screenshot (image content), tests, lint, sync; every call in `.kiln/command-log.jsonl`. |
 | App (A16, A17, C8) | Scripted flags drove: variant builds (APK and AAB), sync banner states, a problem opening the file at 10:54, tests and lint panes, debug launch and forward cleanup, XML completion (`@string/g` → `@string/greet`, `visibility` values, manifest attributes), logcat filter and a clickable stack frame, Running Devices at 3.9 fps. |
 | App SDK Manager and debugger (A16, B1) | `--debug --break MainActivity.kt:20 --step over --expect-hit`, then a tap: paused in `Counter.next` with `n = 1`, step to line 21 with `m = 2`, detached, forward removed. SDK install on a temp root opened the licence dialog for `android-sdk-license`, declined, nothing installed. Uninstall through the Android CLI unpacked a 265 MB embedded install into the (temp) Android home on first use; a user's first Uninstall will do the same in `~/.android`. |
-| Install on other Macs | `scripts/dmg.sh` builds `target/Kiln-0.1.0-arm64.dmg`; it mounted, `kiln env` and the app ran from it, no `/Users/` paths in the binaries. Not tried on a second Mac; Gatekeeper rejects the ad-hoc signature, as expected. |
+| Install on other Macs | `scripts/dmg.sh` builds `target/Rusty-Studio-0.1.0-arm64.dmg`; it mounted, `kiln env` and the app ran from it, no `/Users/` paths in the binaries. Not tried on a second Mac; Gatekeeper rejects the ad-hoc signature, as expected. |
 
 **Language servers (P1 backend, G1).** `crates/kiln-lsp`: a stdio JSON-RPC client on std threads
 (incremental sync with UTF-16 columns, diagnostics, hover, completion, definition, timeout with
@@ -60,15 +60,15 @@ G1 on the multi fixture, taken while another session ran a Studio comparison (un
 
 - **kotlin-lsp RSS (2.3 GB) is under the panel's 2.5 GB G1 line but over the delivery lead's
   1.5 GB.** Its Gradle import started a Gradle daemon on Homebrew's OpenJDK 21, not the project
-  JDK; Kiln stopped it by pid.
+  JDK; Rusty Studio stopped it by pid.
 - **jdtls does not understand Android modules.** It logged
   "src/main/java/dev/kiln/core [in core] does not exist" and gave no hover or completion on the
-  library's Java file. Kiln has to hand jdtls the source roots and `android.jar` classpath from its
+  library's Java file. Rusty Studio has to hand jdtls the source roots and `android.jar` classpath from its
   own model; that is part of the app-integration slice. Its import also started a Gradle daemon,
   stopped by pid.
 
 **New Project (start screen, `kiln new`, MCP `create_project`).** One generator; templates and
-the Gradle wrapper built into Kiln. Live, offline, on the emulator:
+the Gradle wrapper built into Rusty Studio. Live, offline, on the emulator:
 
 | Template | Sync | Build | Run |
 |---|---|---|---|
@@ -77,7 +77,7 @@ the Gradle wrapper built into Kiln. Live, offline, on the emulator:
 | No Activity | 6.3 s | 23.9 s | installs; `run` stops with "has no launcher activity" (expected) |
 
 - The installed Android CLI's `create` has only two Compose templates for AGP 9 and no Views or
-  No Activity, so Kiln embeds its own. Listing them (`android --no-metrics create --list`)
+  No Activity, so Rusty Studio embeds its own. Listing them (`android --no-metrics create --list`)
   downloaded a 295 KB templates zip from Google into the CLI's cache; it was not run again.
 - Compose needed one download for a sample build: `kotlin-compose-compiler-plugin-embeddable`
   2.2.20 (935 KB) was not in the Gradle cache. After that, new Compose projects build offline.
@@ -98,7 +98,7 @@ copy of the multi fixture:
 | completion | 96 ms, 24 items after `Log.` | 382 ms, 23 items |
 | diagnostics after an edit | 1.1 s, moved down a line | 0.6 s, moved down a line |
 
-- **jdtls is fed from Kiln's model.** Its Gradle import is off. Kiln writes an Eclipse `.project`
+- **jdtls is fed from Rusty Studio's model.** Its Gradle import is off. Rusty Studio writes an Eclipse `.project`
   and `.classpath` (source roots, generated sources, `android.jar` of the compile SDK, R.jar) under
   `~/Library/Caches/kiln/servers/jdtls-projects/`, never in the project. `sourcePaths` settings
   do not work inside a Gradle project. Gaps: no AAR or Maven jars yet, so real projects show
@@ -107,11 +107,11 @@ copy of the multi fixture:
   RSS 400–470 MB). kotlin-lsp `IJ_JAVA_OPTIONS=-Xmx1536m`, confirmed with `jcmd`; no measurable
   effect on this fixture (RSS 1.6–1.7 GB either way), because its heap never reaches the cap.
 - **kotlin-lsp has no documented way to take a model**, so it runs its own Gradle import. That
-  import uses Kiln's JDK (JAVA_HOME in the child) and reuses Kiln's Gradle daemon when it is free;
-  otherwise it starts one that outlives the server. Kiln does not stop that daemon yet. First
+  import uses Rusty Studio's JDK (JAVA_HOME in the child) and reuses Rusty Studio's Gradle daemon when it is free;
+  otherwise it starts one that outlives the server. Rusty Studio does not stop that daemon yet. First
   diagnostics follow daemon reuse: 11.5–14.4 s reused, 29–35 s with its own.
 - Completion inserts the bare name: kotlin-lsp applies imports and parentheses through a command
-  Kiln does not run yet.
+  Rusty Studio does not run yet.
 - The editor visuals (squiggles, popups, chips) were since seen on screen; the diff view was not.
 
 **Editor basics (P2b).** A crash journal of unsaved buffers (2 s debounce, kept on SIGTERM,
@@ -128,7 +128,7 @@ its findings:
   install ("built, but cannot install: …"); a broken project shows its compile error.
 - The Product menu gained Build APK and Build App Bundle (AAB).
 - The SDK Manager moves out of the 250 px navigator into the editor area, per-row Update is gone
-  (Kiln has no remote listing), and Uninstall becomes a secondary action; the Device Manager
+  (Rusty Studio has no remote listing), and Uninstall becomes a secondary action; the Device Manager
   specs line no longer splits; `--appearance dark|light` checks dark mode without touching the
   system setting.
 
@@ -164,11 +164,11 @@ its findings:
 | `kiln logcat --until onCreate` | Prints `I KilnHello: onCreate` and exits 0 in 2.0 s, including the history logged before it attached. |
 | Build problems | A kotlinc error is reported as `MainActivity.kt:10:54 Unresolved reference`, and an aapt2 manifest error as one AGPBI problem (its plain echo is dropped). Exit code 1. |
 | Trace | One Chrome-trace JSON per run in `.kiln/traces/`, with build, install and launch spans plus 45 Gradle tasks labelled EXECUTED, UP-TO-DATE, FROM-CACHE, SKIPPED or FAILED. Retention keeps 50. `.kiln/.gitignore` holds `*`. |
-| Supervisor | Ledger keyed by (pid, start time), written atomically under a separate lock. Orphans are reaped on open, a corrupt ledger is quarantined, and recycled pids are never signalled (tests). `kiln daemons stop` stopped Kiln's Gradle daemon by pid. |
-| Daemon idle stop | `-Dorg.gradle.daemon.idletimeout` on the command line set the timeout of a daemon Kiln started: at 30 s it exited 31 s after the build. Kiln now passes 15 minutes. |
+| Supervisor | Ledger keyed by (pid, start time), written atomically under a separate lock. Orphans are reaped on open, a corrupt ledger is quarantined, and recycled pids are never signalled (tests). `kiln daemons stop` stopped Rusty Studio's Gradle daemon by pid. |
+| Daemon idle stop | `-Dorg.gradle.daemon.idletimeout` on the command line set the timeout of a daemon Rusty Studio started: at 30 s it exited 31 s after the build. Rusty Studio now passes 15 minutes. |
 | MCP over stdio | initialize (2025-06-18), tools/list (6 tools), and tools/call for `list_devices` and `logcat` (tag KilnHello) return data. A logcat call with no filter is refused. |
 | MCP over HTTP | Rerun by me with curl: 200 with the token; 401 with no or a wrong token; 403 with any Origin header (even with a valid token) or a Host of `localhost`; 405 for GET. The CLI engineer also saw 202 for a notification. `mcp.json` is mode 0600 and deleted on exit. |
-| Emulator through Kiln | `kiln emulator start <avd> --headless` booted the AVD with `-no-window -read-only` in 30 s and recorded it in the ledger; `kiln run` then installed and launched (TotalTime 545 ms, COLD); `kiln emulator stop` left no qemu process. |
+| Emulator through Rusty Studio | `kiln emulator start <avd> --headless` booted the AVD with `-no-window -read-only` in 30 s and recorded it in the ledger; `kiln run` then installed and launched (TotalTime 545 ms, COLD); `kiln emulator stop` left no qemu process. |
 | Desktop app, end to end | `kiln-app --project <fixture copy> --run --expect-log "KilnHello: onCreate"` opened the project, built in 1.25 s, launched in 816 ms, showed the line in its Logcat console ring, and exited 0, 6 s after start. No logcat child was left running. |
 | Desktop app, failure path | With a broken `Log` call, the app reports a failed build with 1 problem (tested by the app engineer). |
 
@@ -194,7 +194,7 @@ the New Project sheet, the start screen and File menu, the save prompt and the a
   no elapsed time).
 - **Running Devices over gRPC, seen on screen** (6e9b01c): frames streaming, the first in 1–2 s;
   Back, Home and Overview; a tap opening Gallery at the right device coordinates; the stream
-  closing when the pane is hidden, with Kiln's CPU idle and RSS back to about 120 MB.
+  closing when the pane is hidden, with Rusty Studio's CPU idle and RSS back to about 120 MB.
 - **Not run on the real machine:** Stop during a real build in the app (the CLI's cancel path is
   tested); JDK ladder rungs 1–3; `install-multiple` for split APKs.
 - **Known limits:**
@@ -209,13 +209,13 @@ the New Project sheet, the start screen and File menu, the save prompt and the a
 
 ### G2, early side-by-side with Android Studio (under load)
 
-Taken by the review session while Kiln's agents compiled, so both IDEs ran under the same load.
-Kiln.app was built from 263c668. Studio is Android Studio Preview 2025.3, timed from idea.log
+Taken by the review session while Rusty Studio's agents compiled, so both IDEs ran under the same load.
+Rusty Studio.app was built from 263c668. Studio is Android Studio Preview 2025.3, timed from idea.log
 "Gradle sync finished". Both use JBR 21. A clean re-run in a quiet window is still to do.
 
 Two-module multi fixture (AGP 8.13, Gradle 9.0):
 
-| | Kiln | Studio |
+| | Rusty Studio | Studio |
 |---|---|---|
 | Cold open to project shown | 0.21 s file tree; 1.35 s services ready (no auto-sync, stale banner) | 49 s wall to sync done |
 | Cold sync, no daemon | 20.6 s (`kiln sync`) | 34.5 s |
@@ -231,13 +231,13 @@ android/nowinandroid at 7d45eae4 (AGP 9.0.0, Gradle 9.2.1, 35 modules), Studio o
   indexing 1 m 46 s, about 2 m 27 s to ready; Studio 4.4 GB, daemon 1.2 GB.
 - Warm resync: 43.6 s.
 - Studio Preview cannot sync nowinandroid HEAD (AGP 9.3.2): its ceiling is 9.2.0-alpha07, and
-  the sync failed after 4 m 24 s. Kiln has no AGP ceiling of its own; the Gradle model decides.
-- Kiln could not open nowinandroid at all before the P0 fix (the app module was guessed from
+  the sync failed after 4 m 24 s. Rusty Studio has no AGP ceiling of its own; the Gradle model decides.
+- Rusty Studio could not open nowinandroid at all before the P0 fix (the app module was guessed from
   build-file text, and nowinandroid applies AGP through convention plugins).
 
-nowinandroid at 7d45eae4 (AGP 9.0.0, Gradle 9.4.0), Kiln.app from 66f4dd3, under load:
+nowinandroid at 7d45eae4 (AGP 9.0.0, Gradle 9.4.0), Rusty Studio.app from 66f4dd3, under load:
 
-| | Kiln | Studio |
+| | Rusty Studio | Studio |
 |---|---|---|
 | Open to project shown | 0.25 s (62 tree rows); services ready 1.37 s; no auto-sync, stale banner | about 2 m 27 s to ready (sync and indexing) |
 | Cold sync, no daemon, warm caches | 37.3 s (`kiln sync`, CLI 122 MB RSS) | 2 m 5 s |
@@ -248,8 +248,8 @@ nowinandroid at 7d45eae4 (AGP 9.0.0, Gradle 9.4.0), Kiln.app from 66f4dd3, under
 
 Daemon heaps vary between machines: `~/.gradle/gradle.properties` overrides a project's
 `org.gradle.jvmargs` (on this Mac it sets `-Xmx4g`, so a project asking for `-Xmx2048m` gets a
-3.4 GB daemon). Kiln honours it and never edits it. The project's gradle.properties sets the daemon heap (`-Xmx4g -Xms4g`) for both IDEs, and the
-two daemon samples were taken at different points, so they are not comparable. Kiln found
+3.4 GB daemon). Rusty Studio honours it and never edits it. The project's gradle.properties sets the daemon heap (`-Xmx4g -Xms4g`) for both IDEs, and the
+two daemon samples were taken at different points, so they are not comparable. Rusty Studio found
 `:app` and `:app-nia-catalog` as application modules and picked `:app` with `demoDebug`.
 Found here and fixed in 2109ef5: with an included build, every KILN-TASK line was
 printed twice (the trace listener registered once per build of the composite).
@@ -262,7 +262,7 @@ the same time as another session's editor timings (G0, G5), so the times are ind
 
 Setup:
 - Throwaway copies of `fixtures/multi` and `fixtures/convention`, one per AGP version. Every
-  Kiln step ran with `--offline` first, falling back to one online build only when an artifact
+  Rusty Studio step ran with `--offline` first, falling back to one online build only when an artifact
   was missing. All runs used Android Studio's JBR 21, the JDK `kiln env` picks.
 - `android describe` is the Android CLI's, version 1.1.17205650. It has no offline switch.
 - **Scope:** two small fixtures. There is no KSP, Hilt, Compose or dynamic-feature module on
@@ -283,9 +283,9 @@ Setup:
 | multi | 8.13.0 / 9.0.0 | OK. 5.7 s on an already-running daemon; 2.1 s warm | OK in 4.9 s: `:app`, 4 variants, freeDebug APK listed | OK: `app-free-debug.apk` in 2.5 s; 0.7 s on configuration-cache reuse | 70 tasks, all unique; one KILN-DAEMON line |
 | multi | 9.3.2 / 9.5.0 | OK. 13.7 s with a new daemon; 1.8 s warm | OK in 4.6 s, same output | OK after one online build (below): 1.1 s; 0.7 s on reuse | 65 tasks, all unique; one KILN-DAEMON line |
 | convention (included build-logic) | 8.13.0 / 9.0.0 | OK. 3.1 s; 1.7 s warm | OK in 3.2 s: `:app`, debug and release | OK: `app-debug.apk` in 2.2 s; 0.7 s on reuse | 47 tasks (42 on reuse), all unique; one KILN-DAEMON line |
-| convention (included build-logic) | 9.3.2 / 9.5.0 | OK. 19.7 s with a cold build-logic; 2.0 s warm | OK in 2.7 s, same output | Failed offline twice (aapt2 missing). OK once aapt2 was cached; then through Kiln's retry without the configuration cache until one online build: 0.8 s, and 0.6 s on reuse | 47 tasks (42 on reuse), all unique; one KILN-DAEMON line |
+| convention (included build-logic) | 9.3.2 / 9.5.0 | OK. 19.7 s with a cold build-logic; 2.0 s warm | OK in 2.7 s, same output | Failed offline twice (aapt2 missing). OK once aapt2 was cached; then through Rusty Studio's retry without the configuration cache until one online build: 0.8 s, and 0.6 s on reuse | 47 tasks (42 on reuse), all unique; one KILN-DAEMON line |
 
-- **The model Kiln reads is the same on both AGP versions.**
+- **The model Rusty Studio reads is the same on both AGP versions.**
   - Apps: `:app` APPLICATION, with `dev.kiln.multi` or `dev.kiln.convention`.
   - Variants: multi has freeDebug, paidDebug, freeRelease and paidRelease (application IDs
     `dev.kiln.multi.free` and `dev.kiln.multi`); convention has debug and release.
@@ -297,7 +297,7 @@ Setup:
     `minimum_model_consumer` stays at 66.1.
   - Dump sizes for `:app`: AndroidProject 100 KB → 77 KB, BasicAndroidProject 222 KB → 191 KB.
 - **`kiln deps --variant freeDebug` works on both.** That is the reflective
-  `kilnDumpDependencies` task with its `ModelBuilderParameter` proxy, Kiln's most fragile Gradle
+  `kilnDumpDependencies` task with its `ModelBuilderParameter` proxy, Rusty Studio's most fragile Gradle
   code, and it gave no errors. On AGP 9 the tree also shows `kotlin-stdlib` under the Java
   `:core`: AGP 9's built-in Kotlin adds it.
 - **Trace.** The build logs were checked for both a fresh configuration-cache entry and a reused
@@ -307,12 +307,12 @@ Setup:
   fetched by one online `kiln build`, and every offline run after that succeeded:
   - **Both assembles failed offline at first.** `aapt2:9.3.2-15703166` for macOS was not in the
     cache. So no AGP 9.3.2 assemble had completed against this Gradle cache before, and Gradle
-    9.5.0 was not here either. I could not confirm an earlier Kiln run on nowinandroid at 9.3.2:
+    9.5.0 was not here either. I could not confirm an earlier Rusty Studio run on nowinandroid at 9.3.2:
     the G2 section above records 9.0.0.
   - **With aapt2 cached, convention's offline assemble still needed a retry.** Storing the
     configuration cache needed `kotlin-build-tools-impl:2.2.10` for AGP 9's built-in Kotlin.
     Kotlin 2.2.10 is AGP 9.3.2's default Kotlin version, and the app is Java-only. The build
-    failed with the configuration cache, and Kiln's "configuration cache rejected, retried
+    failed with the configuration cache, and Rusty Studio's "configuration cache rejected, retried
     without" retry built the APK.
 
 Downloads, all approved by the owner for this gate:
@@ -323,17 +323,17 @@ Downloads, all approved by the owner for this gate:
 | `com.android.tools.build:aapt2:9.3.2-15703166` (osx jar and pom) | Google Maven | 4,464,298 bytes |
 | Kotlin 2.2.10: `kotlin-compiler-embeddable` (56.3 MB), `kotlin-daemon-embeddable`, `kotlin-build-tools-impl`, `kotlin-scripting-{common,jvm,compiler-embeddable,compiler-impl-embeddable}`, `kotlin-script-runtime` (16 files) | Maven Central | 57,885,903 bytes |
 
-Warnings and deprecations. I ran Kiln's two init scripts by hand with `--warning-mode all`: the
+Warnings and deprecations. I ran Rusty Studio's two init scripts by hand with `--warning-mode all`: the
 sync tasks, `kilnDumpDependencies`, and an assemble with the configuration cache. These are the
 warnings that predict AGP 10 and Gradle 10 breakage:
-- **Kiln's init scripts: none.** There was nothing on Gradle 9.0.0 with AGP 8.13, and nothing on
+- **Rusty Studio's init scripts: none.** There was nothing on Gradle 9.0.0 with AGP 8.13, and nothing on
   Gradle 9.5.0 with AGP 9.3.2. Gradle wrote no problems report for those runs.
 - **`android describe`'s own script, on both Gradle 9.0.0 and 9.5.0:**
   - It warns 4 times on `:app:dumpAndroidProjectModel`: "Invocation of Task.project at execution
     time has been deprecated. This will fail with an error in Gradle 10." It is not tied to AGP.
-  - On Gradle 10, the fallback the spec names would break before Kiln's own script would.
+  - On Gradle 10, the fallback the spec names would break before Rusty Studio's own script would.
   - It also leaves `.gradle/init.gradle.kts` and `app/build/*.json` in the project.
-- **Kiln's script has the same weak spot, but Gradle doesn't flag it:**
+- **Rusty Studio's script has the same weak spot, but Gradle doesn't flag it:**
   - It reads the Project at execution time through a captured reference, not `Task.project`.
   - It uses the internal `ProjectInternal.services`.
   - `kilnDumpDependencies` reflects on a Gradle-internal field.
@@ -341,7 +341,7 @@ warnings that predict AGP 10 and Gradle 10 breakage:
     mode.
   - AGP 10 is not the risk. The risk is a Gradle that drops non-configuration-cache builds;
     that would need the Tooling API helper.
-- **From AGP 9 itself, all about the project, not Kiln:**
+- **From AGP 9 itself, all about the project, not Rusty Studio:**
   - "The option setting 'android.useAndroidX=false' is deprecated … It will be removed in
     version 10.0 of the Android Gradle plugin". It applies to both fixtures; `kiln new` writes
     `true`.
@@ -363,11 +363,11 @@ Processes:
 
 Measured on 2026-12-15 with `cargo run -p kiln-emu --example bench -- <grpc|screencap> 60`, a
 headless harness. The GUI was not used for the numbers because the harness can drive input and
-time it. Each path ran twice, alternating, on the same emulator (Kiln-started, headless,
+time it. Each path ran twice, alternating, on the same emulator (Rusty Studio-started, headless,
 `-read-only`, 1440 × 3120, API 35, the launcher in front), and both delivered frames 480 px wide.
 Each frame gets the app's work before it can be drawn: screencap decodes the PNG and scales it,
 then both swap RGBA to BGRA. Debug build, with `image` and `png` at opt-level 3 as in the app.
-"Kiln" is the harness process plus its reaped children (`adb exec-out`). "Animating" means
+"Rusty Studio" is the harness process plus its reaped children (`adb exec-out`). "Animating" means
 `adb shell input swipe` opening and closing the app drawer once a second; the same driver ran for
 both paths. Latency is 20 volume-key presses, each timed to the first frame that differs: gRPC
 `sendKey` for gRPC, and `adb shell input keyevent` for screencap, which is the app's fallback.
@@ -377,20 +377,20 @@ both paths. Latency is 20 volume-key presses, each timed to the first frame that
 | Static launcher, frames delivered | 3 / 4 (the emulator sends only on change) | 91 / 88 (1.52 / 1.46 fps) |
 | Animating, delivered fps | **17.96 / 18.26** | 2.15 / 2.03 |
 | Key → changed frame, p50 / p95 | **146 / 164 ms; 152 / 257 ms** | 1,304 / 1,502 ms; 1,291 / 1,355 ms |
-| Kiln CPU, static | 0.1% / 0.2% | 20.7% / 20.5% |
-| Kiln CPU, animating | 31.4% / 32.3% (about 17 ms a frame) | 18.4% / 17.7% (about 87 ms a frame) |
-| Kiln footprint, avg (max) | 3 (3) / 4 (4) MB | 1 (2) / 2 (2) MB |
+| Rusty Studio CPU, static | 0.1% / 0.2% | 20.7% / 20.5% |
+| Rusty Studio CPU, animating | 31.4% / 32.3% (about 17 ms a frame) | 18.4% / 17.7% (about 87 ms a frame) |
+| Rusty Studio footprint, avg (max) | 3 (3) / 4 (4) MB | 1 (2) / 2 (2) MB |
 | Emulator CPU, static | 6.5% / 8.2% | 129.8% / 128.2% |
 | Emulator CPU, animating | 443.9% / 466.3% | 567.0% / 543.6% |
 | Emulator footprint, avg | 4,877–5,072 MB | 4,915–5,086 MB |
 | adb server CPU | 0.0% | 0.6–0.8% |
-| Kiln threads: before / streaming / after drop | 1 / 2 / 1 | 1 / 4 / 1 |
-| Pane hidden (stream dropped), 10 s | Kiln 0.0–0.2% CPU | Kiln 0.1% CPU |
+| Rusty Studio threads: before / streaming / after drop | 1 / 2 / 1 | 1 / 4 / 1 |
+| Pane hidden (stream dropped), 10 s | Rusty Studio 0.0–0.2% CPU | Rusty Studio 0.1% CPU |
 
 - **Decision: gRPC.** It is faster on every rate and latency measured: about 9× the frame rate
   while animating and about 8× faster from input to frame. It also costs the emulator about 120
   points less CPU while the screen is still, because nothing is captured until something
-  changes. `emulator_stream` defaults to `"auto"`: gRPC when the emulator is Kiln's and its
+  changes. `emulator_stream` defaults to `"auto"`: gRPC when the emulator is Rusty Studio's and its
   discovery file has a token, else screencap.
 - **In the app:** `kiln-app --project <hello copy> --frames 60`, with the drawer driver running,
   printed `Running Devices streams emulator-5554 over gRPC` and `60 frames, 14.26 fps`. The app
@@ -414,32 +414,32 @@ both paths. Latency is 20 volume-key presses, each timed to the first frame that
   going from 2 threads back to 1); `emulator_stream` set to `"grpc"` or `"screencap"` in the
   app, and the `"auto"` fallback for an emulator without a token (only the parsing is tested);
   a landscape screen.
-- **Before this change a Kiln-started headless emulator had no gRPC at all.** It was booted with
+- **Before this change a Rusty Studio-started headless emulator had no gRPC at all.** It was booted with
   `-grpc-use-token` but no `-grpc <port>`, so it started no gRPC server and wrote no discovery
   file. Fixed on main in 1605d48 (`-grpc <console port + 3000>`; the discovery reader accepts
   `pid_<pid>.ini` and `pid_<pid>_info.ini`).
 - **New crates** (all from crates.io, for `kiln-emu` only): `h2` 0.4.21 (MIT), `tokio-util`
   0.7.20 (MIT), `prost` and `prost-derive` 0.14.6 (Apache-2.0). `tokio` 1.54.2 (MIT) was already
   in the lockfile for gpui's web target and is now built on macOS too. `http` and `bytes` were
-  already built for gpui. No protoc and no build script: the seven messages Kiln uses are declared
+  already built for gpui. No protoc and no build script: the seven messages Rusty Studio uses are declared
   with `prost` derives, using the field numbers of the SDK's `emulator_controller.proto`, which
   is not copied into the repo.
 
-### Kiln's own memory
+### Rusty Studio's own memory
 
 | Measure | Before | After | Spec target |
 |---|---|---|---|
 | App, project open, idle (release) | 100–102 MB RSS, 80–81 MB footprint | 105–109 MB RSS; footprint 80–86 MB, or 182–188 MB in some samples | ≤ 150 MB |
-| App, project open, idle, after the Android features (Kiln.app from `060139b`, multi fixture, 40 s) | n/a | 104 MB RSS; footprint 171–172 MB, flat | ≤ 150 MB (RSS; footprint is over) |
+| App, project open, idle, after the Android features (Rusty Studio.app from `060139b`, multi fixture, 40 s) | n/a | 104 MB RSS; footprint 171–172 MB, flat | ≤ 150 MB (RSS; footprint is over) |
 | App, during build, run and logcat streaming | 104–110 MB RSS | 105–107 MB RSS | ≤ 300 MB (20 files, logcat) |
 | Logcat console ring, full | 46.1 MB (200,000 `Entry`) | 17.5 MB footprint, 16 MB live (103k rows) | ≤ 16 MB per device |
 | CLI (`kiln build` or `kiln run`) | 2.8–3.0 MB peak footprint | same | n/a |
-| Gradle daemon Kiln started, idle | stays until Gradle's 3 h default | set to stop after 15 idle minutes (expiry seen only with a 30 s setting) | stopped after 15 min |
+| Gradle daemon Rusty Studio started, idle | stays until Gradle's 3 h default | set to stop after 15 idle minutes (expiry seen only with a 30 s setting) | stopped after 15 min |
 
 - **Idle "before" vs "after".** "Before" is the first release build, which drew no text. "After"
   draws text, which costs about 5–9 MB.
 - **The app is under budget.** Of its 82 MB of dirty memory, the window's triple-buffered IOSurfaces
-  are 40 MB and Kiln's own heap is about 14 MB.
+  are 40 MB and Rusty Studio's own heap is about 14 MB.
 - **Footprint swings between about 80 and 188 MB** from one sample to the next. One `footprint`
   report attributed the extra 100 MB to reclaimable graphics memory, which macOS takes back under
   pressure. That explanation rests on a single sample; it is an inference, not a measurement. At
@@ -453,8 +453,8 @@ both paths. Latency is 20 volume-key presses, each timed to the first frame that
 |---|---|---|
 | Gradle daemon (`-Xmx4g` from `~/.gradle/gradle.properties`, untouched) | 878 MB | 848 MB |
 | Kotlin compile daemon | 414 MB | 391 MB |
-| Emulator, headless (qemu) | 1.8–4.1 GB | 2.1–4.5 GB (4.5 GB is the ledger's figure for the Kiln-started one) |
-| Kiln app | 105–109 MB | 80–86 MB (182–188 MB in some samples) |
+| Emulator, headless (qemu) | 1.8–4.1 GB | 2.1–4.5 GB (4.5 GB is the ledger's figure for the Rusty Studio-started one) |
+| Rusty Studio app | 105–109 MB | 80–86 MB (182–188 MB in some samples) |
 
 ### Times
 
@@ -470,7 +470,7 @@ both paths. Latency is 20 volume-key presses, each timed to the first frame that
 
 - **A truly cold build was not measured.** The local build cache was already warm, and 21 tasks
   came from it.
-- **Warm no-op vs the spec.** The spec measured 0.38–0.42 s with plain gradlew. Kiln's figure adds
+- **Warm no-op vs the spec.** The spec measured 0.38–0.42 s with plain gradlew. Rusty Studio's figure adds
   the init script and output parsing.
 
 ### G0, the editor at scale, and G5, the index (P6a)
@@ -653,7 +653,7 @@ Definition agreement:
   answer (130 references; locals, inherited members and getter properties were not resolved).
 - kotlin-lsp was ready 19–53 s after start and was shut down by the probe each time. The sync and
   builds used a Gradle daemon that was already running and that this work did not start. The
-  first `kiln build --offline` of the scratch copy started a Kotlin compile daemon. Kiln recorded
+  first `kiln build --offline` of the scratch copy started a Kotlin compile daemon. Rusty Studio recorded
   it in the ledger as KotlinDaemon; it was left for the lead to stop.
 
 What the index does:
@@ -692,7 +692,7 @@ Updated 2026-12-15 against main.
 - **Built:**
   - **M1:** supervisor and ledger; headless build, run and logcat through the CLI and MCP;
     tracing; fake adb and fake gradlew for tests; MCP `open_file` and `show_diff` (20 tools);
-    one Kiln per user (`flock` plus `kiln.sock`, `kiln open <path>`); the click-to-approve card
+    one Rusty Studio per user (`flock` plus `kiln.sock`, `kiln open <path>`); the click-to-approve card
     for side effects not covered by flags.
   - **M2:** the editor (rope buffer, atomic save, tree-sitter highlighting with incremental
     reparse, undo with coalescing, multi-cursor, find and replace, project search), crash
@@ -708,9 +708,9 @@ Updated 2026-12-15 against main.
     pixels not measured); G1 measured; G5 measured and met on fixtures; G6 passed on AGP 8 and 9;
     a clean G2 runs last.
 - **Not built:**
-  - Many projects open at once (spec summary and "Many projects open at once"): Kiln holds one
+  - Many projects open at once (spec summary and "Many projects open at once"): Rusty Studio holds one
     project per process, single instance hands a second project to the running window, which
-    replaces the first. G2's 2- and 5-project rows cannot be measured for Kiln until this exists.
+    replaces the first. G2's 2- and 5-project rows cannot be measured for Rusty Studio until this exists.
   - NDK and C++ (Q2).
   - Notarisation and Sparkle (needs a Developer ID certificate).
   - Kotlin metadata in the index; members of Kotlin built-ins; call-chain inference.
@@ -720,7 +720,7 @@ Updated 2026-12-15 against main.
 Each of these is recorded in `docs/decisions.md`, with the safer default chosen.
 
 1. **D5, JDK. Decided: use Android Studio's JBR 21.** `java_home -v 21` silently returns JDK 17
-   on this Mac. Kiln now takes Studio's bundled JBR 21 before falling back to 17, and the fixture
+   on this Mac. Rusty Studio now takes Studio's bundled JBR 21 before falling back to 17, and the fixture
    builds with it (11.6 s with a new daemon).
 2. **D8, logcat ring. Decided by the owner: keep.** The spec's 200,000 entries and ≤ 16 MB can't
    both hold with real lines of about 110 bytes. Memory wins, which keeps about 100k lines.
@@ -728,7 +728,7 @@ Each of these is recorded in `docs/decisions.md`, with the safer default chosen.
    to split by crate, and I followed the brief.
 4. **D2, async runtime.** No tokio: std threads and channels are enough for this slice. One
    exception, for Q1: `kiln-emu` runs a current-thread tokio runtime per Running Devices stream.
-5. **D7, daemon idle stop.** Kiln uses Gradle's own idle timeout rather than a Kiln timer, so it
+5. **D7, daemon idle stop.** Rusty Studio uses Gradle's own idle timeout rather than a Rusty Studio timer, so it
    never stops a daemon that a terminal build is using.
 6. **D1, shaders.** gpui uses `runtime_shaders`, because Xcode's Metal Toolchain isn't installed.
    It wasn't installed because that's outside the approved installs.
@@ -739,7 +739,7 @@ Each of these is recorded in `docs/decisions.md`, with the safer default chosen.
    below): about 18 fps while animating against about 2, and key to changed frame at a p50 of
    about 150 ms against about 1.3 s. tokio runs only inside `kiln-emu` (D2 exception).
 8. **Q2, NDK and C++.** Not built; the spec gives it no release.
-9. **Q3, SDK installs.** `sdkmanager` installs and updates, with Kiln showing each licence; the
+9. **Q3, SDK installs.** `sdkmanager` installs and updates, with Rusty Studio showing each licence; the
    Android CLI 1.1 writes licence files itself, so it is used only for uninstall.
 10. **Highlight limit. Decided by the owner: 1 MB.** Tree-sitter highlighting stops at 1 MB (the
     spec said 16 MB); larger files open as plain text. A 50k-line file would take seconds and
@@ -749,7 +749,7 @@ Each of these is recorded in `docs/decisions.md`, with the safer default chosen.
     never javap.
 12. **Compose previews. Decided by the owner: light previews, after multi-project and G2.** The
     spec keeps Compose preview after v3; the owner pulled a light form forward: PNGs rendered out
-    of process by `android preview` on save, shown in the right panel, no layoutlib in Kiln.
+    of process by `android preview` on save, shown in the right panel, no layoutlib in Rusty Studio.
     Queued in docs/backlog.md behind a feasibility check.
 13. **Distribution.** A DMG for other Macs needs a Developer ID Application certificate and a
     notary profile to pass Gatekeeper; this Mac has only Apple Development and Distribution.
@@ -758,14 +758,14 @@ Each of these is recorded in `docs/decisions.md`, with the safer default chosen.
 
 - During the G2 runs the review session ran `./gradlew --stop` once in its scratch project. That
   stops every daemon of that Gradle version, and it took down Gradle 9.0.0 daemon 17033, which a
-  Kiln agent had started. The review session has since stopped only pids it started; affected
+  Rusty Studio agent had started. The review session has since stopped only pids it started; affected
   agent runs were re-run.
 
 Processes this team started were stopped by pid:
 - the Gradle daemon, with `kiln daemons stop`; the Kotlin daemon was already gone right after;
 - before the cold-build measurement, the Gradle daemons then in the ledger, with `kiln daemons
   stop`, and a Kotlin daemon that a team build had started (per the kiln-android engineer), by pid;
-- the hand-started emulator, with `adb -s <serial> emu kill`, and the Kiln-started one with
+- the hand-started emulator, with `adb -s <serial> emu kill`, and the Rusty Studio-started one with
   `kiln emulator stop`;
 - the app and its logcat children, which exit with the app.
 
@@ -776,6 +776,6 @@ server still runs; it was started before this work began and was left alone.
 
 Machine changes: rustup from Homebrew and the stable arm64 toolchain, nothing else installed.
 Builds wrote to the shared `~/.gradle` caches and daemon registry. No Gradle or Kotlin daemon was
-running when the work started. Kiln's own state is in
+running when the work started. Rusty Studio's own state is in
 `~/Library/Application Support/Kiln/` (the ledger and its lock) and in
 `~/Library/Caches/Kiln/` (the init script and build logs).

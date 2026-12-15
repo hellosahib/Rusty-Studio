@@ -1,27 +1,27 @@
-# Kiln architecture (v1 vertical slice)
+# Rusty Studio architecture (v1 vertical slice)
 
-Kiln is a native Rust shell over the Android toolchain. Every heavy piece (gradlew, the Gradle
+Rusty Studio is a native Rust shell over the Android toolchain. Every heavy piece (gradlew, the Gradle
 and Kotlin daemons, adb logcat, the emulator) is a supervised child process; nothing JVM-based
-runs in Kiln's address space. This document is the contract between the crates. The public
+runs in Rusty Studio's address space. This document is the contract between the crates. The public
 signatures live in each crate's `lib.rs`; change them only through the tech lead.
 
 ## Crates and dependencies
 
 ```
-kiln-proc     supervisor, ledger, stop ladders, memory, single instance (no Kiln deps)
-kiln-trace    init script, KILN-TASK parsing, Chrome-trace writer (no Kiln deps)
+kiln-proc     supervisor, ledger, stop ladders, memory, single instance (no Rusty Studio deps)
+kiln-trace    init script, KILN-TASK parsing, Chrome-trace writer (no Rusty Studio deps)
 kiln-android  env (SDK, JDK), project, sync (model), build, testrun, lint, adb + adbsock,
               logcat, emulator, avd, device, delta, pairing, sdk, signing, res, xml, ops
                                                                           -> proc, trace
-kiln-debug    JDWP client: breakpoints, step, frames, locals              (no Kiln deps)
+kiln-debug    JDWP client: breakpoints, step, frames, locals              (no Rusty Studio deps)
 kiln-lsp      LSP client over stdio, fake server, jdtls/kotlin-lsp hosting,
               verified downloads into ~/Library/Caches/kiln/servers   -> proc
 kiln-mcp      MCP over stdio and loopback HTTP                            -> android, proc, trace
-kiln-git      Git through the git CLI: status, hunks, stage, commit, switch (no Kiln deps)
+kiln-git      Git through the git CLI: status, hunks, stage, commit, switch (no Rusty Studio deps)
 kiln-index    symbol index: tree-sitter Kotlin/Java, class-file reader, on-disk cache,
               completion, definition, outline; the `kiln index serve` child   -> android, proc
 kiln-emu      emulator gRPC: streamScreenshot frames, sendMouse/sendKey; the only tokio user
-                                                                          (no Kiln deps)
+                                                                          (no Rusty Studio deps)
 kiln-cli      the `kiln` binary                                           -> android, debug, git, index, lsp, mcp, proc, trace
 kiln-app      the `kiln-app` binary (gpui)                                -> android, emu, mcp, proc
 ```
@@ -34,7 +34,7 @@ runtime on one thread per Running Devices stream, behind std types (D2 exception
 ## Process model (`kiln-proc`)
 
 - `Supervisor::spawn(kind, cmd)` makes the child lead its own process group
-  (`CommandExt::process_group(0)`), pipes stdin so the child sees EOF if Kiln dies, and writes the
+  (`CommandExt::process_group(0)`), pipes stdin so the child sees EOF if Rusty Studio dies, and writes the
   ledger entry before returning.
 - Ledger: `~/Library/Application Support/Kiln/ledger.json`, a JSON array of `Entry {kind, pid,
   start_time, exe, argv, cwd, owner}`. `start_time` comes from `proc_pidinfo(PROC_PIDTBSDINFO)`.
@@ -55,17 +55,17 @@ runtime on one thread per Running Devices stream, behind std types (D2 exception
   refusal, nobody is asked), then the app's own gate: its flags or the user's click. So
   forwarding never relaxes a gate. With no app the call runs in-process under the flags alone.
   With an app running that has another project (or none) open, reads run in-process but a side
-  effect is refused ("open this project in Kiln, or quit Kiln"), so nothing acts without a click
-  while Kiln is on screen. The app (`kiln-app/src/instance.rs`) acquires on a plain launch (only
+  effect is refused ("open this project in Rusty Studio, or quit Rusty Studio"), so nothing acts without a click
+  while Rusty Studio is on screen. The app (`kiln-app/src/instance.rs`) acquires on a plain launch (only
   `--project`, `--nav`, `--appearance`); a second plain launch hands over its `--project` (or
-  pings) and exits 0, and `kiln <path>` / `kiln open <path>` do the same from the CLI ("no Kiln
+  pings) and exits 0, and `kiln <path>` / `kiln open <path>` do the same from the CLI ("no Rusty Studio
   running", exit 1, without an app). The window opens the folder through the unsaved-changes
   dialog and comes to the front. Scripted runs (any other flag) stay out of it, so checks can run
-  beside a user's Kiln.
+  beside a user's Rusty Studio.
 - Gradle daemons leave gradlew's process group. The init script prints `KILN-DAEMON <pid>`; when
-  the same build printed "Starting a Gradle Daemon", Kiln adopts that pid. A Kotlin compile daemon
+  the same build printed "Starting a Gradle Daemon", Rusty Studio adopts that pid. A Kotlin compile daemon
   is adopted when a `KotlinCompileDaemon` pid appears during a build that was not there before it.
-  Kiln stops daemons only by ledger pid, never with `gradlew --stop`.
+  Rusty Studio stops daemons only by ledger pid, never with `gradlew --stop`.
 - Memory: `footprint(pid)` (phys_footprint via `proc_pid_rusage`) and `rss(pid)`.
 - `Kind::Indexer` is the symbol index child (`kiln index serve`). It is not persistent: it is
   stopped with its owner, and it exits on its own when stdin closes.
@@ -130,10 +130,10 @@ runtime on one thread per Running Devices stream, behind std types (D2 exception
 - Output is parsed line by line as it arrives. Problems come from AGPBI JSON (0-based, +1),
   kotlinc `e:`/`w: file://…:l:c`, aapt2 `ERROR: …:l:c-c: AAPT: error:`, and javac `X.java:l:
   error:`. The AGPBI twin wins over its plain echo.
-- If the configuration cache is rejected, Kiln retries once without it and records that.
+- If the configuration cache is rejected, Rusty Studio retries once without it and records that.
 - The full log spills to `~/Library/Caches/Kiln/projects/<hash>/build-logs/<ts>.log`. The result
   is saved to `<root>/.kiln/last-build.json` so that MCP `diagnostics` works across processes.
-- `org.gradle.jvmargs` is never touched, so Kiln reuses the terminal's daemon.
+- `org.gradle.jvmargs` is never touched, so Rusty Studio reuses the terminal's daemon.
 - APKs come from the redirect file `app/build/intermediates/apk_ide_redirect_file/<variant>/
   create<Variant>ApkListingFileRedirect/redirect.txt` → `output-metadata.json`.
 
@@ -148,7 +148,7 @@ runtime on one thread per Running Devices stream, behind std types (D2 exception
   android.intent.category.LAUNCHER`, which gives TotalTime, then `pidof`.
 - Logcat: `adb -s <serial> logcat -v epoch,uid` through the supervisor (Kind::Logcat), with
   history, so `KilnHello onCreate` shows even when it was logged before the stream attached.
-  Filtering happens in Kiln: by package pid, re-resolved when a line from an unknown pid arrives
+  Filtering happens in Rusty Studio: by package pid, re-resolved when a line from an unknown pid arrives
   after a restart, and by tag and level. The UI keeps a ring bounded by memory first (decisions D8): 16 MB, which
   holds about 100k typical lines, and never more than 200,000 entries.
 
@@ -157,13 +157,13 @@ runtime on one thread per Running Devices stream, behind std types (D2 exception
 - `kiln.init.gradle.kts` (from the proven probe) prints `KILN-TASK <path> <startMs> <endMs>
   <result>` and `KILN-DAEMON <pid>`. It is configuration-cache safe.
 - One run gives one Chrome trace (`{"traceEvents":[{"ph":"X","ts":µs,"dur":µs,…}]}`) holding
-  Kiln's spans (build, install, launch, each with its exact command and RSS) plus every Gradle
+  Rusty Studio's spans (build, install, launch, each with its exact command and RSS) plus every Gradle
   task on its own track. It is written to `<root>/.kiln/traces/<YYYYmmdd-HHMMSS-mmm>.json`; the
   newest 50 are kept, and `<root>/.kiln/.gitignore` holds `*`.
 
 ## MCP (`kiln-mcp`)
 
-- JSON-RPC 2.0, protocol revision negotiated from `initialize` (Kiln offers 2025-06-18). Methods:
+- JSON-RPC 2.0, protocol revision negotiated from `initialize` (Rusty Studio offers 2025-06-18). Methods:
   `initialize`, `notifications/initialized`, `ping`, `tools/list`, `tools/call`.
 - Tools (20, `crates/kiln-mcp/src/tools.rs`): `list_devices` (devices and AVDs), `build {module,
   variant, kind}`, `install_and_run {module, variant, serial}`, `logcat {package|tag|query, level,
@@ -183,7 +183,7 @@ runtime on one thread per Running Devices stream, behind std types (D2 exception
   (emulator-5554)", "run Gradle task :app:clean"), why a first build matters, and the client's
   self-reported name when known. Deny has the focus (Return and Escape deny); Allow Once; Allow
   for This Session only for device input, until the project closes. The call waits at most 60 s,
-  then is refused ("not approved in Kiln"), as on Deny or when the project closes. Nothing in a
+  then is refused ("not approved in Rusty Studio"), as on Deny or when the project closes. Nothing in a
   call's arguments or in device text approves it.
 - Every call, refusals included, is appended to `<root>/.kiln/command-log.jsonl` with the command
   it ran (never image bytes); an approval decision adds `approval` (once, session, denied,
@@ -223,7 +223,7 @@ a line containing the text arrives, so scripts and tests terminate.
     with a line over 64 KB, open without highlighting.
   - Console: a segmented Logcat / Build / Problems.
   - Footer: branch, problem count, launch time, and memory chips: this project's Gradle daemon
-    (the KILN-DAEMON pid of its latest sync or build; other Kiln daemons, Kotlin included, in
+    (the KILN-DAEMON pid of its latest sync or build; other Rusty Studio daemons, Kotlin included, in
     the tooltip), the emulator, logcat, the language servers and the index ("Indexing…" while
     its first open runs, then "index · N MB", its footprint).
 - Symbol index in the app (`index.rs`, `editor/intel.rs`, `editor/symbols.rs`): one
@@ -265,7 +265,7 @@ a line containing the text arrives, so scripts and tests terminate.
 - Terminal (`terminal.rs`, `terminal/{grid,pty,view}.rs`): the console's Terminal tab runs the
   user's `$SHELL` as a login shell on a PTY (`openpty`, `setsid`, `TIOCSCTTY`) in the project
   root, with the same captured login environment as Gradle and git, plus TERM=xterm-256color.
-  `vte` parses; Kiln keeps its own grid (SGR 16/256/truecolor, scroll region, alternate screen,
+  `vte` parses; Rusty Studio keeps its own grid (SGR 16/256/truecolor, scroll region, alternate screen,
   bracketed paste, line drawing), scrollback capped by `terminal_scrollback` (default 5000).
   One reader and one writer thread (a write can block); repaints only on output, at most ~60 Hz,
   so an idle terminal costs nothing. Recorded in the ledger (Kind::Other); stopped with SIGHUP
@@ -309,14 +309,14 @@ a line containing the text arrives, so scripts and tests terminate.
   Install, Update All and a secondary Uninstall that show the exact command and run only after a
   click; each licence is a dialog.
 - Running Devices lives in the 340 px right panel (⌥⌘0); frames flow only while it is open.
-  For an emulator in Kiln's ledger whose discovery file has `grpc.port` and `grpc.token`
+  For an emulator in Rusty Studio's ledger whose discovery file has `grpc.port` and `grpc.token`
   (`emulator::grpc_endpoint`), `kiln-emu` streams `streamScreenshot` as RGBA, 480 px wide, with
   `authorization: Bearer <token>`. Mouse down, drag and up on the screen go to `sendMouse`, and
   Back, Home and Overview go to `sendKey`. Otherwise it falls back to `screencap -p` at 4 fps, with
   `input tap`, `input swipe` on release, and `input keyevent`. `emulator_stream` in settings.json
   picks `"auto"` (the default), `"grpc"` or `"screencap"`. Hiding the panel drops the stream,
   which ends its thread and tokio runtime. Measured in report.md, "Q1, Running Devices".
-  Devices are named by AVD display name. Menus: Kiln, File, Edit (Undo, Redo, Cut, Copy, Paste,
+  Devices are named by AVD display name. Menus: Rusty Studio, File, Edit (Undo, Redo, Cut, Copy, Paste,
   Select All), View, Product, Debug, Tools, Window, Help.
 - Debugger: gutter breakpoints (state from `kiln_debug::Session::breakpoints`), a Debug pane with
   threads, frames and locals, Resume F9, Step Over F8, Into F7, Out ⇧F8; detach before the forward
@@ -336,7 +336,7 @@ a line containing the text arrives, so scripts and tests terminate.
   width, theme, LSP idle minutes, kotlin-lsp heap, autosave), written with defaults on first run,
   reread on save from the editor and on window activation; an invalid file keeps the last good
   values and shows the error in the footer. The values are a gpui global (`settings::Settings`)
-  for other views. Kiln › Settings… opens it; Kiln › Import Theme… and `--import-theme` convert a
+  for other views. Rusty Studio › Settings… opens it; Rusty Studio › Import Theme… and `--import-theme` convert a
   VS Code theme (JSONC) to `themes/<name>.json` (`vstheme.rs`: workbench keys and tokenColors
   scopes onto `Palette` fields) and select it.
 - Crash journal (`journal.rs`): dirty buffers to `Application Support/Kiln/journal/<project

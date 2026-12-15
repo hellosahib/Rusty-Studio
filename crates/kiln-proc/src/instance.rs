@@ -124,7 +124,7 @@ impl Instance {
             }
             if Instant::now() >= deadline {
                 return Err(io::Error::other(format!(
-                    "another Kiln holds {} but does not answer on {}",
+                    "another Rusty Studio holds {} but does not answer on {}",
                     dir.join(LOCK).display(),
                     dir.join(SOCK).display()
                 )));
@@ -255,7 +255,7 @@ impl Client {
     pub fn recv(&mut self) -> io::Result<Value> {
         let mut line = String::new();
         if self.r.read_line(&mut line)? == 0 {
-            return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "Kiln closed kiln.sock"));
+            return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "Rusty Studio closed kiln.sock"));
         }
         serde_json::from_str(&line).map_err(io::Error::other)
     }

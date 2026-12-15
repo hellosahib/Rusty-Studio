@@ -28,7 +28,7 @@ the runtime's threads and memory. gpui's own executors drive the UI.
 is HTTP/2, and Rust's HTTP/2 client (`h2`) needs tokio. tokio lives only in `kiln-emu`, which is
 the only crate that depends on it (`cargo tree -i tokio` on macOS shows `h2`, `tokio-util` and
 `kiln-emu`, used only by `kiln-app`). Each Running Devices stream owns one current-thread
-runtime on its own thread (`kiln-emu-grpc`). The rest of Kiln talks to it through std types: a
+runtime on its own thread (`kiln-emu-grpc`). The rest of Rusty Studio talks to it through std types: a
 latest-frame slot behind a `Mutex` and `Condvar`, and a `send(Input)` call. Dropping the stream
 (the panel is hidden) ends the thread, drops the runtime and closes the connection, so no tokio
 thread exists while Running Devices is closed. tonic was not used: gRPC framing is a 5-byte
@@ -51,25 +51,25 @@ every step stays a command a user could run by hand.
 
 ## D5. Android Studio's bundled JBR 21 is a rung of the JDK ladder
 
-On this Mac, `/usr/libexec/java_home -v 21` exits 0 and prints a JDK 17 home. Kiln reads each
+On this Mac, `/usr/libexec/java_home -v 21` exits 0 and prints a JDK 17 home. Rusty Studio reads each
 candidate's `release` file and accepts only the version it asked for.
 
 - Owner decision (2026-12-15): use Android Studio's JBR 21. It sits after `java_home -v 21` and
   before the JDK 17 fallback.
-- Kiln looks in `/Applications` and `~/Applications` for `Android Studio*.app`, stable Studio
+- Rusty Studio looks in `/Applications` and `~/Applications` for `Android Studio*.app`, stable Studio
   first, then other channels by name, and takes the first JBR whose `release` says 21.
 - `kiln env` names the rung as "Android Studio JBR". On this Mac it picks the Preview's JBR 21.0.10,
   and the fixture builds with it.
 
 ## D6. MCP hand-rolled over JSON-RPC
 
-The spec names rmcp, but whether rmcp speaks the negotiated revision is unverified. Kiln needs
+The spec names rmcp, but whether rmcp speaks the negotiated revision is unverified. Rusty Studio needs
 only `initialize`, `tools/list` and `tools/call`, so it uses `serde_json` and a small HTTP
 listener. This keeps Origin and Host validation in plain view.
 
-## D7. Gradle daemons Kiln starts expire after 15 idle minutes
+## D7. Gradle daemons Rusty Studio starts expire after 15 idle minutes
 
-Kiln passes `-Dorg.gradle.daemon.idletimeout=900000` on every build.
+Rusty Studio passes `-Dorg.gradle.daemon.idletimeout=900000` on every build.
 
 - Observed: with the value set to 30000, the daemon that build started exited 31 s after the
   build.
@@ -78,11 +78,11 @@ Kiln passes `-Dorg.gradle.daemon.idletimeout=900000` on every build.
   whether that daemon had been started without the flag. If it holds, the terminal's daemon is
   never replaced or cut short. `org.gradle.jvmargs` stays untouched either way.
 - Configuration-cache reuse still works with the flag.
-- This uses Gradle's own idleness, which counts terminal builds too, rather than a Kiln timer that
+- This uses Gradle's own idleness, which counts terminal builds too, rather than a Rusty Studio timer that
   could stop a daemon in the middle of someone else's build.
 - Partly verified: whether the Kotlin compile daemon exits with its Gradle daemon. Right after
   `kiln daemons stop` stopped the Gradle daemon, no Kotlin daemon was running, but when it exited
-  wasn't observed. The Kotlin daemon has its own idle shutdown, and Kiln stops ledger daemons by
+  wasn't observed. The Kotlin daemon has its own idle shutdown, and Rusty Studio stops ledger daemons by
   pid with `kiln daemons stop`.
 
 ## D8. The Logcat console ring is bounded by memory first
@@ -115,3 +115,15 @@ Decided by the owner on 2026-12-15, under the rule against decompiling Google SD
 android.jar and every library jar, `kiln-index` reads the class file's declaration metadata:
 constant pool, access flags, supertypes, field and method names, descriptors and `Signature`.
 Code attributes (method bodies) are skipped by length and never read, and javap is never run.
+
+## D11. The app is named Rusty Studio; internal names stay kiln
+
+Decided by the owner on 2026-12-15: "Also change the name of the app to Rusty Studio". Everything
+a user reads says Rusty Studio: the bundle (`Rusty Studio.app`, `CFBundleName` and
+`CFBundleDisplayName`), the DMG (`Rusty-Studio-<version>-arm64.dmg`) and its volume, window and
+menu titles, the start screen, dialogs, messages, MCP tool descriptions, CLI messages and the
+docs. Internal names unchanged; revisit if the owner wants a full rename: the `kiln-*` crates,
+the `kiln` command, the MCP server id `kiln`, the bundle ID `dev.kiln.Kiln` (changing it resets
+macOS permissions), `~/Library/Application Support/Kiln` and `~/Library/Caches/kiln` (moving
+them needs a migration), the ledger and `kiln.sock`, `KILN_*` variables and `TERM_PROGRAM=Kiln`
+in the terminal. Renaming the `kiln` command is a separate question with the owner.

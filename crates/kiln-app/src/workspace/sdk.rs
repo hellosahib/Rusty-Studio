@@ -75,7 +75,7 @@ pub fn plan(op: Op, packages: &[String], root: &Path, ide_sdk: &Path, path_var: 
     let cli = sdk::android_cli(path_var);
     let tool = match sdk::tool_for(op, tools.as_ref(), cli.as_deref()) {
         Some(Tool::AndroidCli(_)) if op != Op::Uninstall => {
-            return Err("No sdkmanager: install cmdline-tools;latest first. Kiln does not install with the Android CLI, which accepts licences without showing them.".into());
+            return Err("No sdkmanager: install cmdline-tools;latest first. Rusty Studio does not install with the Android CLI, which accepts licences without showing them.".into());
         }
         Some(t) => t,
         None => return Err(format!("No sdkmanager in {}/cmdline-tools and no Android CLI on PATH", root.display())),

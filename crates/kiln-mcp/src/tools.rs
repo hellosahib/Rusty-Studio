@@ -20,7 +20,7 @@ pub const TYPE_TEXT_MAX: usize = 1000;
 /// show_diff's `new_text`, in bytes.
 pub const SHOW_DIFF_MAX: usize = 512 * 1024;
 /// What open_file and show_diff answer without the app (`kiln mcp`).
-pub const NEEDS_APP: &str = "needs the Kiln app: open this project in Kiln and use its MCP server (`kiln mcp` has no window to show it in)";
+pub const NEEDS_APP: &str = "needs the Rusty Studio app: open this project in Rusty Studio and use its MCP server (`kiln mcp` has no window to show it in)";
 pub const SWIPE_MAX_MS: u64 = 10_000;
 const COORD_MAX: u64 = 100_000;
 
@@ -145,7 +145,7 @@ fn table() -> Vec<(&'static str, String, Value, Hints)> {
             "Boot an AVD headless and read-only (-no-window -read-only) and wait until it has booted (up to 180 s). Returns its serial. Refused when that AVD is already running.".into(),
             obj(json!({"avd": {"type": "string", "description": "AVD name, as list_devices gives it"}}), &["avd"]), ACTS),
         ("stop_emulator",
-            "Stop an emulator Kiln started (adb emu kill). Refused for any emulator Kiln did not start.".into(),
+            "Stop an emulator Rusty Studio started (adb emu kill). Refused for any emulator Rusty Studio did not start.".into(),
             obj(json!({"serial": {"type": "string", "description": "emulator-<port>"}}), &["serial"]), DESTRUCTIVE),
         ("screenshot",
             format!("Capture the device screen as a JPEG (quality 70, at most 1280 px on the long side). Returns the image, its path, and the device and scaled sizes. {PIXELS} {UNTRUSTED}"),
@@ -154,14 +154,14 @@ fn table() -> Vec<(&'static str, String, Value, Hints)> {
             format!("The on-screen view hierarchy: clickable or text nodes only, {{id, text, bounds [x1,y1,x2,y2], clickable}}, at most 300. text falls back to the content description. {UNTRUSTED}"),
             obj(json!({"serial": serial}), &[]), RO),
         ("tap",
-            format!("Tap the screen at (x, y). {PIXELS} Needs `kiln mcp --allow-device-input`, and in the Kiln app the user approves each call."),
+            format!("Tap the screen at (x, y). {PIXELS} Needs `kiln mcp --allow-device-input`, and in the Rusty Studio app the user approves each call."),
             obj(json!({"serial": serial, "x": coord, "y": coord}), &["x", "y"]), DESTRUCTIVE),
         ("swipe",
-            format!("Swipe from (x1, y1) to (x2, y2) over duration_ms (default 300). {PIXELS} Needs `kiln mcp --allow-device-input`, and in the Kiln app the user approves each call."),
+            format!("Swipe from (x1, y1) to (x2, y2) over duration_ms (default 300). {PIXELS} Needs `kiln mcp --allow-device-input`, and in the Rusty Studio app the user approves each call."),
             obj(json!({"serial": serial, "x1": coord, "y1": coord, "x2": coord, "y2": coord,
                 "duration_ms": {"type": "integer", "minimum": 0, "maximum": SWIPE_MAX_MS}}), &["x1", "y1", "x2", "y2"]), DESTRUCTIVE),
         ("type_text",
-            format!("Type text into the focused field (adb input text). At most {TYPE_TEXT_MAX} characters. Needs `kiln mcp --allow-device-input`, and in the Kiln app the user approves each call."),
+            format!("Type text into the focused field (adb input text). At most {TYPE_TEXT_MAX} characters. Needs `kiln mcp --allow-device-input`, and in the Rusty Studio app the user approves each call."),
             obj(json!({"serial": serial, "text": {"type": "string", "minLength": 1, "maxLength": TYPE_TEXT_MAX}}), &["text"]), DESTRUCTIVE),
         ("sync_project",
             format!("Refresh the project model from Gradle: modules, their kind and variants. {RUNS_GRADLE} {UNTRUSTED}"),
@@ -186,14 +186,14 @@ fn table() -> Vec<(&'static str, String, Value, Hints)> {
                 "dir": {"type": "string", "description": "absolute path of the new project's folder; must not exist or be empty"},
             }), &["template", "name", "min_sdk", "dir"]), ACTS),
         ("open_file",
-            "Open a project file in the Kiln editor, optionally at a 1-based line and column, for the user to look at. Changes nothing on disk. Needs the Kiln app.".into(),
+            "Open a project file in the Rusty Studio editor, optionally at a 1-based line and column, for the user to look at. Changes nothing on disk. Needs the Rusty Studio app.".into(),
             obj(json!({
                 "path": {"type": "string", "description": "a file in this project, absolute or relative to its root"},
                 "line": {"type": "integer", "minimum": 1},
                 "column": {"type": "integer", "minimum": 1},
             }), &["path"]), RO),
         ("show_diff",
-            format!("Show the user, in the Kiln editor, a diff of a project file against proposed new text. Never writes the file: the user applies the change themselves. Returns the added and removed line counts. new_text is at most {SHOW_DIFF_MAX} bytes. Needs the Kiln app."),
+            format!("Show the user, in the Rusty Studio editor, a diff of a project file against proposed new text. Never writes the file: the user applies the change themselves. Returns the added and removed line counts. new_text is at most {SHOW_DIFF_MAX} bytes. Needs the Rusty Studio app."),
             obj(json!({
                 "path": {"type": "string", "description": "a file in this project, absolute or relative to its root"},
                 "new_text": {"type": "string", "description": "the file's proposed full contents"},
@@ -520,26 +520,26 @@ pub fn gate(name: &str, allow: Allow, built: bool) -> Result<(), String> {
         "tap" | "swipe" | "type_text" if !allow.device_input => {
             return Err(format!(
                 "{name} drives the device's UI, so it is refused: start the server as \
-                 `kiln mcp --allow-device-input` to allow it (with the Kiln app running, you are then also asked each time)."
+                 `kiln mcp --allow-device-input` to allow it (with the Rusty Studio app running, you are then also asked each time)."
             ));
         }
         "run_gradle_task" if !allow.gradle_tasks => {
             return Err("run_gradle_task runs any Gradle task, so it is refused: start the server as \
-                 `kiln mcp --allow-gradle-tasks` to allow it (with the Kiln app running, you are then also asked each time)."
+                 `kiln mcp --allow-gradle-tasks` to allow it (with the Rusty Studio app running, you are then also asked each time)."
                 .into());
         }
         "create_project" if !allow.create_project => {
             return Err("create_project writes a new project to disk, so it is refused: start the server as \
-                 `kiln mcp --allow-create-project` to allow it (with the Kiln app running, you are then also asked each time)."
+                 `kiln mcp --allow-create-project` to allow it (with the Rusty Studio app running, you are then also asked each time)."
                 .into());
         }
         _ => {}
     }
     if !read_only(name) && !built && !allow.first_build {
         return Err(format!(
-            "{name} is refused: Kiln has never built this project, and a build runs the project's own \
-             build-script code. Build it once in Kiln (or `kiln build`), or restart the server with \
-             `kiln mcp --allow-first-build` (with the Kiln app running, you are then also asked)."
+            "{name} is refused: Rusty Studio has never built this project, and a build runs the project's own \
+             build-script code. Build it once in Rusty Studio (or `kiln build`), or restart the server with \
+             `kiln mcp --allow-first-build` (with the Rusty Studio app running, you are then also asked)."
         ));
     }
     Ok(())

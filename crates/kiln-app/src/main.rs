@@ -188,11 +188,11 @@ fn main() {
              hover and completion there with timings, stops it and checks its pid is gone; no window.\n\
              --lsp-fake runs the check against kiln-lsp's scripted fake server instead.\n\
              --settings-path writes settings.json with the defaults if it's missing and prints its path;\n\
-             --settings prints the values Kiln would use from <file> (1 and the error if it doesn't parse).\n\
+             --settings prints the values Rusty Studio would use from <file> (1 and the error if it doesn't parse).\n\
              --import-theme converts a VS Code colour theme, saves it under themes/ and selects it.\n\
              --journal-check lists the crash journal's unsaved files for a project; --session prints the\n\
              project's saved session (.kiln/session.json). None of these opens a window.\n\
-             One Kiln runs per user: a plain launch (only --project, --nav, --appearance) while one runs\n\
+             One Rusty Studio runs per user: a plain launch (only --project, --nav, --appearance) while one runs\n\
              hands it the project (or just pings it) and exits 0. Scripted runs (any other flag) run on\n\
              their own beside it."
         );
@@ -307,7 +307,7 @@ fn main() {
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 titlebar: Some(TitlebarOptions {
-                    title: Some("Kiln".into()),
+                    title: Some("Rusty Studio".into()),
                     appears_transparent: true,
                     traffic_light_position: Some(point(px(16.), px(20.))),
                 }),
@@ -333,15 +333,15 @@ fn menus(recent: &[PathBuf]) -> Vec<Menu> {
     let home = recent::home();
     let open_recent: Vec<MenuItem> = recent.iter().map(|p| MenuItem::action(recent::short(p, &home, 60), OpenRecent(p.clone())).disabled(!p.is_dir())).collect();
     vec![
-        Menu::new("Kiln").items([
-            MenuItem::action("About Kiln", About),
+        Menu::new("Rusty Studio").items([
+            MenuItem::action("About Rusty Studio", About),
             MenuItem::separator(),
             MenuItem::action("Settings…", Settings),
             MenuItem::action("Import Theme…", ImportTheme),
             MenuItem::separator(),
-            MenuItem::action("Hide Kiln", Hide),
+            MenuItem::action("Hide Rusty Studio", Hide),
             MenuItem::separator(),
-            MenuItem::action("Quit Kiln", Quit),
+            MenuItem::action("Quit Rusty Studio", Quit),
         ]),
         Menu::new("File").items([
             MenuItem::action("New Project…", NewProject),
@@ -397,7 +397,7 @@ fn menus(recent: &[PathBuf]) -> Vec<Menu> {
         Menu::new("Tools").items([MenuItem::action("SDK Manager", SdkManager)]),
         // gpui hands the menu named "Window" to NSApp.windowsMenu, so macOS lists windows there.
         Menu::new("Window").items([MenuItem::action("Minimize", Minimize), MenuItem::action("Zoom", Zoom)]),
-        Menu::new("Help").items([MenuItem::action("Kiln Help", Help).disabled(true)]),
+        Menu::new("Help").items([MenuItem::action("Rusty Studio Help", Help).disabled(true)]),
     ]
 }
 

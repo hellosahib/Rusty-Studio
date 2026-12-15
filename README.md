@@ -1,6 +1,6 @@
-# Kiln
+# Rusty Studio
 
-Kiln is a lightweight, low-memory Android IDE for macOS on Apple silicon, written in Rust. It runs
+Rusty Studio is a lightweight, low-memory Android IDE for macOS on Apple silicon, written in Rust. It runs
 Gradle, adb, logcat and the emulator as supervised child processes instead of inside one large
 JVM. Version 1 is a companion to Android Studio for the daily loop: edit, build, run, and read
 logcat. It is also usable by agents through an MCP server.
@@ -13,7 +13,7 @@ This repository holds a working vertical slice of v1:
   syntax highlighting, Run and Stop, a Logcat / Build / Problems console, and a memory chip for
   each child process.
 
-Agents working on Kiln start with [`AGENTS.md`](AGENTS.md). See [`docs/architecture.md`](docs/architecture.md) for how the crates fit together,
+Agents working on Rusty Studio start with [`AGENTS.md`](AGENTS.md). See [`docs/architecture.md`](docs/architecture.md) for how the crates fit together,
 [`docs/decisions.md`](docs/decisions.md) for the choices made and the questions still open, and
 [`docs/backlog.md`](docs/backlog.md) for the open work to pick up next. [`docs/worktasks.md`](docs/worktasks.md)
 says what is built, in progress, queued and deferred, for resuming the work; [`docs/spec.md`](docs/spec.md)
@@ -29,7 +29,7 @@ is a snapshot of the owner's spec.
 - An Android SDK at `~/Library/Android/sdk`, or `ANDROID_HOME`, or `sdk.dir` in
   `local.properties`.
 - JDK 21: one that `/usr/libexec/java_home` can find, or the JBR bundled with Android Studio.
-  Kiln falls back to JDK 17 with a warning.
+  Rusty Studio falls back to JDK 17 with a warning.
 
 ## Build
 
@@ -37,7 +37,7 @@ is a snapshot of the owner's spec.
 cargo build --release          # target/release/kiln and target/release/kiln-app
 cargo test
 cargo clippy --all-targets -- -D warnings
-sh crates/kiln-app/bundle.sh   # target/Kiln.app, so the app has a bundle id
+sh crates/kiln-app/bundle.sh   # target/Rusty Studio.app, so the app has a bundle id
 ```
 
 ## Use the CLI
@@ -46,7 +46,7 @@ Run these from an Android project's root, or pass `--project <path>`. `fixtures/
 one-activity sample app that logs `KilnHello: onCreate`.
 
 ```sh
-kiln env                       # SDK and JDK Kiln will use, and why
+kiln env                       # SDK and JDK Rusty Studio will use, and why
 kiln devices                   # online devices with API level and ABI
 kiln emulator start <avd> --headless
 kiln build                     # assembleDebug; prints tasks, problems, APK and trace path
@@ -55,7 +55,7 @@ kiln git status|diff <f>|stage <f>|unstage <f>|commit -m <msg>|branches|switch <
 kiln new --name Demo --template compose|views|none --package dev.demo --min-sdk 24 ~/dev/Demo
 kiln logcat --until onCreate --timeout 30
 kiln trace                     # the ten slowest steps of the newest run
-kiln daemons                   # Gradle and Kotlin daemons Kiln started, with memory
+kiln daemons                   # Gradle and Kotlin daemons Rusty Studio started, with memory
 kiln daemons stop              # stop them by pid (never `gradlew --stop`)
 ```
 
@@ -81,22 +81,22 @@ kiln signing init --keystore release.p12 --alias release
 
 - **Every build** runs
   `gradlew --console=plain --configuration-cache --build-cache` with an init script that times
-  each task. Kiln never edits `org.gradle.jvmargs`, so it reuses the daemon your terminal uses.
-  Daemons that Kiln starts stop themselves after 15 idle minutes.
+  each task. Rusty Studio never edits `org.gradle.jvmargs`, so it reuses the daemon your terminal uses.
+  Daemons that Rusty Studio starts stop themselves after 15 idle minutes.
 - **The app module** comes from the synced model (the first application module by Gradle path;
   `--module` picks another), so projects that apply AGP through convention plugins, such as
   nowinandroid's `build-logic`, open and build. Commands that need it on a never-synced project
   sync first. `fixtures/convention` is such a project.
 - **Each run** writes a Chrome-trace JSON to `.kiln/traces/`; open it in
-  [Perfetto](https://ui.perfetto.dev). Kiln adds `.kiln/.gitignore`, so the directory never shows
+  [Perfetto](https://ui.perfetto.dev). Rusty Studio adds `.kiln/.gitignore`, so the directory never shows
   up in Git.
 - **Child processes** are recorded in `~/Library/Application Support/Kiln/ledger.json`, keyed by
-  pid and start time, so Kiln only ever stops processes it can prove it started.
+  pid and start time, so Rusty Studio only ever stops processes it can prove it started.
 
 ## Use the app
 
 ```sh
-target/Kiln.app/Contents/MacOS/kiln-app --project fixtures/hello
+"target/Rusty Studio.app/Contents/MacOS/kiln-app" --project fixtures/hello
 ```
 
 - Use **Run** (▶) to build, install and launch, then follow the app's logcat. Use **Stop** (■) to
@@ -113,10 +113,10 @@ target/Kiln.app/Contents/MacOS/kiln-app --project fixtures/hello
   console takes a filter query.
 - `--build`, `--build-aab`, `--test <:m>`, `--lint`, `--sync`, `--avds` and `--frames <n>` run
   one action and quit with 0 on success, for scripted checks.
-- Kotlin and Java: Kiln's symbol index answers at once, before (or without) a language server:
+- Kotlin and Java: Rusty Studio's symbol index answers at once, before (or without) a language server:
   name completion (⌃Space, or as you type), Go to Definition (F12), Go to Symbol in File (⇧⌘O)
   and Go to Symbol in Project (⌘T). Its answers are marked `index`. A library symbol has no
-  source to open, so Kiln shows its name and signature instead.
+  source to open, so Rusty Studio shows its name and signature instead.
 - `--complete <file>:<line>:<col>` prints the completions there and quits: XML from the schema,
   `.kt` and `.java` from the index.
 
@@ -124,9 +124,9 @@ The app also starts the MCP server on a random loopback port.
 
 ### Settings, themes and recovery
 
-Kiln › Settings… opens `~/Library/Application Support/Kiln/settings.json` in the editor. Kiln
+Rusty Studio › Settings… opens `~/Library/Application Support/Kiln/settings.json` in the editor. Rusty Studio
 writes the file with the defaults on first run and reads it again when you save it, or when the
-window comes back to the front. If the file doesn't parse, Kiln keeps the last good values and
+window comes back to the front. If the file doesn't parse, Rusty Studio keeps the last good values and
 shows the error in the footer. JSON has no comments, so the keys are listed here:
 
 | Key | Default | Meaning |
@@ -136,21 +136,21 @@ shows the error in the footer. JSON has no comments, so the keys are listed here
 | `theme` | `"auto"` | `"auto"` follows macOS; `"light"`, `"dark"`, or an imported theme's name. |
 | `lsp_idle_minutes` | `15` | Stop a language server after this many idle minutes. |
 | `kotlin_lsp_heap_mb` | `1536` | kotlin-lsp's maximum heap (`-Xmx`), in MB. |
-| `autosave` | `false` | Save every changed file when the Kiln window loses focus. |
+| `autosave` | `false` | Save every changed file when the Rusty Studio window loses focus. |
 | `terminal_scrollback` | `5000` | Lines the terminal keeps above the screen, 100 to 100,000. |
 | `terminal_option_as_meta` | `false` | ⌥ sends ESC + the key in the terminal (Meta) instead of the character macOS composes. |
-| `index_enabled` | `true` | Run Kiln's symbol index for the open project (completion and Go to Definition before a language server is ready, ⇧⌘O and ⌘T). |
-| `emulator_stream` | `"auto"` | Running Devices: `"auto"` streams over the emulator's gRPC when Kiln started the emulator, else falls back to `screencap`; `"grpc"` or `"screencap"` force one. |
+| `index_enabled` | `true` | Run Rusty Studio's symbol index for the open project (completion and Go to Definition before a language server is ready, ⇧⌘O and ⌘T). |
+| `emulator_stream` | `"auto"` | Running Devices: `"auto"` streams over the emulator's gRPC when Rusty Studio started the emulator, else falls back to `screencap`; `"grpc"` or `"screencap"` force one. |
 
-Unknown keys are ignored. Kiln › Import Theme… (or `kiln-app --import-theme <file.json>`) reads a
-VS Code colour theme, comments and trailing commas included. Kiln takes the editor background,
+Unknown keys are ignored. Rusty Studio › Import Theme… (or `kiln-app --import-theme <file.json>`) reads a
+VS Code colour theme, comments and trailing commas included. Rusty Studio takes the editor background,
 foreground, selection, line highlight and line numbers, plus the token colours for keywords,
 strings, comments, numbers, constants, types, functions and variables. It saves the result to
 `themes/<name>.json` beside settings.json and selects it.
 
-- **Crash journal.** Two seconds after you stop typing, Kiln copies each unsaved file to
+- **Crash journal.** Two seconds after you stop typing, Rusty Studio copies each unsaved file to
   `journal/<project hash>/` in the same folder. Saving or closing the file removes its copy, and so
-  does a clean quit. If Kiln crashes or is killed, it lists the files when you next open the
+  does a clean quit. If Rusty Studio crashes or is killed, it lists the files when you next open the
   project, with Restore and Discard for each one. Restore opens the file with your unsaved text,
   and ⌘Z goes back to the version on disk.
 - **Session.** Each project's open tabs (with cursor and scroll position), the navigator and
@@ -165,18 +165,18 @@ Headless checks: `--settings-path`, `--settings <file>`, `--import-theme <file>`
 ## Install on other Macs (DMG)
 
 ```sh
-scripts/dmg.sh        # target/Kiln-<version>-arm64.dmg, with Kiln.app and the kiln CLI inside
+scripts/dmg.sh        # target/Rusty-Studio-<version>-arm64.dmg, with Rusty Studio.app and the kiln CLI inside
 ```
 
-Testers drag Kiln.app to Applications. It needs an Apple-silicon Mac on macOS 11 or later, the
-Android SDK, and JDK 21 (or Android Studio, whose bundled JBR Kiln uses). The CLI is at
-`/Applications/Kiln.app/Contents/MacOS/kiln`.
+Testers drag Rusty Studio.app to Applications. It needs an Apple-silicon Mac on macOS 11 or later, the
+Android SDK, and JDK 21 (or Android Studio, whose bundled JBR Rusty Studio uses). The CLI is at
+`"/Applications/Rusty Studio.app/Contents/MacOS/kiln"`.
 
 By default the app is signed ad hoc, so Gatekeeper blocks it on first open on other Macs. Testers
 allow it once, either way:
 
 - open it, then System Settings → Privacy & Security → Open Anyway;
-- or, in a terminal: `xattr -dr com.apple.quarantine /Applications/Kiln.app`.
+- or, in a terminal: `xattr -dr com.apple.quarantine "/Applications/Rusty Studio.app"`.
 
 These steps follow Apple's documented behaviour; they haven't been tried on a second Mac yet.
 
@@ -194,7 +194,7 @@ KILN_SIGN_ID="Developer ID Application: <name> (<team>)" KILN_NOTARY_PROFILE=kil
 `.github/workflows/release.yml` makes a release in one step. In the repository's Actions tab,
 choose **Release DMG → Run workflow**, pick the branch and enter a version such as `0.2.0`. It
 builds the DMG on an Apple-silicon runner, then creates the tag `v0.2.0` at that commit and a
-release with `Kiln-0.2.0-arm64.dmg` and its `.sha256` attached. The version comes from what you
+release with `Rusty-Studio-0.2.0-arm64.dmg` and its `.sha256` attached. The version comes from what you
 enter, not `Cargo.toml`. If the build fails, no tag or release is created. From a terminal:
 
 ```sh
@@ -217,7 +217,7 @@ claude mcp add --scope local kiln -- kiln mcp --project /path/to/project
   `screenshot`, `ui_tree`, `tap`, `swipe`, `type_text`, `sync_project`, `run_tests`, `lint`,
   `run_gradle_task` and `create_project`.
 - **Opt-ins:** device input needs `kiln mcp --allow-device-input`, arbitrary Gradle tasks need
-  `--allow-gradle-tasks`, creating a project needs `--allow-create-project`, and a project Kiln
+  `--allow-gradle-tasks`, creating a project needs `--allow-create-project`, and a project Rusty Studio
   has never built needs `--allow-first-build`. Every
   call is logged in `.kiln/command-log.jsonl`.
 - **Transports:**

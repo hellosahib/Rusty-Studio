@@ -24,7 +24,7 @@ is given), **todo**, **deferred** (the spec puts it after v3 or rules it out).
 | A11 | Device interaction | screenshot (`screencap -p`, JPEG q70, ≤1280 px), UI tree (`uiautomator dump`, clickable/text nodes ≤300), tap, swipe, type text | built (`kiln screenshot|ui|tap|swipe|type|key`; 590×1280 JPEG in 0.3 s; tap reached the app) |
 | A12 | Logcat parity | filters (done), stack-trace continuation lines, "N lines dropped" marker, package:mine across restarts (done), saved filters, clickable stack traces | built (CLI `kiln logcat --filter`; app console with query box, saved filters, dropped marker, clickable stack frames). Stack-trace joining is a heuristic, not seen on a real crash |
 | A13 | SDK manager | list from `package.xml`; `sdkmanager` install / uninstall / update; licences shown and accepted one by one; outdated cmdline-tools detected | built (`kiln sdk list|install|uninstall|update|licenses`; list matches `sdkmanager --list_installed`). Installs verified only on temp SDK roots, decline path only; see question Q3 |
-| A14 | Debug launch | `am start -D` plus an adb forward `tcp:<n> jdwp:<pid>` that Kiln owns and removes | built (`kiln run --debug`; jdb attached; forward removed) |
+| A14 | Debug launch | `am start -D` plus an adb forward `tcp:<n> jdwp:<pid>` that Rusty Studio owns and removes | built (`kiln run --debug`; jdb attached; forward removed) |
 | A15 | MCP Android tools | `start_emulator`, `stop_emulator`, `screenshot`, `ui_tree`, `tap`/`swipe`/`type_text`, `build {module, variant, kind}`, `install_and_run {module, variant, serial}`, `logcat {level, since}`, `sync_project`, `run_gradle_task`; read-only / side-effecting annotations; destructive steps gated | built (20 tools with annotations, `--allow-create-project` too; `--allow-device-input`, `--allow-gradle-tasks`, `--allow-first-build`; command log). Emulator start/stop success paths not run |
 | A16 | App UI | variant picker, Build APK / AAB, sync banner, device manager, Gradle tasks, problems click-through, logcat filters, SDK manager | built (variant picker, Build APK/AAB, sync banner, device manager, SDK Manager panel with licence dialog, tests, lint, problems click-through, logcat filters, debug launch). Seen on screen in later visual passes; what is still unseen is listed in report.md, "What does not work" |
 | A17 | Android XML | syntax highlighting, schema completion from `attrs.xml`, aapt2 errors after build (done) | built (XML highlighting; completion of attributes, values and `@string/…` from `res::Schema` and `res::ResIndex`; aapt2 errors) |
@@ -49,7 +49,7 @@ is given), **todo**, **deferred** (the spec puts it after v3 or rules it out).
 | C5 | Signing wizard | Writes a `signingConfig`; keystore through `keytool` | built (`kiln signing init`: keytool keystore, `signingConfigs` patch for Kotlin and Groovy DSL; signed release verified with apksigner; password only via env) |
 | C6 | Dependencies view | `VariantDependencies` through a `ModelBuilderParameter` | built (`kiln deps [--runtime]`: VariantDependencies through a proxy `ModelBuilderParameter` from the init script; conflicts `a -> b` from Gradle's resolution result). Reaches AGP's builder through a Gradle internal wrapper field; tried on AGP 8.13 / Gradle 9.0 only |
 | C7 | Rust SDK and AVD writers | Replace `sdkmanager` / `avdmanager` | built (zip installer with repository checksum, licence hashes; Rust AVD writer). Temp roots only; Rust-written AVDs never booted |
-| C8 | Running Devices | Embedded device screen; spec: gRPC `streamScreenshot` | built: emulator gRPC frames and input (`kiln-emu`, about 18 fps animating, 150 ms key to frame) for Kiln-started emulators with a token, `screencap` fallback otherwise; Back, Home, Overview; taps seen on screen, a real-pointer drag not yet (report "Q1, Running Devices") |
+| C8 | Running Devices | Embedded device screen; spec: gRPC `streamScreenshot` | built: emulator gRPC frames and input (`kiln-emu`, about 18 fps animating, 150 ms key to frame) for Rusty Studio-started emulators with a token, `screencap` fallback otherwise; Back, Home, Overview; taps seen on screen, a real-pointer drag not yet (report "Q1, Running Devices") |
 | C9 | Resource index | Own `res/values` index for XML intelligence | built (`res::ResIndex`, used by XML completion) |
 
 ## v3
@@ -71,6 +71,6 @@ App Inspection, Layout and Database Inspector (non-goals), Firebase and Play int
 - **Q2. NDK and C++** (clangd, LLDB) has no release in the spec. Default: not built.
 - **Q3. Which tool installs SDK packages.** The brief prefers the Android CLI, but its 1.1 jar
   writes licence files itself, with no per-licence prompt, against the spec's "licences shown
-  and accepted one by one". Default: `sdkmanager` for install and update, with Kiln showing each
+  and accepted one by one". Default: `sdkmanager` for install and update, with Rusty Studio showing each
   licence; the Android CLI only for uninstall, or (after a warning) when there is no
   `sdkmanager`.

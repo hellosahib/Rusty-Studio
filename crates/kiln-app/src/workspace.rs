@@ -2157,7 +2157,7 @@ impl Workspace {
         // This project's Gradle daemon; other projects' and Kotlin daemons only in its tooltip.
         let (n, others) = self.mem_others;
         let ours = self.mem.iter().find(|(k, _)| *k == Kind::GradleDaemon).map(|(_, b)| human(*b));
-        let tip = SharedString::from(if n > 0 { format!("{MEM_TIP}\nOther Kiln daemons: {n}, {}", human(others)) } else { MEM_TIP.into() });
+        let tip = SharedString::from(if n > 0 { format!("{MEM_TIP}\nOther Rusty Studio daemons: {n}, {}", human(others)) } else { MEM_TIP.into() });
         let gradle = (ours.is_some() || n > 0).then(|| {
             chip("layers", format!("Gradle {}", ours.unwrap_or_else(|| "–".into())), p.muted).id("mem-gradle").tooltip(move |_, cx| cx.new(|_| Tip(tip.clone())).into())
         });
@@ -2233,7 +2233,7 @@ impl Workspace {
                                 .gap(px(10.))
                                 .pt(px(20.))
                                 .child(div().size(px(72.)).rounded(px(18.)).bg(p.accent).flex().items_center().justify_center().child(icon("layers-bold", 38., p.on_accent)))
-                                .child(div().text_size(px(26.)).font_weight(FontWeight::SEMIBOLD).child("Kiln"))
+                                .child(div().text_size(px(26.)).font_weight(FontWeight::SEMIBOLD).child("Rusty Studio"))
                                 .child(div().text_size(px(13.)).text_color(p.muted).child("Open an Android project to start.")),
                         )
                         .child(
@@ -2372,7 +2372,7 @@ impl Render for Workspace {
             .on_action(cx.listener(|w, _: &SdkManager, _, cx| w.open_sdk(cx)))
             .on_action(cx.listener(|_, _: &About, window, cx| {
                 let detail = format!("Version {}\nA low-memory Android IDE for macOS.", env!("CARGO_PKG_VERSION"));
-                drop(window.prompt(gpui::PromptLevel::Info, "Kiln", Some(&detail), &["OK"], cx));
+                drop(window.prompt(gpui::PromptLevel::Info, "Rusty Studio", Some(&detail), &["OK"], cx));
             }))
             .on_action(cx.listener(|w, _: &Open, window, cx| w.prompt_open(window, cx)))
             .on_action(cx.listener(|w, _: &CloseWindow, window, cx| {

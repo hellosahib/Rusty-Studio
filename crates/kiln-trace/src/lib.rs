@@ -147,7 +147,7 @@ impl Trace {
         let mut traces = trace_files(&dir);
         traces.sort();
         for old in &traces[..traces.len().saturating_sub(KEEP)] {
-            let _ = fs::remove_file(old); // another Kiln process may have pruned it already
+            let _ = fs::remove_file(old); // another Rusty Studio process may have pruned it already
         }
         Ok(path)
     }

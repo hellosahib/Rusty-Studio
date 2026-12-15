@@ -293,7 +293,7 @@ impl Repo {
             }
         }
         // ponytail: git doesn't say which process holds the lock; `lsof <lock>` could name it.
-        Err(io::Error::new(io::ErrorKind::WouldBlock, format!("Git busy: another git process holds {lock} (Kiln never deletes it)")))
+        Err(io::Error::new(io::ErrorKind::WouldBlock, format!("Git busy: another git process holds {lock} (Rusty Studio never deletes it)")))
     }
 }
 

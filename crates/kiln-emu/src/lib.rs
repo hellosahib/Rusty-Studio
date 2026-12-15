@@ -271,7 +271,7 @@ fn next_message(buf: &mut BytesMut) -> anyhow::Result<Option<Bytes>> {
     if buf.len() < 5 {
         return Ok(None);
     }
-    ensure!(buf[0] == 0, "compressed gRPC message (Kiln asks for none)");
+    ensure!(buf[0] == 0, "compressed gRPC message (Rusty Studio asks for none)");
     let n = u32::from_be_bytes([buf[1], buf[2], buf[3], buf[4]]) as usize;
     if buf.len() < 5 + n {
         buf.reserve(5 + n - buf.len());
@@ -430,13 +430,13 @@ mod tests {
 
     /// Against a running, Kiln-started emulator: `cargo test -p kiln-emu -- --ignored --nocapture`.
     #[test]
-    #[ignore = "needs a Kiln-started emulator with -grpc-use-token"]
+    #[ignore = "needs a Rusty Studio-started emulator with -grpc-use-token"]
     fn live_stream() {
         let env = kiln_android::env::detect(std::path::Path::new(env!("CARGO_MANIFEST_DIR"))).unwrap();
         let sup = kiln_proc::Supervisor::open(kiln_proc::Supervisor::default_ledger_path()).unwrap();
         let serial = kiln_android::adb::devices(&env).unwrap().into_iter().map(|d| d.serial).find(|s| s.starts_with("emulator-")).unwrap_or_default();
         let Some((port, token)) = kiln_android::emulator::grpc_endpoint(&env, &sup, &serial) else {
-            eprintln!("skipped: no Kiln-started emulator with a gRPC token");
+            eprintln!("skipped: no Rusty Studio-started emulator with a gRPC token");
             return;
         };
         assert!(open(port, "wrong", 480).err().unwrap().to_string().contains("UNAUTHENTICATED"));

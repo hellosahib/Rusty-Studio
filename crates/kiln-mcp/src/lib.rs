@@ -74,7 +74,7 @@ pub fn handle_forwarded(
     ui: &Ui,
 ) -> Result<Option<Value>, String> {
     if project.canonicalize().ok().as_deref() != Some(ctx.project.root.as_path()) {
-        return Err(format!("Kiln has {} open, not {}", ctx.project.root.display(), project.display()));
+        return Err(format!("Rusty Studio has {} open, not {}", ctx.project.root.display(), project.display()));
     }
     let name = msg["params"]["_meta"][CLIENT_META].as_str().map(|n| n.chars().take(60).collect());
     let policy = Policy { client_flags: Some(Allow::from_json(client)), allow: own, approver, client: name };
@@ -317,8 +317,8 @@ fn forward(dir: &Path, root: &Path, allow: Allow, client: Option<&str>, msg: &Va
         // effect is refused, so nothing acts without a click while Kiln is on screen.
         Ok(r) if r.get("error").is_some() => match (tool, msg.get("id")) {
             (Some(name), Some(id)) if !tools::read_only(name) => {
-                let why = r["error"].as_str().unwrap_or("Kiln declined the call");
-                let text = format!("{name} was not run: Kiln is running and {why}. Open this project in Kiln (kiln open <path>) to approve it there, or quit Kiln to use the --allow flags alone.");
+                let why = r["error"].as_str().unwrap_or("Rusty Studio declined the call");
+                let text = format!("{name} was not run: Rusty Studio is running and {why}. Open this project in Rusty Studio (kiln open <path>) to approve it there, or quit Rusty Studio to use the --allow flags alone.");
                 let args = &msg["params"]["arguments"];
                 let record = json!({"tool": name, "args": args, "command": null, "ok": false, "error": text, "approval": "declined", "client": client});
                 if let Err(e) = append_log(root, record) {
@@ -329,7 +329,7 @@ fn forward(dir: &Path, root: &Path, allow: Allow, client: Option<&str>, msg: &Va
             _ => here(msg),
         },
         Ok(r) => r.get("mcp").filter(|v| !v.is_null()).cloned(),
-        Err(e) => msg.get("id").map(|id| error(id, -32603, &format!("Kiln went away during the call: {e}"))),
+        Err(e) => msg.get("id").map(|id| error(id, -32603, &format!("Rusty Studio went away during the call: {e}"))),
     }
 }
 
@@ -515,7 +515,7 @@ mod tests {
         for m in [&open, &diff] {
             let r = handle_with(&ctx, Allow::default(), m).unwrap();
             assert_eq!(r["result"]["isError"], true);
-            assert!(r["result"]["content"][0]["text"].as_str().unwrap().contains("needs the Kiln app"), "{r}");
+            assert!(r["result"]["content"][0]["text"].as_str().unwrap().contains("needs the Rusty Studio app"), "{r}");
         }
         let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
         let s = seen.clone();
@@ -590,7 +590,7 @@ mod tests {
         assert_eq!(forward(&dir, &other, Allow::default(), None, &ping, &here), Some(json!({"here": 1})));
         assert_eq!(app.seen.lock().unwrap().len(), 4);
         let refused = text(forward(&dir, &other, client, None, &tap(4), &here));
-        assert!(refused.contains("tap was not run: Kiln is running"), "{refused}");
+        assert!(refused.contains("tap was not run: Rusty Studio is running"), "{refused}");
         let log = fs::read_to_string(other.join(".kiln/command-log.jsonl")).unwrap();
         assert!(log.contains("\"approval\":\"declined\""), "{log}");
         assert_eq!(app.seen.lock().unwrap().len(), 5);
@@ -630,7 +630,7 @@ mod tests {
         assert!(text(forward(&dir, &root, only_fb, Some("cc"), &create, &here)).contains("--allow-create-project"));
         assert!(asked.lock().unwrap().is_empty() && app.seen.lock().unwrap().is_empty());
         // Client allows, user denies.
-        assert!(text(forward(&dir, &root, all, Some("cc"), &create, &here)).contains("not approved in Kiln"));
+        assert!(text(forward(&dir, &root, all, Some("cc"), &create, &here)).contains("not approved in Rusty Studio"));
         assert!(!target.exists());
         // Read-only and the app's: open_file reaches the window's hook over the socket.
         let open = json!({"jsonrpc": "2.0", "id": 6, "method": "tools/call", "params": {"name": "open_file", "arguments": {"path": "settings.gradle.kts"}}});
@@ -657,7 +657,7 @@ mod tests {
         handle_ui(&ctx, Allow::default(), &init, &ui, Some(&approver)).unwrap();
         let task = json!({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "run_gradle_task", "arguments": {"task": "clean"}}});
         let r = handle_ui(&ctx, Allow::default(), &task, &ui, Some(&approver)).unwrap();
-        assert!(r["result"]["content"][0]["text"].as_str().unwrap().contains("not approved in Kiln"));
+        assert!(r["result"]["content"][0]["text"].as_str().unwrap().contains("not approved in Rusty Studio"));
         let log = fs::read_to_string(ctx.project.root.join(".kiln/command-log.jsonl")).unwrap();
         assert!(log.contains(r#""approval":"denied""#) && log.contains(r#""client":"claude-code""#), "{log}");
         let _ = fs::remove_dir_all(&ctx.project.root);

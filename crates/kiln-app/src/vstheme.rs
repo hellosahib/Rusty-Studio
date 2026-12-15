@@ -102,7 +102,7 @@ pub fn convert(vscode: &str, fallback_name: &str) -> Result<Value, String> {
         }
     }
     if out.is_empty() {
-        return Err("no colours Kiln uses (colors or tokenColors)".into());
+        return Err("no colours Rusty Studio uses (colors or tokenColors)".into());
     }
     // `type` is dark, light, hcDark or hcLight; without it, judge by the editor background.
     let dark = match v["type"].as_str() {
@@ -175,7 +175,7 @@ mod tests {
     "editor.selectionBackground": "#264f7880",
     "editorLineNumber.foreground": "#5a6",
     "editor.lineHighlightBackground": "#ffffff10",
-    "activityBar.background": "#000000", // not used by Kiln
+    "activityBar.background": "#000000", // not used by Rusty Studio
     "editor.findMatchBackground": "not a colour",
   },
   "tokenColors": [

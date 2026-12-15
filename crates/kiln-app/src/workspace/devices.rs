@@ -58,7 +58,7 @@ pub fn print_avds(rows: &[AvdRow]) {
         let action = match (&r.serial, r.ours) {
             (None, _) => format!("Boot → emulator::boot(\"{}\", headless): emulator -avd {} … -no-window -read-only", a.name, a.name),
             (Some(s), true) => format!("Stop → emulator::kill(\"{s}\"): adb -s {s} emu kill"),
-            (Some(_), false) => "no Stop: started outside Kiln".into(),
+            (Some(_), false) => "no Stop: started outside Rusty Studio".into(),
         };
         let state = r.serial.as_deref().map_or("stopped".to_string(), |s| format!("running {s}"));
         println!("{}\tAPI {}\t{}\t{}\t{action}", a.name, a.api.as_deref().unwrap_or("?"), a.abi.as_deref().unwrap_or("?"), state);
@@ -178,8 +178,8 @@ impl Workspace {
             let a = &r.avd;
             let specs = avd_specs(a);
             let status = match (&r.serial, r.ours) {
-                (Some(s), true) => format!("Running as {s}, started by Kiln"),
-                (Some(s), false) => format!("Running as {s}, started outside Kiln"),
+                (Some(s), true) => format!("Running as {s}, started by Rusty Studio"),
+                (Some(s), false) => format!("Running as {s}, started outside Rusty Studio"),
                 (None, _) => "Stopped".into(),
             };
             let name = a.name.clone();

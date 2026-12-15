@@ -1,16 +1,16 @@
-# Working on Kiln
+# Working on Rusty Studio
 
 Instructions for any agent working in this repository. The state of the work (what is built,
 what is in flight, what is next) is in [docs/worktasks.md](docs/worktasks.md): read it right
 after this file.
 
-## What Kiln is
+## What Rusty Studio is
 
 A native Android IDE for macOS on Apple silicon, written in Rust with the gpui UI framework,
 built to use a fraction of Android Studio's memory. It keeps each heavy piece (Gradle, language
 servers, the emulator) in its own child process, starts it on demand and stops it when idle. The
 same operations are a `kiln` CLI and an MCP server for agents. Android Studio stays the companion
-for what Kiln defers (profilers, inspectors, full Compose preview).
+for what Rusty Studio defers (profilers, inspectors, full Compose preview).
 
 ## Docs
 
@@ -42,14 +42,14 @@ for what Kiln defers (profilers, inspectors, full Compose preview).
 
 - **Processes:** stop only processes you started, by pid. Never `gradlew --stop`, never
   `adb kill-server`, never `pkill` or `killall` by name. `kiln daemons stop` stops every Gradle
-  and Kotlin daemon in Kiln's ledger, other sessions' included, so don't use it either. Leave
+  and Kotlin daemon in Rusty Studio's ledger, other sessions' included, so don't use it either. Leave
   Android Studio and its daemons alone. A process is yours only by a pid you recorded or by
-  parentage (its parent chain leads to your process), never by its JBR or flags: Kiln, its probes
-  and Studio can all run Gradle under Studio's JBR (D5). `kiln daemons` lists Kiln's ledger with
+  parentage (its parent chain leads to your process), never by its JBR or flags: Rusty Studio, its probes
+  and Studio can all run Gradle under Studio's JBR (D5). `kiln daemons` lists Rusty Studio's ledger with
   pids. A probe or test that starts processes outside the ledger (a language server's own Gradle
   import, say) writes their pids to `pids.txt` in its worktree. Stop what you started before you
   finish.
-- **Emulator:** only a Kiln-started AVD, booted headless (`kiln emulator start <avd> --headless`
+- **Emulator:** only a Rusty Studio-started AVD, booted headless (`kiln emulator start <avd> --headless`
   adds `-no-window -read-only`). Install only fixture or scratch apps on it.
 - **Git:** never push until the owner says so. No `push --force`, `reset --hard`, rewriting
   shared history, or `--no-verify`.
@@ -72,12 +72,12 @@ export PATH=/opt/homebrew/opt/rustup/bin:$PATH
 CARGO_TARGET_DIR=target-app cargo build -p kiln-cli          # the index child tests need it
 CARGO_TARGET_DIR=target-app cargo test --workspace
 CARGO_TARGET_DIR=target-app cargo clippy --workspace --all-targets -- -D warnings
-bash crates/kiln-app/bundle.sh                                # target/Kiln.app (release)
-scripts/dmg.sh                                                # target/Kiln-<version>-arm64.dmg
+bash crates/kiln-app/bundle.sh                                # target/Rusty Studio.app (release)
+scripts/dmg.sh                                                # target/Rusty-Studio-<version>-arm64.dmg
 ```
 
 Three build folders: `target-app` for cargo tests and clippy on main, `target-dist` for
-bundle.sh's release build (it writes `target/Kiln.app`), and `target/` inside a worktree, which the
+bundle.sh's release build (it writes `target/Rusty Studio.app`), and `target/` inside a worktree, which the
 agent deletes when done. Live language-server checks use `~/Library/Caches/kiln/servers/`
 (downloaded on consent).
 
@@ -101,12 +101,12 @@ agent deletes when done. Live language-server checks use `~/Library/Caches/kiln/
   and gpui tests in kiln-app (`TestAppContext`, `debug_selector`, `simulate_click`).
 - Live tests are `#[ignore]`d and say what they need: run one with
   `cargo test -p <crate> <name> -- --ignored --nocapture` (for example kiln-emu `live_stream`
-  against a Kiln-started emulator).
+  against a Rusty Studio-started emulator).
 - A bug fix comes with a test that fails on the old code.
 
 ## Debugging
 
-- `open target/Kiln.app --stderr <file>` captures Kiln's `kiln-app:` stderr lines.
+- `open "target/Rusty Studio.app" --stderr <file>` captures Rusty Studio's `kiln-app:` stderr lines.
 - `--env KILN_LSP_TRACE=<file>` writes every language-server message.
 - App arguments (after `--args`): `--project <dir>`, `--appearance dark|light`,
   `--nav files|devices|screen|sdk|git`.
