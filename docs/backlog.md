@@ -73,15 +73,19 @@ holds the open items in detail.
 
 - While a string's closing quote is not typed yet, the parser may not see a string, so
   completion can open there (a864746 skips strings and comments; both seen on screen).
-- Completion while kotlin-lsp shows "ready" came from the index (seen typing `Tex`): typed
-  completion asks the server only when the file is attached and the state is Ready, and any
-  `$/progress` flips Ready back to Indexing for a moment. Unproven which; a `KILN_LSP_TRACE` run
-  shows whether `textDocument/completion` went out. The index answer itself is fixed: Kotlin's
-  mangled JVM names (`Text-Nvy7gAk`) are stored as `Text`, and the file's imports rank first.
-  Seen (ec69a49): once kotlin-lsp answers, Compose `Text` is first. Before that (about 20 s per
-  server start, again after each 2-minute background stop) the index answers, and with the model
-  not synced it holds only android.jar, so no Compose names at all. An imported simple name could
-  be offered from the file's own import lines when the index lacks it.
+- Completion on a synced Compose project never reaches kotlin-lsp, and the index has no Compose
+  names, so ec69a49 (mangled names, imports first) can't show in the app. Seen with a trace:
+  - **kotlin-lsp never settles.** After its Gradle import of a synced project it loops `$/progress`
+    Indexing begin → 100% → end → a new `workDoneProgress/create`, about 55 a second, for 5+
+    minutes at about 130% CPU and 1–1.2 GB RSS; we answer every create at once. The Ready rule
+    never fires, so no `textDocument/completion` is sent. Unsynced projects settle in 12–19 s and
+    complete from kotlin-lsp, Compose `Text` first. Cause unknown (kotlin-lsp, or something in
+    a synced project it keeps re-reading).
+  - **The app never records library jars.** The index takes them only from `.kiln/deps-*.json`,
+    which only `rusty deps` (and the Dependencies view) writes; Sync and Build don't.
+  - **`rusty deps` runs out of heap on the stock Compose template** (`KILN-MODEL-ERROR :app
+    VariantDependencies-debug: Java heap space`, in 3 s, daemon at -Xmx4g). Likely
+    `JsonOutput.toJson` expanding the shared dependency graph into a full tree; unconfirmed.
 - File > Save is disabled while the app is in the background, so ⌘S sent to a background
   window is refused (on-screen checks need full control for saves).
 - A click maps x to a column with one fixed character width: wrong after a tab or a
