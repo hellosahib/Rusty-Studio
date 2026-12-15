@@ -481,16 +481,14 @@ impl Lsp {
         self.forget(s);
     }
 
-    /// Quit: stop every server and wait for them (each stop ladder ends within 8 s).
+    /// Quit: stop every server and wait for them (each stop ladder ends within 8 s). Only these
+    /// pids: the supervisor is shared with the process's other windows.
     pub fn shutdown(&mut self) {
         for s in Server::ALL {
             self.stop(s, State::Idle);
         }
         for w in self.workers.drain(..) {
             let _ = w.join();
-        }
-        if let Some(sup) = self.sup.take() {
-            sup.shutdown(Duration::from_secs(3));
         }
     }
 

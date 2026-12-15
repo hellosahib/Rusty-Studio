@@ -40,7 +40,7 @@ use kiln_android::sdk::Op;
 use kiln_debug::StepKind;
 
 fn main() {
-    let mut project = None;
+    let mut project: Option<PathBuf> = None;
     let mut auto = Auto::default();
     let mut mock = None;
     let mut expect = None;
@@ -246,7 +246,7 @@ fn main() {
 
     if !scripted {
         let abs = project.as_deref().map(|p| std::path::absolute(p).map(|a| a.canonicalize().unwrap_or(a)).unwrap_or_else(|_| p.to_path_buf()));
-        match instance::start(&kiln_proc::instance::default_dir(), abs.as_deref()) {
+        match instance::start(&settings::support_dir(), abs.as_deref()) {
             instance::Role::Run => {}
             instance::Role::HandedOff => return,
             instance::Role::Failed(e) => {
@@ -297,35 +297,76 @@ fn main() {
         ]);
         cx.on_action(|_: &Hide, cx| cx.hide());
         cx.set_menus(menus(&recent::load(&recent::path())));
-        cx.on_window_closed(|cx, _| cx.quit()).detach();
+        // Closing a project's window keeps the others; the app goes with its last window.
+        cx.on_window_closed(|cx, _| {
+            if cx.windows().is_empty() {
+                cx.quit()
+            }
+        })
+        .detach();
         if appearance.is_some() {
             // NSApplication.appearance: the window chrome and `window.appearance()` follow it.
             cx.set_window_appearance(appearance);
         }
-        let bounds = Bounds::centered(None, size(px(1440.), px(880.)), cx);
-        cx.open_window(
-            WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(bounds)),
-                titlebar: Some(TitlebarOptions {
-                    title: Some("Kiln".into()),
-                    appears_transparent: true,
-                    traffic_light_position: Some(point(px(16.), px(20.))),
-                }),
-                window_min_size: Some(size(px(900.), px(560.))),
-                app_id: Some("dev.kiln.Kiln".into()),
-                ..Default::default()
-            },
-            move |window, cx| {
-                let palette = palette_for(window);
-                eprintln!("kiln-app: {} palette", if palette.dark { "dark" } else { "light" });
-                cx.set_global(Theme(palette));
-                auto.support = Some(settings::support_dir());
-                cx.new(|cx| Workspace::new(project, auto, mock, expect, window, cx))
-            },
-        )
-        .detach();
+        auto.support = Some(settings::support_dir());
+        // A plain launch with no project brings back the windows open at the last quit.
+        let mut more = Vec::new();
+        if !scripted {
+            if project.is_none() {
+                let mut open = recent::load(&windows_file()).into_iter().filter(|p| p.is_dir());
+                project = open.next();
+                more = open.collect();
+            }
+            cx.on_app_quit(|cx| {
+                let open: Vec<PathBuf> = cx.windows().iter().filter_map(|h| h.downcast::<Workspace>()?.read(cx).ok()?.root().map(PathBuf::from)).collect();
+                if let Err(e) = recent::save(&windows_file(), &open) {
+                    eprintln!("kiln-app: windows.json: {e}");
+                }
+                async {}
+            })
+            .detach();
+        }
+        open_window(project, auto, mock, expect, cx);
+        for p in more {
+            let mut auto = Auto::default();
+            auto.support = Some(settings::support_dir());
+            open_window(Some(p), auto, mock, None, cx);
+        }
         cx.activate(true);
     });
+}
+
+/// The projects whose windows were open at the last quit, restored by a plain launch.
+fn windows_file() -> PathBuf {
+    settings::support_dir().join("windows.json")
+}
+
+/// A window for `project` (None: the start screen), cascaded from the ones already open.
+pub fn open_window(project: Option<PathBuf>, auto: Auto, mock: Option<Mock>, expect: Option<String>, cx: &mut App) {
+    let step = px(26. * cx.windows().len() as f32);
+    let mut bounds = Bounds::centered(None, size(px(1440.), px(880.)), cx);
+    bounds.origin = point(bounds.origin.x + step, bounds.origin.y + step);
+    let title = project.as_deref().and_then(|p| p.file_name()).map_or("Kiln".to_string(), |n| n.to_string_lossy().into_owned());
+    cx.open_window(
+        WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(bounds)),
+            titlebar: Some(TitlebarOptions {
+                title: Some(title.into()),
+                appears_transparent: true,
+                traffic_light_position: Some(point(px(16.), px(20.))),
+            }),
+            window_min_size: Some(size(px(900.), px(560.))),
+            app_id: Some("dev.kiln.Kiln".into()),
+            ..Default::default()
+        },
+        move |window, cx| {
+            let palette = palette_for(window);
+            eprintln!("kiln-app: {} palette", if palette.dark { "dark" } else { "light" });
+            cx.set_global(Theme(palette));
+            cx.new(|cx| Workspace::new(project, auto, mock, expect, window, cx))
+        },
+    )
+    .detach();
 }
 
 /// The menu bar; Open Recent lists recent.json (missing folders greyed).

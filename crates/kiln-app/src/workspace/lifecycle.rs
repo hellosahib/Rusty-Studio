@@ -1,9 +1,11 @@
-//! Closing, quitting and switching projects: the Save / Don't Save / Cancel dialog, Close Window
-//! back to the start screen (as Xcode), File › New Project… and Open Recent.
+//! Windows and projects: one window per project. Opening a project focuses its window or opens
+//! a new one (the start screen's own window is reused); closing a window stops only its
+//! project; the last project window goes back to the start screen (as Xcode) and the start
+//! screen's close quits. The Save / Don't Save / Cancel dialog guards each.
 
 use std::path::{Path, PathBuf};
 
-use gpui::{Context, PromptButton, PromptLevel, Window, actions};
+use gpui::{App, Context, PromptButton, PromptLevel, Window, WindowHandle, actions};
 
 use super::{Auto, Workspace, plural};
 
@@ -56,31 +58,82 @@ impl Workspace {
         false
     }
 
-    /// ⌘W and the close button: a project goes back to the start screen; the start screen's
-    /// window closes (and the app quits). True when the window should close.
+    /// ⌘W and the close button. True when the window should close: the start screen's, or a
+    /// project's while another window stays open. The last project window goes back to the
+    /// start screen instead.
     pub(super) fn close_window(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if self.root.is_none() {
             return true;
         }
-        if self.confirm_unsaved(window, cx, |w, window, cx| w.close_project(window, cx)) {
-            self.close_project(window, cx);
+        if self.confirm_unsaved(window, cx, |w, window, cx| {
+            if w.close_project(window, cx) {
+                window.remove_window();
+            }
+        }) {
+            return self.close_project(window, cx);
         }
         false
     }
 
-    /// Stop what the project runs, then start over as a fresh start screen. The editor goes
-    /// with the old state, and its language servers with it (`Lsp`'s Drop).
-    fn close_project(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// Stop what the project runs, by pid: its language servers, index, logcat, terminal, MCP
+    /// server and the Gradle daemon its builds ran on (unless another window's did too). Then
+    /// true (close the window) if other windows remain, else start over as the start screen.
+    fn close_project(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         eprintln!("kiln-app: closed {}", self.root.as_deref().map(Path::display).map(|d| d.to_string()).unwrap_or_default());
         self.persist_close(cx);
         self.stop_project();
+        if let Some(e) = self.editor.take() {
+            // Dropped now, not when gpui frees the window: Lsp and Index stop their children on Drop.
+            e.update(cx, |ed, _| (ed.lsp.take(), ed.index.take()));
+        }
+        let others = other_windows(window, cx);
+        let busy: Vec<u32> = others.iter().filter_map(|h| h.read(cx).ok()).map(|w| w.services.daemon_pid()).collect();
+        self.services.stop_daemon(&busy);
+        if !others.is_empty() {
+            return true;
+        }
         let auto = Auto { support: self.auto.support.clone(), ..Default::default() };
         // The sheet on the start screen uses the project's SDK without looking again.
         let sdk = self.found_sdk.take().or_else(|| self.services.ctx.as_ref().map(|c| c.env.sdk.clone()));
         let mock = self.services.mock;
         *self = Workspace::new(None, auto, mock, None, window, cx);
         self.found_sdk = sdk;
+        window.set_window_title("Kiln");
         cx.notify();
+        false
+    }
+
+    /// File › Open…, Open Recent, the start screen's rows, `kiln <path>`: bring the project's
+    /// window forward if it has one; else open it here if this is the start screen, else in a
+    /// new window (starting `auto`'s job there).
+    pub(super) fn open_or_focus(&mut self, path: &Path, auto: Auto, window: &mut Window, cx: &mut Context<Self>) {
+        let path = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+        cx.activate(true);
+        if self.root.as_deref() == Some(path.as_path()) {
+            return window.activate_window();
+        }
+        let others = other_windows(window, cx);
+        if let Some(h) = others.iter().find(|h| h.read(cx).is_ok_and(|w| w.root.as_deref() == Some(path.as_path()))) {
+            let _ = h.update(cx, |_, window, _| window.activate_window());
+            return;
+        }
+        if self.root.is_none() {
+            window.activate_window();
+            self.auto.job = self.auto.job.or(auto.job);
+            return self.open_project(&path, window, cx);
+        }
+        // Said here, before a window opens for something that isn't a project.
+        if let Err(e) = kiln_android::project::open(&path) {
+            self.note = Some(format!("{}: {e}", path.display()));
+            return cx.notify();
+        }
+        let auto = Auto { support: self.auto.support.clone(), ..auto };
+        crate::open_window(Some(path), auto, self.services.mock, None, cx);
+    }
+
+    /// The project's root, None on the start screen.
+    pub fn root(&self) -> Option<&Path> {
+        self.root.as_deref()
     }
 
     /// recent.json changed (or may have): the start screen's list and File › Open Recent.
@@ -88,6 +141,29 @@ impl Workspace {
         self.recent = crate::recent::load(&crate::recent::path());
         cx.set_menus(crate::menus(&self.recent));
     }
+}
+
+/// The other Kiln windows (each a Workspace).
+fn other_windows(window: &Window, cx: &App) -> Vec<WindowHandle<Workspace>> {
+    let me = window.window_handle().window_id();
+    cx.windows().into_iter().filter(|h| h.window_id() != me).filter_map(|h| h.downcast::<Workspace>()).collect()
+}
+
+/// ⌘Q: each window with unsaved files asks in turn (brought forward); Cancel stops the quit.
+pub fn quit_all(cx: &mut App) {
+    for h in cx.windows().into_iter().filter_map(|h| h.downcast::<Workspace>()) {
+        let asking = h.update(cx, |w, window, cx| {
+            let go = w.confirm_unsaved(window, cx, |_, _, cx| cx.defer(quit_all));
+            if !go {
+                window.activate_window();
+            }
+            !go
+        });
+        if asking.unwrap_or(false) {
+            return;
+        }
+    }
+    cx.quit();
 }
 
 #[cfg(test)]
@@ -180,9 +256,17 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
-    /// File › New Project… and Open Recent with a project open.
+    /// The Workspace windows, in opening order, with their projects.
+    fn windows(cx: &mut gpui::TestAppContext) -> Vec<(WindowHandle<Workspace>, Option<PathBuf>)> {
+        let hs: Vec<_> = cx.update(|cx| cx.windows().into_iter().filter_map(|h| h.downcast::<Workspace>()).collect());
+        hs.into_iter().map(|h| (h, h.read_with(cx, |w, _| w.root.clone()).unwrap())).collect()
+    }
+
+    /// Open Recent with a project open opens a second window (asking nothing), and again only
+    /// brings it forward. Closing one window leaves the other's project open; the last project
+    /// window goes back to the start screen. New Project's sheet still shows over a project.
     #[gpui::test]
-    fn new_project_and_open_recent_over_a_project(cx: &mut gpui::TestAppContext) {
+    fn open_recent_opens_a_window_per_project(cx: &mut gpui::TestAppContext) {
         let base = std::env::temp_dir().join(format!("kiln-app-switch-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
         for p in ["one", "two"] {
@@ -199,13 +283,32 @@ mod tests {
         w.update_in(vcx, |w, window, cx| w.close_sheet(window, cx));
         vcx.dispatch_action(OpenRecent(base.join("two")));
         vcx.run_until_parked();
-        assert_eq!(w.read_with(vcx, |w, _| w.root.clone()), Some(base.join("two")));
+        let roots = |cx: &mut gpui::TestAppContext| windows(cx).into_iter().map(|(_, r)| r).collect::<Vec<_>>();
+        assert_eq!(roots(cx), [Some(base.join("one")), Some(base.join("two"))]);
+        assert!(!cx.has_pending_prompt());
+        // Again: the window is brought forward, nothing new opens.
+        let (one, two) = (windows(cx)[0].0, windows(cx)[1].0);
+        one.update(cx, |w, window, cx| w.open_or_focus(&base.join("two"), Auto::default(), window, cx)).unwrap();
+        cx.run_until_parked();
+        assert_eq!(roots(cx).len(), 2);
+
+        // ⌘W on "one": its window closes, "two" stays as it was.
+        let closed = one.update(cx, |w, window, cx| w.close_window(window, cx)).unwrap();
+        assert!(closed, "another window stays, so this one closes");
+        one.update(cx, |_, window, _| window.remove_window()).unwrap();
+        cx.run_until_parked();
+        assert_eq!(roots(cx), [Some(base.join("two"))]);
+        // The last project window goes back to the start screen and stays.
+        assert!(!two.update(cx, |w, window, cx| w.close_window(window, cx)).unwrap());
+        assert_eq!(roots(cx), [None]);
         let _ = std::fs::remove_dir_all(&base);
     }
 
-    /// `kiln <path>` (kiln.sock's open) goes through the unsaved-changes dialog like Open Recent.
+    /// `kiln <path>` (kiln.sock's open) with unsaved files and an MCP call waiting: the same
+    /// project only comes forward; another opens its own window. Neither asks, and the waiting
+    /// call stays with its project.
     #[gpui::test]
-    fn open_request_asks_about_unsaved_files(cx: &mut gpui::TestAppContext) {
+    fn open_request_opens_beside_unsaved_work(cx: &mut gpui::TestAppContext) {
         let base = std::env::temp_dir().join(format!("kiln-app-openreq-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
         for p in ["one", "two"] {
@@ -220,7 +323,6 @@ mod tests {
         let ed = w.read_with(vcx, |w, _| w.editor.clone().unwrap());
         ed.update_in(vcx, |ed, window, cx| ed.open(&base.join("one/A.kt"), Some((0, 0)), window, cx));
         vcx.simulate_input("x");
-        // A call waiting on the approval card when the project goes.
         let (tx, waiting) = std::sync::mpsc::channel();
         let ask = kiln_mcp::Ask {
             tool: "tap".into(),
@@ -232,15 +334,15 @@ mod tests {
             deadline: std::time::Instant::now() + std::time::Duration::from_secs(60),
         };
         w.update_in(vcx, |w, window, cx| w.on_approve(ask, tx, window, cx));
-        // The same project: nothing to ask, it stays.
-        w.update_in(vcx, |w, window, cx| w.open_request(&base.join("one"), window, cx));
-        assert!(!vcx.has_pending_prompt());
-        w.update_in(vcx, |w, window, cx| w.open_request(&base.join("two"), window, cx));
-        assert_eq!(vcx.pending_prompt().map(|p| p.0), Some("Do you want to save the changes to 1 file?".into()));
-        vcx.simulate_prompt_answer("Don't Save");
+        crate::instance::OPEN.lock().unwrap().extend([base.join("one"), base.join("two")]);
         vcx.run_until_parked();
-        assert_eq!(w.read_with(vcx, |w, _| w.root.clone()), Some(base.join("two")));
-        assert!(matches!(waiting.try_recv(), Err(std::sync::mpsc::TryRecvError::Disconnected)), "refused with the old project");
+        // The pump runs every 50 ms.
+        vcx.executor().advance_clock(std::time::Duration::from_millis(100));
+        vcx.run_until_parked();
+        assert!(!vcx.has_pending_prompt());
+        assert_eq!(windows(cx).into_iter().map(|(_, r)| r).collect::<Vec<_>>(), [Some(base.join("one")), Some(base.join("two"))]);
+        assert!(matches!(waiting.try_recv(), Err(std::sync::mpsc::TryRecvError::Empty)), "still waiting");
+        assert!(!ed.read_with(cx, |ed, _| ed.dirty().is_empty()));
         let _ = std::fs::remove_dir_all(&base);
     }
 

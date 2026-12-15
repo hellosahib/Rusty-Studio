@@ -1,7 +1,8 @@
 //! One Kiln per user (`kiln_proc::instance`): the first plain launch serves kiln.sock, later
 //! launches and `kiln <path>` hand it a folder to open, and `kiln mcp` forwards its tool calls.
-//! The socket threads reach the window through two process-wide slots, because the window's
-//! state (and its channel) is rebuilt whenever a project closes.
+//! The socket threads reach the windows through two process-wide slots: folders to open (the
+//! first window to pump takes them, and opens or focuses one window per project), and each open
+//! project's MCP side, which a forwarded call is routed to by its project.
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -13,8 +14,8 @@ use serde_json::Value;
 
 /// Folders `kiln <path>` asked to open; the window takes them on its next pump.
 pub static OPEN: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
-/// The open project's MCP side, for forwarded calls; None when no project is open.
-pub static FORWARD: Mutex<Option<Forward>> = Mutex::new(None);
+/// Every open project's MCP side, for forwarded calls.
+pub static FORWARD: Mutex<Vec<Forward>> = Mutex::new(Vec::new());
 
 #[derive(Clone)]
 pub struct Forward {
@@ -23,9 +24,22 @@ pub struct Forward {
     pub approver: Arc<Approver>,
 }
 
+impl Forward {
+    pub fn root(&self) -> &Path {
+        &self.ctx.project.root
+    }
+}
+
+/// A window's project opened (`Some`) or closed: its entry in [`FORWARD`] follows.
+pub fn set_forward(root: &Path, f: Option<Forward>) {
+    let mut all = FORWARD.lock().unwrap_or_else(|e| e.into_inner());
+    all.retain(|x| x.root() != root);
+    all.extend(f);
+}
+
 pub struct AppHandler {
     pub open: &'static Mutex<Vec<PathBuf>>,
-    pub forward: &'static Mutex<Option<Forward>>,
+    pub forward: &'static Mutex<Vec<Forward>>,
 }
 
 impl Handler for AppHandler {
@@ -44,8 +58,9 @@ impl Handler for AppHandler {
     }
 
     fn mcp(&self, project: &Path, allow: &Value, msg: &Value) -> Result<Option<Value>, String> {
-        let f = self.forward.lock().unwrap_or_else(|e| e.into_inner()).clone();
-        let f = f.ok_or("no project is open in Kiln")?;
+        let want = project.canonicalize().unwrap_or_else(|_| project.to_path_buf());
+        let f = self.forward.lock().unwrap_or_else(|e| e.into_inner()).iter().find(|f| f.root() == want).cloned();
+        let f = f.ok_or_else(|| format!("{} is not open in Kiln", project.display()))?;
         // The app has no opt-in flags of its own: the user's click stands in for them.
         kiln_mcp::handle_forwarded(&f.ctx, Allow::default(), Some(&f.approver), project, allow, msg, &f.ui)
     }
@@ -124,7 +139,7 @@ mod tests {
     fn primary_serves_open_ping_and_mcp() {
         let d = dir("serve");
         let Instance::Primary(l) = Instance::acquire_in(&d.join("i")).unwrap() else { panic!() };
-        let (open, forward) = (leak(Mutex::new(Vec::new())), leak(Mutex::new(None)));
+        let (open, forward) = (leak(Mutex::new(Vec::new())), leak(Mutex::new(Vec::new())));
         let handler = Arc::new(AppHandler { open, forward });
         std::thread::spawn(move || kiln_proc::instance::serve(l, handler));
         let mut c = Client::connect_in(&d.join("i")).unwrap().unwrap();
@@ -137,7 +152,7 @@ mod tests {
         assert_eq!(open.lock().unwrap().len(), 1);
         let ping = json!({"jsonrpc": "2.0", "id": 1, "method": "ping"});
         let r = c.request(&json!({"mcp": ping, "project": d, "allow": {}})).unwrap();
-        assert_eq!(r["error"], "no project is open in Kiln");
+        assert_eq!(r["error"], format!("{} is not open in Kiln", d.display()));
         let _ = std::fs::remove_dir_all(d);
     }
 
@@ -150,7 +165,7 @@ mod tests {
         // This test's own primary, with its own slots (`start` would use the process's).
         let Instance::Primary(l) = Instance::acquire_in(&i).unwrap() else { panic!() };
         let open = leak(Mutex::new(Vec::new()));
-        let handler = Arc::new(AppHandler { open, forward: leak(Mutex::new(None)) });
+        let handler = Arc::new(AppHandler { open, forward: leak(Mutex::new(Vec::new())) });
         std::thread::spawn(move || kiln_proc::instance::serve(l, handler));
 
         let proj = gradle_project(&d);
