@@ -1132,12 +1132,15 @@ mod tests {
         let mut r = io::Cursor::new(bin);
         let mut b: Vec<(u64, String)> = Vec::new();
         while let Some(e) = read_binary(&mut r).unwrap() {
-            b.extend(e.msg.split('\n').map(|l| (epoch_ms(&e), key(&e, l))));
+            // A message ending in "\n" prints an empty last line in text mode; the binary
+            // reader drops it, so empty lines are left out on both sides.
+            b.extend(e.msg.split('\n').filter(|l| !l.is_empty()).map(|l| (epoch_ms(&e), key(&e, l))));
         }
         let mut lines = Lines::default();
         let t: Vec<(u64, String)> = String::from_utf8_lossy(&text)
             .lines()
             .filter_map(|l| lines.entry(l))
+            .filter(|e| !e.msg.is_empty())
             .map(|e| (epoch_ms(&e), key(&e, &e.msg)))
             .collect();
         if b.len() < 100 || t.len() < 100 {
