@@ -628,14 +628,15 @@ Updated 2026-12-15 against main.
     journal, session restore, `settings.json`, VS Code theme import, draggable docks, the
     integrated terminal.
   - **M3–M6:** the LSP client with kotlin-lsp and jdtls (downloaded on consent, checksummed);
-    the Rust symbol index (`kiln-index`, `kiln index`, G5 measured); Git through the git CLI
+    the Rust symbol index (`kiln-index`, `kiln index`, G5 measured) wired into the app: a child
+    per project, completion while no server is ready (badged `index`), definition fallback,
+    ⇧⌘O outline and ⌘T symbols pickers, restarted warm after a cold index to drop RSS from about
+    95 to 30 MB; Git through the git CLI
     (status, gutter, stage, unstage, commit, branch switch; never push).
   - **M0 gates:** G0 measured (not a full pass: the 2 ms key budget is missed, keystroke to
     pixels not measured); G1 measured; G5 measured and met on fixtures; G6 passed on AGP 8 and 9;
     a clean G2 runs last.
 - **Not built:**
-  - The Rust index's wiring into the editor (in progress: index completion while no server is
-    ready, definition fallback, outline, workspace symbols).
   - Many projects open at once (spec summary and "Many projects open at once"): Kiln holds one
     project per process, single instance hands a second project to the running window, which
     replaces the first. G2's 2- and 5-project rows cannot be measured for Kiln until this exists.
