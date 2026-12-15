@@ -24,6 +24,16 @@ the runtime's threads and memory. gpui's own executors drive the UI.
 - Reopen: the LSP client and the adb socket protocol, which need many concurrent streams and
   timers.
 
+**D2 exception: emulator gRPC (`crates/kiln-emu`).** The emulator's control API is gRPC, which
+is HTTP/2, and Rust's HTTP/2 client (`h2`) needs tokio. tokio lives only in `kiln-emu`, which is
+the only crate that depends on it (`cargo tree -i tokio` on macOS shows `h2`, `tokio-util` and
+`kiln-emu`, used only by `kiln-app`). Each Running Devices stream owns one current-thread
+runtime on its own thread (`kiln-emu-grpc`). The rest of Kiln talks to it through std types: a
+latest-frame slot behind a `Mutex` and `Condvar`, and a `send(Input)` call. Dropping the stream
+(the panel is hidden) ends the thread, drops the runtime and closes the connection, so no tokio
+thread exists while Running Devices is closed. tonic was not used: gRPC framing is a 5-byte
+prefix, and `h2` + `prost` add 4 crates where tonic would add hyper, tower and more.
+
 ## D3. Crates split by service
 
 The spec says to keep one crate until compile times force a split. The team brief splits by crate
