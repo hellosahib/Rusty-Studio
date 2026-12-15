@@ -13,6 +13,8 @@ path = "src/main.rs"
 kiln-android.workspace = true
 kiln-debug = { path = "../kiln-debug" }
 kiln-mcp.workspace = true
+# Emulator gRPC for Running Devices; the only crate with tokio in it (decisions.md D2 exception).
+kiln-emu = { path = "../kiln-emu" }
 kiln-lsp = { path = "../kiln-lsp" }
 kiln-git = { path = "../kiln-git" }
 kiln-proc.workspace = true

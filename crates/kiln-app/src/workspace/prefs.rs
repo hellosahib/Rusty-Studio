@@ -33,6 +33,7 @@ impl Workspace {
         if let Some(t) = &self.terminal {
             t.update(cx, |t, cx| t.set_prefs(s.font_size, s.terminal_scrollback, s.terminal_option_as_meta, cx));
         }
+        self.services.emulator_stream = s.emulator_stream.clone(); // used from the next stream on
         cx.set_global::<Settings>(s);
         cx.notify();
     }

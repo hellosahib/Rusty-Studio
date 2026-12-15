@@ -130,6 +130,7 @@ shows the error in the footer. JSON has no comments, so the keys are listed here
 | `autosave` | `false` | Save every changed file when the Kiln window loses focus. |
 | `terminal_scrollback` | `5000` | Lines the terminal keeps above the screen, 100 to 100,000. |
 | `terminal_option_as_meta` | `false` | ⌥ sends ESC + the key in the terminal (Meta) instead of the character macOS composes. |
+| `emulator_stream` | `"auto"` | Running Devices: `"auto"` streams over the emulator's gRPC when Kiln started the emulator, else falls back to `screencap`; `"grpc"` or `"screencap"` force one. |
 
 Unknown keys are ignored. Kiln › Import Theme… (or `kiln-app --import-theme <file.json>`) reads a
 VS Code colour theme, comments and trailing commas included. Kiln takes the editor background,

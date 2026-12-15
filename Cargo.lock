@@ -2708,6 +2708,7 @@ dependencies = [
  "image",
  "kiln-android",
  "kiln-debug",
+ "kiln-emu",
  "kiln-git",
  "kiln-lsp",
  "kiln-mcp",
