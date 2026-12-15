@@ -296,7 +296,8 @@ impl Workspace {
             pane: Pane::Logcat,
             devices: Vec::new(),
             device_ix: 0,
-            module: auto.module.take().unwrap_or_else(|| ":app".into()),
+            // Empty until the model, the build files or the user name it; ops then picks the app module.
+            module: auto.module.take().unwrap_or_default(),
             variant: auto.variant.take(),
             kind: if auto.aab { OutputKind::Aab } else { OutputKind::Apk },
             model: None,
@@ -419,7 +420,7 @@ impl Workspace {
 
     fn config(&self, job: Job) -> Config {
         let kind = if job == Job::Build { self.kind } else { OutputKind::Apk };
-        Config { module: Some(self.module.clone()), variant: self.variant.clone(), kind }
+        Config { module: Some(self.module.clone()).filter(|m| !m.is_empty()), variant: self.variant.clone(), kind }
     }
 
     /// The app id to show and to follow in logcat: the picked variant's (flavours add suffixes),
@@ -674,8 +675,8 @@ impl Workspace {
             match ev {
                 Ev::Opened(Ok(o)) => {
                     eprintln!("kiln-app: services ready (sdk {}, jdk {})", o.ctx.env.sdk.display(), o.ctx.env.java_version);
-                    if self.auto.module.is_none() && self.module == ":app" {
-                        self.module = o.ctx.project.app_module.clone();
+                    if self.module.is_empty() {
+                        self.module = o.ctx.project.app_module.clone().unwrap_or_default();
                     }
                     self.app_id = o.ctx.project.application_id.clone();
                     self.services.ctx = Some(o.ctx);
@@ -706,8 +707,7 @@ impl Workspace {
                     }
                     self.sync = Some(state);
                     self.model = model;
-                    let app = self.services.ctx.as_ref().map(|c| c.project.app_module.clone()).unwrap_or_default();
-                    (self.module, self.variant) = pick(self.model.as_ref(), &app, &self.module, self.variant.as_deref());
+                    (self.module, self.variant) = pick(self.model.as_ref(), &self.module, self.variant.as_deref());
                     if self.kind == OutputKind::Aab && !self.aab_available() {
                         self.kind = OutputKind::Apk;
                     }
@@ -851,7 +851,7 @@ impl Workspace {
             Err(e) => {
                 eprintln!("kiln-app: run failed: {e}");
                 self.push_line(format!("Run failed: {e}"));
-                self.status = Status::Error(e);
+                self.status = failure(self.job, e);
                 return self.finish(false, cx);
             }
         };
@@ -923,7 +923,7 @@ impl Workspace {
             Err(e) => {
                 eprintln!("kiln-app: {:?} failed: {e}", self.job);
                 self.push_line(format!("Run failed: {e}"));
-                self.status = Status::Error(e);
+                self.status = failure(self.job, e);
                 return self.finish(false, cx);
             }
         };
@@ -994,11 +994,14 @@ impl Workspace {
             }
             Done::Sync(r) => {
                 eprintln!("kiln-app: sync {} in {} ms", if r.success { "succeeded" } else { "failed" }, r.duration_ms);
+                let detail = match r.problems.first().filter(|_| !r.success) {
+                    Some(p) => first_line(&p.message),
+                    None => format!("{:.2} s", r.duration_ms as f64 / 1000.),
+                };
                 if !r.success {
                     self.problems = r.problems;
                     self.pane = Pane::Problems;
                 }
-                let detail = format!("{:.2} s", r.duration_ms as f64 / 1000.);
                 self.status = Status::Done { ok: r.success, title: if r.success { "Sync Succeeded".into() } else { "Sync Failed".into() }, detail };
                 r.success
             }
@@ -1100,7 +1103,10 @@ impl Workspace {
                                 w.toggle_menu(Menu::Scheme, cx);
                             }))
                             .child(icon("phone", 15., p.muted))
-                            .child(div().font_weight(FontWeight::SEMIBOLD).child(self.module.trim_start_matches(':').to_string()))
+                            .child(div().font_weight(FontWeight::SEMIBOLD).child(match self.module.trim_start_matches(':') {
+                                "" => "app".to_string(), // unknown until a sync, or the root project
+                                m => m.to_string(),
+                            }))
                             .when_some(self.variant.clone(), |d, v| d.child(div().text_color(p.muted).child("›")).child(v))
                             .child(div().text_color(p.muted).child("›"))
                             .child(dest),
@@ -1150,6 +1156,7 @@ impl Workspace {
         let mut col = div().flex().flex_col();
         let modules: Vec<(String, String)> = match &self.model {
             Some(m) => m.modules.iter().map(|m| (m.path.clone(), m.kind.to_lowercase())).collect(),
+            None if self.module.is_empty() => vec![],
             None => vec![(self.module.clone(), String::new())],
         };
         col = col.child(menu_header("Module", p));
@@ -1159,8 +1166,7 @@ impl Workspace {
             col = col.child(menu_row(("module", ix), path, kind, on, p).on_click(cx.listener(move |w, _, _, cx| {
                 w.module = target.clone();
                 w.variant = None;
-                let app = w.services.ctx.as_ref().map(|c| c.project.app_module.clone()).unwrap_or_default();
-                (w.module, w.variant) = pick(w.model.as_ref(), &app, &w.module, None);
+                (w.module, w.variant) = pick(w.model.as_ref(), &w.module, None);
                 w.refresh_app_id();
                 cx.notify();
             })));
@@ -1306,11 +1312,11 @@ impl Workspace {
             Status::Succeeded(ms) => ("check-bold", p.ok, "Build Succeeded".into(), format!("{:.2} s", *ms as f64 / 1000.), p.muted),
             Status::Failed(n) => ("xcircle", p.err, "Build Failed".into(), plural(*n, "error"), p.err),
             Status::Cancelled => ("xcircle", p.muted, "Build Stopped".into(), String::new(), p.muted),
-            Status::Error(e) => ("warn", p.git, "Run Failed".into(), truncate(e, 48), p.muted),
+            Status::Error(e) => ("warn", p.git, "Run Failed".into(), truncate(&first_line(e), 48), p.muted),
             // Paused is a state, not a success: green stays for done.
             Status::Done { ok: true, title, detail } if title.starts_with("Paused") => ("pause", p.accent, title.clone(), detail.clone(), p.muted),
             Status::Done { ok: true, title, detail } => ("check-bold", p.ok, title.clone(), detail.clone(), p.muted),
-            Status::Done { ok: false, title, detail } => ("xcircle", p.err, title.clone(), detail.clone(), p.err),
+            Status::Done { ok: false, title, detail } => ("xcircle", p.err, title.clone(), truncate(&first_line(detail), 48), p.err),
         };
         let progress = match (&self.status, self.total) {
             (Status::Building, Some(t)) if t > 0 => Some((self.done as f32 / t as f32).min(1.)),
@@ -2036,11 +2042,12 @@ fn sync_label(s: &State) -> String {
     }
 }
 
-/// The module and variant to use: the current pick while the model still has it, else the app
-/// module and its first debuggable variant. Without a model, the pick stands (ops defaults it).
-fn pick(model: Option<&Model>, app_module: &str, module: &str, variant: Option<&str>) -> (String, Option<String>) {
+/// The module and variant to use: the current pick while the model still has it, else the
+/// model's application module and its first debuggable variant. Without a model, the pick stands
+/// (ops defaults it).
+fn pick(model: Option<&Model>, module: &str, variant: Option<&str>) -> (String, Option<String>) {
     let Some(model) = model else { return (module.to_string(), variant.map(str::to_string)) };
-    let Some(m) = model.module(module).or_else(|| model.module(app_module)).or(model.modules.first()) else {
+    let Some(m) = model.module(module).or_else(|| model.app_module()).or(model.modules.first()) else {
         return (module.to_string(), None);
     };
     let keep = variant.filter(|_| m.path == module).and_then(|v| m.variant(v));
@@ -2098,6 +2105,15 @@ fn git_branch(root: &Path) -> Option<String> {
 
 fn plural(n: usize, word: &str) -> String {
     format!("{n} {word}{}", if n == 1 { "" } else { "s" })
+}
+
+/// A failed job's status: a sync failure (on its own, or before a build) is "Sync Failed" with
+/// its reason; the full text, log path included, is in the Build pane.
+fn failure(job: Job, e: String) -> Status {
+    match e.strip_prefix("sync failed: ").or((job == Job::Sync).then_some(e.as_str())) {
+        Some(why) => Status::Done { ok: false, title: "Sync Failed".into(), detail: first_line(why) },
+        None => Status::Error(e),
+    }
 }
 
 fn first_line(s: &str) -> String {
@@ -2271,14 +2287,27 @@ mod tests {
             errors: vec![],
         };
         let s = |a: &str, b: Option<&str>| (a.to_string(), b.map(str::to_string));
-        assert_eq!(pick(Some(&model), ":app", ":app", None), s(":app", Some("freeDebug")));
-        assert_eq!(pick(Some(&model), ":app", ":app", Some("paidDebug")), s(":app", Some("paidDebug")));
+        assert_eq!(pick(Some(&model), ":app", None), s(":app", Some("freeDebug")));
+        assert_eq!(pick(Some(&model), ":app", Some("paidDebug")), s(":app", Some("paidDebug")));
         // A variant the model no longer has falls back; a module switch drops the old variant.
-        assert_eq!(pick(Some(&model), ":app", ":app", Some("gone")), s(":app", Some("freeDebug")));
-        assert_eq!(pick(Some(&model), ":app", ":core", Some("freeDebug")), s(":core", Some("debug")));
-        assert_eq!(pick(Some(&model), ":app", ":nope", None), s(":app", Some("freeDebug")));
+        assert_eq!(pick(Some(&model), ":app", Some("gone")), s(":app", Some("freeDebug")));
+        assert_eq!(pick(Some(&model), ":core", Some("freeDebug")), s(":core", Some("debug")));
+        assert_eq!(pick(Some(&model), ":nope", None), s(":app", Some("freeDebug")));
         // No model yet: the pick stands.
-        assert_eq!(pick(None, ":app", ":core", Some("x")), s(":core", Some("x")));
+        assert_eq!(pick(None, ":core", Some("x")), s(":core", Some("x")));
+        // Unknown before the sync (convention plugins): the model's application module, not a
+        // library listed first.
+        let lib_first = Model { modules: vec![Module { kind: "LIBRARY".into(), ..model.modules[1].clone() }, model.modules[0].clone()], ..model.clone() };
+        assert_eq!(pick(Some(&lib_first), "", None), s(":app", Some("freeDebug")));
+    }
+
+    #[test]
+    fn sync_failure_status() {
+        let e = "sync failed: Plugin [id: 'x'] was not found\nlog: /very/long/path/build-logs/1.log".to_string();
+        let done = |detail: &str| Status::Done { ok: false, title: "Sync Failed".into(), detail: detail.into() };
+        assert_eq!(failure(Job::Run, e.clone()), done("Plugin [id: 'x'] was not found"));
+        assert_eq!(failure(Job::Sync, "no gradlew in /p".into()), done("no gradlew in /p"));
+        assert_eq!(failure(Job::Build, "no device".into()), Status::Error("no device".into()));
     }
 
     #[test]

@@ -67,7 +67,7 @@ const USAGE: &str = "usage: kiln [--project <path>] [-v] <command>
   sdk install-zip <zip> --repo <xml> --package <path> [--sdk-root <dir>] [--yes]
   avd create <name> --image <path> [--device <id>] [--rust] [--yes]
   avd delete <name> [--yes]             in $ANDROID_AVD_HOME, else ~/.android/avd
-  signing init [--module :app] --keystore <path> --alias <a> [--dname <dn>]
+  signing init [--module <app module>] --keystore <path> --alias <a> [--dname <dn>]
   lsp status                            language servers: installed, or what they need
   lsp install jdtls|kotlin-lsp|jdk [--yes]   download one (dry run unless --yes)
   lsp check --fake                      the LSP client's lifecycle against the scripted server
@@ -377,10 +377,7 @@ fn run(args: Args, root: &Path) -> anyhow::Result<bool> {
 fn logcat(ctx: &Ctx, serial: Option<&str>, until: Option<&str>, timeout: Option<Duration>) -> anyhow::Result<bool> {
     let device = ops::pick_device(ctx, serial)?;
     // Inside a project, show that app; the filter follows its pid across restarts.
-    // The last build's id follows the variant (e.g. `.free`); the static one is the fallback.
-    let package = kiln_android::build::last(&ctx.project.root)
-        .and_then(|b| b.application_id)
-        .or_else(|| ctx.project.application_id.clone());
+    let package = ops::mine(ctx);
     let filter = logcat::Filter { package, ..Default::default() };
     let stop = AtomicBool::new(false);
     let timed_out = AtomicBool::new(false);

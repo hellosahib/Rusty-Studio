@@ -637,22 +637,12 @@ fn running_serial(env: &kiln_android::env::Env, devices: &[adb::Device], avd: &s
     found.or_else(|| devices.iter().find(|d| d.avd.as_deref() == Some(avd)).map(|d| d.serial.clone()))
 }
 
-/// The app id `"mine"` means: this server's last app build's, else last-build.json's when that
-/// build produced an app, else the app module's default variant's.
+/// The app id `"mine"` means: this server's last app build's, else [`ops::mine`].
 fn mine(ctx: &Ctx) -> Option<String> {
     if let Some(id) = LAST_APP.lock().unwrap_or_else(|e| e.into_inner()).clone() {
         return Some(id);
     }
-    let root = &ctx.project.root;
-    if let Some(b) = build::last(root).filter(|b| !b.apks.is_empty()) {
-        return b.application_id;
-    }
-    let model = sync::state(root).1;
-    let app = build::module_path(&ctx.project.app_module);
-    model
-        .as_ref()
-        .and_then(|m| m.module(&app)?.default_variant()?.application_id.clone())
-        .or_else(|| ctx.project.application_id.clone())
+    ops::mine(ctx)
 }
 
 fn ui_nodes(nodes: &[device::Node]) -> Vec<Value> {

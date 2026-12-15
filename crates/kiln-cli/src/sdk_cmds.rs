@@ -9,7 +9,7 @@ use std::sync::OnceLock;
 
 use anyhow::{Context, bail};
 use kiln_android::sdk::{self, Op, Tool};
-use kiln_android::{avd, env, project, signing};
+use kiln_android::{avd, env, project, signing, sync};
 
 use crate::{USAGE, take_flag, take_opt};
 
@@ -20,7 +20,7 @@ enum Cmd {
     SdkInstallZip { zip: PathBuf, repo: PathBuf, package: String },
     AvdCreate { name: String, image: String, device: Option<String>, rust: bool },
     AvdDelete { name: String },
-    SigningInit { module: String, keystore: PathBuf, alias: String, dname: String },
+    SigningInit { module: Option<String>, keystore: PathBuf, alias: String, dname: String },
 }
 
 #[derive(Debug, PartialEq)]
@@ -82,7 +82,7 @@ fn parse(mut a: Vec<String>) -> Result<Args, String> {
         ["avd", "create", name] => Cmd::AvdCreate { name: name.to_string(), image: need(image.clone(), "--image")?, device: device.clone(), rust },
         ["avd", "delete", name] => Cmd::AvdDelete { name: name.to_string() },
         ["signing", "init"] => Cmd::SigningInit {
-            module: module.clone().unwrap_or_else(|| ":app".into()),
+            module: module.clone(),
             keystore: need(keystore.clone(), "--keystore")?.into(),
             alias: need(alias.clone(), "--alias")?,
             dname: dname.clone().unwrap_or_else(|| "CN=Unknown".into()),
@@ -241,13 +241,19 @@ fn run(args: Args) -> anyhow::Result<bool> {
             println!("deleted AVD {name}");
             Ok(true)
         }
-        Cmd::SigningInit { module, keystore, alias, dname } => signing_init(&root, &module, &keystore, &alias, &dname),
+        Cmd::SigningInit { module, keystore, alias, dname } => signing_init(&root, module.as_deref(), &keystore, &alias, &dname),
     }
 }
 
-fn signing_init(root: &Path, module: &str, keystore: &Path, alias: &str, dname: &str) -> anyhow::Result<bool> {
+fn signing_init(root: &Path, module: Option<&str>, keystore: &Path, alias: &str, dname: &str) -> anyhow::Result<bool> {
     let p = project::open(root)?;
-    let dir = p.module_dir(module);
+    // Default: the app module of the last sync, else the build files' hint. No sync here: name
+    // the module or run `kiln sync` when neither knows it.
+    let module = match module {
+        Some(m) => m.to_string(),
+        None => sync::require_app_module(&p, sync::load(root).and_then(|s| s.model).as_ref()).map_err(|e| anyhow::anyhow!("{e}, or pass --module"))?,
+    };
+    let dir = p.module_dir(&module);
     let (file, kotlin) = match dir.join("build.gradle.kts") {
         f if f.is_file() => (f, true),
         _ => (dir.join("build.gradle"), false),
@@ -392,7 +398,7 @@ mod tests {
         );
         assert_eq!(
             p("--project /p signing init --keystore k.jks --alias upload").unwrap().cmd,
-            Cmd::SigningInit { module: ":app".into(), keystore: "k.jks".into(), alias: "upload".into(), dname: "CN=Unknown".into() }
+            Cmd::SigningInit { module: None, keystore: "k.jks".into(), alias: "upload".into(), dname: "CN=Unknown".into() }
         );
         assert_eq!(
             p("sdk install-zip a.zip --repo r.xml --package x;1").unwrap().cmd,

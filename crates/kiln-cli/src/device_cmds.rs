@@ -136,7 +136,7 @@ fn run_device(
     if !b.success || INTERRUPTED.load(Ordering::SeqCst) {
         return Ok(false);
     }
-    let app_id = b.application_id.context("no application id: set a literal applicationId")?;
+    let app_id = b.application_id.context("no application id: the build listed no output-metadata.json")?;
     if delta {
         // The CLI wants a class name: `.Main` and `pkg/.Main` are expanded first.
         let class = activity.map(|a| {

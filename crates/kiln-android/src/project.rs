@@ -3,15 +3,17 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context, bail};
+use anyhow::bail;
 
 /// The static, Gradle-free view of a project (spec "Open without Gradle").
 #[derive(Clone, Debug)]
 pub struct Project {
     pub root: PathBuf,
     pub name: String,
-    /// Gradle path of the application module, e.g. ":app".
-    pub app_module: String,
+    /// Pre-sync hint only: the first module whose build file names the AGP application plugin.
+    /// None for convention plugins and the like. Once a sync has produced a model, the model's
+    /// application module wins ([`crate::sync::app_module`]).
+    pub app_module: Option<String>,
     /// From a literal applicationId / namespace; None when it is not a literal.
     pub application_id: Option<String>,
 }
@@ -26,11 +28,20 @@ impl Project {
     }
 }
 
+/// Fails only for a folder with neither settings.gradle(.kts) nor build.gradle(.kts).
 pub fn open(root: &Path) -> anyhow::Result<Project> {
     let read = |p: PathBuf| fs::read_to_string(p).ok();
-    let settings = read(root.join("settings.gradle.kts"))
-        .or_else(|| read(root.join("settings.gradle")))
-        .with_context(|| format!("{} has no settings.gradle(.kts)", root.display()))?;
+    let build_file = |dir: &Path| {
+        read(dir.join("build.gradle.kts")).or_else(|| read(dir.join("build.gradle")))
+    };
+    let settings = read(root.join("settings.gradle.kts")).or_else(|| read(root.join("settings.gradle")));
+    if settings.is_none() && build_file(root).is_none() {
+        bail!(
+            "{} isn't a Gradle project: it has no settings.gradle(.kts) or build.gradle(.kts)",
+            root.display()
+        );
+    }
+    let settings = settings.unwrap_or_default();
     let name = literal_after(&settings, "rootProject.name").unwrap_or_else(|| {
         root.file_name()
             .unwrap_or_default()
@@ -40,27 +51,27 @@ pub fn open(root: &Path) -> anyhow::Result<Project> {
     let mut project = Project {
         root: root.to_path_buf(),
         name,
-        app_module: String::new(),
+        app_module: None,
         application_id: None,
     };
-    for module in includes(&settings) {
-        let dir = project.module_dir(&module);
-        let Some(build) =
-            read(dir.join("build.gradle.kts")).or_else(|| read(dir.join("build.gradle")))
-        else {
+    // The pre-sync hint. The root build file counts only in a single-module project: a
+    // multi-module root names the plugin with `apply false`.
+    let mut modules = includes(&settings);
+    if modules.is_empty() {
+        modules.push(":".into());
+    }
+    for module in modules {
+        let Some(build) = build_file(&project.module_dir(&module)) else {
             continue;
         };
         if applies_android_app(&build) {
             project.application_id = literal_after(&build, "applicationId")
                 .or_else(|| literal_after(&build, "namespace"));
-            project.app_module = module;
-            return Ok(project);
+            project.app_module = Some(module);
+            break;
         }
     }
-    bail!(
-        "no module in {} applies com.android.application",
-        root.display()
-    )
+    Ok(project)
 }
 
 /// Module paths from literal `include(":a", ":b")` / `include ':a'` calls, normalised to ":a".
@@ -158,8 +169,32 @@ mod tests {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/hello");
         let p = open(&root).unwrap();
         assert_eq!(p.name, "hello");
-        assert_eq!(p.app_module, ":app");
+        assert_eq!(p.app_module.as_deref(), Some(":app"));
         assert_eq!(p.application_id.as_deref(), Some("dev.kiln.hello"));
         assert_eq!(p.module_dir(":app"), root.join("app"));
+    }
+
+    #[test]
+    fn opens_without_a_static_app_module() {
+        let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures");
+        // AGP comes from a convention plugin in build-logic: unknown until a sync.
+        let p = open(&fixtures.join("convention")).unwrap();
+        assert_eq!((p.name.as_str(), p.app_module), ("convention", None));
+
+        let dir = std::env::temp_dir().join(format!("kiln-open-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let e = open(&dir).unwrap_err().to_string();
+        assert!(e.contains("isn't a Gradle project"), "{e}");
+        // Single module: just a root build file.
+        fs::write(
+            dir.join("build.gradle"),
+            "plugins { id 'com.android.application' }\nandroid { defaultConfig { applicationId 'a.b' } }",
+        )
+        .unwrap();
+        let p = open(&dir).unwrap();
+        assert_eq!(p.app_module.as_deref(), Some(":"));
+        assert_eq!((p.module_dir(":"), p.application_id.as_deref()), (dir.clone(), Some("a.b")));
+        let _ = fs::remove_dir_all(&dir);
     }
 }

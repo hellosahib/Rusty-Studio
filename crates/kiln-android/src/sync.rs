@@ -86,6 +86,37 @@ impl Model {
     pub fn module(&self, path: &str) -> Option<&Module> {
         self.modules.iter().find(|m| m.path == path)
     }
+
+    /// The first application module by Gradle path (":app" before ":app-catalog"); users pick
+    /// another explicitly.
+    pub fn app_module(&self) -> Option<&Module> {
+        self.modules
+            .iter()
+            .filter(|m| m.kind == "APPLICATION")
+            .min_by_key(|m| &m.path)
+    }
+}
+
+/// The application module: the model's whenever a sync has produced one, else the build-file
+/// hint ([`crate::project::Project::app_module`]).
+pub fn app_module(project: &crate::project::Project, model: Option<&Model>) -> Option<String> {
+    match model {
+        Some(m) => m.app_module().map(|m| m.path.clone()),
+        None => project.app_module.clone(),
+    }
+}
+
+/// [`app_module`], or the error that says why there is none.
+pub fn require_app_module(
+    project: &crate::project::Project,
+    model: Option<&Model>,
+) -> anyhow::Result<String> {
+    app_module(project, model).with_context(|| match (model, load(&project.root).and_then(|s| s.failed)) {
+        (Some(_), _) => "no application module in the synced model".to_string(),
+        // ensure() carries on after a failed sync; its reason is the useful error here.
+        (None, Some(why)) => format!("sync failed: {why}"),
+        (None, None) => "no application module known yet: sync the project (`kiln sync`)".to_string(),
+    })
 }
 
 impl Module {
@@ -448,6 +479,8 @@ fn assemble(dumps: &[(String, String, PathBuf)]) -> Model {
             (Err(e), _) | (_, Err(e)) => out.errors.push(format!("{module} {e:#}")),
         }
     }
+    // Gradle prints in task order, which parallel builds shuffle.
+    out.modules.sort_by(|a, b| a.path.cmp(&b.path));
     out
 }
 
