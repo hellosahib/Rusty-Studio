@@ -98,9 +98,6 @@ holds the open items in detail.
   function metadata), and so do overloads the metadata names without a descriptor
   (`println(Int)`, `maxOf(Int, Int)`): mapping Kotlin types to the default descriptor (kotlinc's
   ClassMapperLite) would label those too.
-- Unseen: the false "Build files changed since the last sync" banner (seen at d169264: same
-  bytes, mtimes moved by tens of ns) is gone; a build file's stamp is its bytes, not its mtime,
-  for the sync state and the dependency dump's cache.
 - Flaky: kiln-app `find_in_project` failed once in 4 full runs at d169264 (project_search.rs
   `assert_eq!(at, …)`: opening a result didn't land on `sub/B.kt` 1:8); it passes alone and in
   the next runs. Probably the walk's real threads against the test clock under load.
