@@ -325,7 +325,9 @@ impl Editor {
     fn accept(&mut self, cx: &mut Context<Self>) {
         let Some((c, sel)) = self.completion.take() else { return };
         let Some(item) = c.items.get(sel).cloned() else { return };
-        self.edit(cx, |b| {
+        // In XML an accepted attribute name chains into its values' popup, as typing would.
+        let chain = self.active_is_xml();
+        self.edit_as(chain, cx, |b| {
             b.replace(b.cursor - c.replace.min(b.cursor)..b.cursor, &item.insert);
             if item.insert.ends_with("\"\"") {
                 b.left(false);
