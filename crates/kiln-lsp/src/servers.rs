@@ -25,14 +25,15 @@ pub const JDTLS: Artifact = Artifact {
     size: Some(48_300_000), // listed as "48.3M"
 };
 
-/// JetBrains kotlin-lsp v262.9593.0 (newest of the v262 line), macOS arm64 standalone.
+/// JetBrains kotlin-lsp v271.3588.0 (latest release), macOS arm64 standalone. v262 builds carry
+/// an expiry date: v262.9593.0 refused to start in December 2026 ("This build has expired").
 pub const KOTLIN_LSP: Artifact = Artifact {
     name: "kotlin-lsp",
-    version: "262.9593.0",
-    url: "https://download.jetbrains.com/language-server/kotlin-server/262.9593.0/kotlin-server-262.9593.0-aarch64.sit",
-    sha256: "6ba6021a706b21e64cef33f7e2b79f187c0910320722bb2d3ed05ad1115ec43f",
-    sha256_source: "https://download.jetbrains.com/language-server/kotlin-server/262.9593.0/kotlin-server-262.9593.0-aarch64.sit.sha256",
-    size: None, // not published
+    version: "271.3588.0",
+    url: "https://download.jetbrains.com/language-server/kotlin-server/271.3588.0/kotlin-server-271.3588.0-aarch64.sit",
+    sha256: "db72f02b4a70936133d66ffbe7540bbed1da3740ab4822dc6684edd04e51b296",
+    sha256_source: "https://download.jetbrains.com/language-server/kotlin-server/271.3588.0/kotlin-server-271.3588.0-aarch64.sit.sha256",
+    size: Some(365_630_939), // Content-Length
 };
 
 /// Temurin JDK 25 for macOS aarch64, to run both servers (never registered with java_home).
