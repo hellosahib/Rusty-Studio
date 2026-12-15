@@ -90,7 +90,8 @@ holds the open items in detail.
   names the file imports, then the typed case's prefix, first; seen on screen (e5428e6).
 - Unseen on screen: completion hides `jdk.*`, `sun.*`, `com.sun.*` and any `internal` package
   (library classes in the index; in kotlin-lsp's list all but the open file's own root, e.g.
-  `com.example`), c119f07 and the commit after d78f1e9; index
+  `com.example`), c119f07 and 9c18a79, seen on screen in kotlin-lsp's list; on Android projects
+  kotlin-lsp's `java.awt` and `javax.swing` too (its own JDK's desktop UI; unseen); index
   suggestions show Kotlin source signatures from `@kotlin.Metadata`, e.g. `Text(text: String,
   modifier: Modifier = ..., color: Color = ...)`, not the descriptor's `long`. Property getters
   and setters (a value-class setter still reads `long`), enum `values()` and annotation members
