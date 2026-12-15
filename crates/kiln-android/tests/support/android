@@ -6,6 +6,8 @@
 # <out>/<pkg/Class>/<fun>_fake_0.png and prints the success JSON, or, with $FAKE_ANDROID_ERROR
 # set, prints that compiler line to stderr and the failure JSON, and exits 1.
 [ -n "$FAKE_LOG" ] && printf '%s android %s\n' "$PWD" "$*" >> "$FAKE_LOG"
+# `preview release`: nothing to stop here.
+[ "$3" = release ] && exit 0
 out= fqn=
 while [ $# -gt 0 ]; do
     case "$1" in

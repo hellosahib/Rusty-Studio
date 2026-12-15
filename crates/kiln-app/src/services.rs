@@ -163,6 +163,8 @@ pub struct Services {
     pub pointed: Mutex<Vec<(Pointer, i32, i32)>>,
     /// `--mock`: preview renders recorded instead of run (tests).
     pub previews: Mutex<Vec<crate::workspace::PreviewKey>>,
+    /// `--mock`: how many times the preview renderer was released (tests).
+    pub preview_releases: AtomicU32,
 }
 
 impl Services {
@@ -179,6 +181,7 @@ impl Services {
             press: Mutex::default(),
             pointed: Mutex::default(),
             previews: Mutex::default(),
+            preview_releases: AtomicU32::new(0),
         }
     }
 
@@ -432,6 +435,22 @@ impl Services {
             let _ = tx.send(Ev::Preview(key, res, true));
         });
         Ok(line)
+    }
+
+    /// Stop the renderer that `--daemon` renders keep, off the UI thread.
+    /// ponytail: at quit the supervisor's sweep can stop `release` before it is done; the
+    /// renderer then lives to its own 10-minute idle stop.
+    pub fn preview_release(&self) {
+        if self.mock.is_some() {
+            self.preview_releases.fetch_add(1, Ordering::Relaxed);
+            return;
+        }
+        let Some(ctx) = self.ctx.clone() else { return };
+        let Some(cli) = kiln_android::preview::cli(&ctx.env) else { return };
+        thread::spawn(move || match kiln_android::preview::release(&ctx.env, &ctx.sup, &cli, &ctx.project.root) {
+            Ok(()) => eprintln!("kiln-app: preview renderer released"),
+            Err(e) => eprintln!("kiln-app: preview renderer release: {e}"),
+        });
     }
 
     /// The last PNG of a preview, decoded off the UI thread for a window that has none in memory.

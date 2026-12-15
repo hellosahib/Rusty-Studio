@@ -71,7 +71,7 @@ fn renders_one_preview() {
     assert!(png.exists());
     assert_eq!(preview::latest_png(&preview::out_dir(&f.root), "com.example.MainKt.GreetingPreview"), Some(png));
     let want = format!(
-        "{} android --no-metrics preview render --format=json -o {}/.kiln/previews --fqn=com.example.MainKt.GreetingPreview :app@debug -- -Dorg.gradle.java.home=/fake/jdk\n",
+        "{} android --no-metrics preview render --daemon --format=json -o {}/.kiln/previews --fqn=com.example.MainKt.GreetingPreview :app@debug -- -Dorg.gradle.java.home=/fake/jdk\n",
         f.root.display(),
         f.root.display()
     );
@@ -90,4 +90,17 @@ fn compile_error_is_the_first_e_line() {
 fn no_cli_on_path() {
     let f = Fake::new("none", Path::new("/nonexistent"), &[]);
     assert_eq!(preview::cli(&f.env), None);
+}
+
+/// Renders keep the renderer (`--daemon`); `release` asks the CLI to stop it, through the ledger.
+#[test]
+fn renders_keep_the_renderer_and_release_stops_it() {
+    let f = Fake::new("release", &support(), &[]);
+    let (r, calls) = f.render();
+    assert!(r.is_ok(), "{r:?}");
+    assert!(calls.contains("preview render --daemon "), "{calls}");
+    let cli = preview::cli(&f.env).unwrap();
+    preview::release(&f.env, &f.sup, &cli, &f.root).unwrap();
+    assert!(fs::read_to_string(f.dir.join("calls.log")).unwrap().lines().last().unwrap().ends_with("android --no-metrics preview release"));
+    assert!(f.sup.entries().is_empty(), "left in the ledger: {:?}", f.sup.entries());
 }

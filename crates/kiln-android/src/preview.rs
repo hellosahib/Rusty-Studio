@@ -37,9 +37,11 @@ pub fn out_dir(root: &Path) -> PathBuf {
     root.join(".kiln/previews")
 }
 
-/// `android --no-metrics preview render --format=json -o <out> --fqn=<fqn> :<module>[@<variant>]
-/// -- -Dorg.gradle.java.home=<jdk>`. The JDK is Rusty Studio's, so the build runs on its Gradle
-/// daemon instead of starting a second one under the CLI's own JDK.
+/// `android --no-metrics preview render --daemon --format=json -o <out> --fqn=<fqn>
+/// :<module>[@<variant>] -- -Dorg.gradle.java.home=<jdk>`. The JDK is Rusty Studio's, so the build
+/// runs on its Gradle daemon instead of starting a second one under the CLI's own JDK. `--daemon`
+/// keeps the renderer between renders (an edit renders in about 1.7 s instead of 4); the window
+/// releases it once renders stop ([`release`]), so it lives only while the user is editing.
 pub fn job(root: &Path, cli: &Path, java_home: &Path, fqn: &str, module: &str, variant: Option<&str>) -> Job {
     let target = match variant {
         Some(v) => format!("{module}@{v}"),
@@ -49,6 +51,7 @@ pub fn job(root: &Path, cli: &Path, java_home: &Path, fqn: &str, module: &str, v
         "--no-metrics".to_string(),
         "preview".into(),
         "render".into(),
+        "--daemon".into(),
         "--format=json".into(),
         "-o".into(),
         out_dir(root).to_string_lossy().into_owned(),
@@ -58,6 +61,21 @@ pub fn job(root: &Path, cli: &Path, java_home: &Path, fqn: &str, module: &str, v
         format!("-Dorg.gradle.java.home={}", java_home.display()),
     ];
     Job { cli: cli.to_path_buf(), args: args.into(), root: root.to_path_buf() }
+}
+
+/// `android --no-metrics preview release`: the CLI stops the renderer `--daemon` kept. Waits for
+/// it, through the supervisor.
+pub fn release(env: &Env, sup: &Supervisor, cli: &Path, root: &Path) -> Result<(), String> {
+    let mut cmd: Command = env.command(cli);
+    cmd.args(["--no-metrics", "preview", "release"]).current_dir(root).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
+    let mut child = sup.spawn(Kind::Preview, &mut cmd).map_err(|e| format!("{}: {e}", cli.display()))?;
+    let status = child.wait();
+    sup.forget(child.id());
+    match status {
+        Ok(s) if s.success() => Ok(()),
+        Ok(s) => Err(format!("android preview release failed ({s})")),
+        Err(e) => Err(e.to_string()),
+    }
 }
 
 /// The Android CLI on the login shell's PATH.
@@ -223,7 +241,7 @@ mod tests {
         let j = job(Path::new("/p"), Path::new("/bin/android"), Path::new("/jdk 21"), "a.BKt.P", ":app", Some("debug"));
         assert_eq!(
             j.line(),
-            "/bin/android --no-metrics preview render --format=json -o /p/.kiln/previews --fqn=a.BKt.P :app@debug -- '-Dorg.gradle.java.home=/jdk 21'"
+            "/bin/android --no-metrics preview render --daemon --format=json -o /p/.kiln/previews --fqn=a.BKt.P :app@debug -- '-Dorg.gradle.java.home=/jdk 21'"
         );
         assert!(job(Path::new("/p"), Path::new("a"), Path::new("/j"), "f", ":lib", None).args.contains(&":lib".to_string()));
     }

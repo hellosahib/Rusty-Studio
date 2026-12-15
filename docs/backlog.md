@@ -24,8 +24,8 @@ holds the open items in detail.
 - Speed (owner: "updating preview is taking quite a time"): 9.5 s in the app after an edit
   against about 4.0 s from the command line (3.3 s with nothing changed: 1.1 s Gradle, about 2.2 s
   the CLI's and a fresh renderer's JVM start). Likely kotlin-lsp re-analysing the saved file at
-  the same moment; unmeasured. `render --daemon` takes an edit to 1.7 s but keeps a renderer of
-  about 440 MB until 10 minutes idle: waiting on the owner. A short delay after the save may help.
+  the same moment; unmeasured. A short delay after the save may help. Renders now keep the
+  renderer (`--daemon`) and release it 60 s after the last one (D13); not yet checked live.
 - Previewing started a Gradle daemon (1,280 MB) and a Kotlin compile daemon (1,045 MB), both
   stopped with the project; count them in the memory work.
 - Light and dark: `@PreviewLightDark` gives two images from one render; a toggle needs the

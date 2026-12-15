@@ -17,6 +17,10 @@ use crate::theme::Palette;
 pub const CACHE_BYTES: usize = 10 << 20;
 /// Previews are scaled down to this width before they are cached: the panel's 314 px view at 2×.
 pub const PREVIEW_WIDTH: u32 = 628;
+/// Renders keep the renderer (`--daemon`, about 440 MB) so the next edit renders in about 1.7 s
+/// instead of 4; this long after the last render it is released. The owner: keeping it while
+/// the image is only being looked at "is waste of memory".
+pub const RENDERER_IDLE: std::time::Duration = std::time::Duration::from_secs(60);
 
 /// (Kotlin file, preview FQN).
 pub type Key = (PathBuf, String);
@@ -264,6 +268,10 @@ pub struct PreviewUi {
     pub rendered: HashMap<Key, u64>,
     /// The generation the running render started at.
     running_at: u64,
+    /// A render kept the renderer and it has not been released since.
+    pub warm: bool,
+    /// Counts renders started, so a release timer knows whether one came after it.
+    renders: u64,
 }
 
 impl PreviewUi {
@@ -297,6 +305,7 @@ impl Workspace {
             self.preview_refresh(cx);
         } else {
             self.preview.queued = None;
+            self.preview_release();
         }
         cx.notify();
     }
@@ -381,6 +390,8 @@ impl Workspace {
                 self.preview.blocked = None;
                 self.preview.running = Some(key);
                 self.preview.running_at = self.preview.generation;
+                self.preview.warm = true;
+                self.preview.renders += 1;
             }
             Err(why) => self.preview.blocked = Some(why),
         }
@@ -438,13 +449,37 @@ impl Workspace {
         {
             self.preview_start(next, cx);
         }
+        if done && self.preview.running.is_none() && self.preview.warm {
+            let renders = self.preview.renders;
+            cx.spawn(async move |w, cx| {
+                cx.background_executor().timer(RENDERER_IDLE).await;
+                let _ = w.update(cx, |w, _| {
+                    if w.preview.renders == renders {
+                        w.preview_release();
+                    }
+                });
+            })
+            .detach();
+        }
         cx.notify();
         window.refresh();
+    }
+
+    /// Release the renderer renders kept, unless one is rendering now.
+    pub(super) fn preview_release(&mut self) {
+        if self.preview.warm && self.preview.running.is_none() {
+            self.preview.warm = false;
+            self.services.preview_release();
+        }
     }
 
     /// The window closes or switches project: stop the render by pid, off the UI thread, and
     /// release the images.
     pub(super) fn preview_stop(&mut self, window: Option<&mut Window>) {
+        if self.preview.warm {
+            self.preview.warm = false;
+            self.services.preview_release();
+        }
         let pid = self.preview.pid.swap(0, Ordering::Relaxed);
         if pid != 0
             && let Some(ctx) = self.services.ctx.clone()
@@ -704,6 +739,32 @@ mod tests {
         // A save anywhere in the project (B) can change A's preview: it renders again.
         w.update(vcx, |w, cx| w.preview_saved(&b, cx));
         assert_eq!(requested(vcx).last(), Some(&ka));
+
+        // The renderer stays while renders keep coming, and is released RENDERER_IDLE after the
+        // last one; hiding the tab releases it at once.
+        let released = |vcx: &mut gpui::VisualTestContext| w.read_with(vcx, |w, _| w.services.preview_releases.load(Ordering::Relaxed));
+        let wait = |vcx: &mut gpui::VisualTestContext, d: std::time::Duration| {
+            vcx.executor().advance_clock(d);
+            vcx.run_until_parked();
+        };
+        let secs = std::time::Duration::from_secs;
+        w.update_in(vcx, |w, window, cx| w.on_preview(ka.clone(), Ok(image(40, 20)), true, window, cx));
+        wait(vcx, RENDERER_IDLE / 2);
+        assert_eq!(released(vcx), 0);
+        w.update(vcx, |w, cx| w.preview_saved(&a, cx));
+        wait(vcx, RENDERER_IDLE / 2);
+        assert_eq!(released(vcx), 0, "not during a render, nor timed from the render before it");
+        w.update_in(vcx, |w, window, cx| w.on_preview(ka.clone(), Ok(image(40, 20)), true, window, cx));
+        wait(vcx, RENDERER_IDLE - secs(1));
+        assert_eq!(released(vcx), 0);
+        wait(vcx, secs(1));
+        assert_eq!(released(vcx), 1, "released once renders stop");
+        wait(vcx, RENDERER_IDLE * 2);
+        assert_eq!(released(vcx), 1, "once");
+        w.update(vcx, |w, cx| w.preview_saved(&a, cx));
+        w.update_in(vcx, |w, window, cx| w.on_preview(ka.clone(), Ok(image(40, 20)), true, window, cx));
+        w.update_in(vcx, |w, window, cx| w.set_right_tab(RightTab::Devices, window, cx));
+        assert_eq!(released(vcx), 2, "hiding the tab releases it");
         let _ = std::fs::remove_dir_all(&root);
     }
 
