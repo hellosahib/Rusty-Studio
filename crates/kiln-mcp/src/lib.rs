@@ -319,6 +319,11 @@ fn forward(dir: &Path, root: &Path, allow: Allow, client: Option<&str>, msg: &Va
             (Some(name), Some(id)) if !tools::read_only(name) => {
                 let why = r["error"].as_str().unwrap_or("Kiln declined the call");
                 let text = format!("{name} was not run: Kiln is running and {why}. Open this project in Kiln (kiln open <path>) to approve it there, or quit Kiln to use the --allow flags alone.");
+                let args = &msg["params"]["arguments"];
+                let record = json!({"tool": name, "args": args, "command": null, "ok": false, "error": text, "approval": "declined", "client": client});
+                if let Err(e) = append_log(root, record) {
+                    eprintln!("kiln mcp: command log: {e}");
+                }
                 Some(json!({"jsonrpc": "2.0", "id": id, "result": text_error(&text)}))
             }
             _ => here(msg),
@@ -586,6 +591,8 @@ mod tests {
         assert_eq!(app.seen.lock().unwrap().len(), 4);
         let refused = text(forward(&dir, &other, client, None, &tap(4), &here));
         assert!(refused.contains("tap was not run: Kiln is running"), "{refused}");
+        let log = fs::read_to_string(other.join(".kiln/command-log.jsonl")).unwrap();
+        assert!(log.contains("\"approval\":\"declined\""), "{log}");
         assert_eq!(app.seen.lock().unwrap().len(), 5);
         let _ = fs::remove_dir_all(other);
         let _ = fs::remove_dir_all(root);

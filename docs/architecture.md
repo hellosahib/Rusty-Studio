@@ -198,6 +198,9 @@ a line containing the text arrives, so scripts and tests terminate.
 - settings.json reaches the language servers: `lsp_idle_minutes` at once, `kotlin_lsp_heap_mb`
   (default 1536) at kotlin-lsp's next start. A restored session's visible tab starts its server
   once a synced model exists ("Code intelligence starts after Sync" before that).
+- Debugging a language server: `KILN_LSP_TRACE=<file>` (in the app's or the CLI's environment)
+  appends every JSON-RPC message sent (`>`) and received (`<`) to that file. It holds source
+  text, so it is opt-in only.
 - Git (`kiln-git`, `workspace/git.rs`, `editor/git.rs`): in the app, git and its hooks run with the
   login-shell environment kiln-android captures for Gradle (one owner; gpg, node or ktlint from
   Homebrew work in hooks), and `git` is found on that PATH (else /usr/bin/git); one

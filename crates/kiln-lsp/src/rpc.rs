@@ -43,6 +43,7 @@ impl Framer {
 /// Header and body in one buffer, so one write puts a whole message on the pipe.
 pub fn frame(msg: &Value) -> Vec<u8> {
     let body = msg.to_string();
+    trace('>', &body);
     let mut out = format!("Content-Length: {}\r\n\r\n", body.len()).into_bytes();
     out.extend_from_slice(body.as_bytes());
     out
@@ -62,12 +63,23 @@ pub fn read_loop(mut r: impl Read, mut on_msg: impl FnMut(Value) -> bool) -> io:
         };
         framer.push(&buf[..n]);
         while let Some(body) = framer.next_body()? {
+            trace('<', &String::from_utf8_lossy(&body));
             if let Ok(v) = serde_json::from_slice(&body)
                 && !on_msg(v)
             {
                 return Ok(());
             }
         }
+    }
+}
+
+/// Opt-in wire trace for debugging a server: with `KILN_LSP_TRACE=<file>` set, every message
+/// sent (`>`) and received (`<`) is appended to that file, one per line. It holds source text, so
+/// it is never on by default.
+fn trace(dir: char, body: &str) {
+    if let Some(path) = std::env::var_os("KILN_LSP_TRACE") {
+        let line = format!("{dir} {body}\n");
+        let _ = std::fs::OpenOptions::new().create(true).append(true).open(path).and_then(|mut f| f.write_all(line.as_bytes()));
     }
 }
 
