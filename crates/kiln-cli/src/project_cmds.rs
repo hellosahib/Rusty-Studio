@@ -89,6 +89,9 @@ pub fn run(cmd: &str, f: &Flags, root: &Path, verbose: bool, cancel: &AtomicBool
                 let status = if r.success { "OK" } else { "FAILED" };
                 println!("SYNC {status} in {} · log {}", secs(r.duration_ms), r.log.display());
                 print_problems(&r.problems);
+                if let Some(e) = &r.classpath_error {
+                    eprintln!("note: classpath not recorded (the symbol index has no library jars): {e}");
+                }
                 let (state, model) = sync::state(root);
                 print_model(&state, model.as_ref(), root);
                 Ok(r.success)

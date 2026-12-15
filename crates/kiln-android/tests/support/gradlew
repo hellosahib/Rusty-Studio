@@ -1,7 +1,8 @@
 #!/bin/sh
 # Fake gradlew for tests (spec M1). Runs no Gradle and starts no daemon.
 #
-# The sync's `kilnDumpModels` writes a one-variant :app model. Any other task: print the file
+# The sync's `kilnDumpModels` writes a one-variant :app model, and `:app:kilnDumpDependencies`
+# a one-library classpath. Any other task: print the file
 # $FAKE_GRADLE_OUT (KILN-TASK lines, AGPBI problems, ...), sleep $FAKE_GRADLE_SLEEP seconds if
 # set (SIGINT ends it like Gradle: BUILD FAILED, exit 130), then exit $FAKE_GRADLE_EXIT
 # (default 0). On success an `assemble<Variant>` task writes the APK, output-metadata.json
@@ -22,6 +23,15 @@ if [ "$task" = kilnDumpModels ]; then
     printf '{"namespace":"%s","variants":[{"name":"debug","mainArtifact":{"applicationId":"%s","assembleTaskName":"assembleDebug","assembleTaskOutputListingFile":{"absolutePath":"%s"},"minSdkVersion":{"apiLevel":24},"signed":true}}]}\n' "$FAKE_APP_ID" "$FAKE_APP_ID" "$red" > "$d/AndroidProject.json"
     printf '{"agp":"8.13.0"}\n' > "$d/Versions.json"
     for m in BasicAndroidProject AndroidProject Versions; do echo "KILN-MODEL :app $m $d/$m.json"; done
+    echo "BUILD SUCCESSFUL in 1s"
+    exit 0
+fi
+if [ "${task##*:}" = kilnDumpDependencies ]; then
+    # One library, the way the init script writes it.
+    d="$PWD/app/build/kiln"
+    mkdir -p "$d"
+    printf '{"libraries":{"a|b|1|x|a:b:1":{"type":"JAVA_LIBRARY","artifact":{"absolutePath":"/fake/b-1.jar"},"libraryInfo":{"group":"a","name":"b","version":"1"}}},"mainArtifact":{"compileDependencies":[{"key":"a|b|1|x|a:b:1","dependencies":[],"repeat":false}],"runtimeDependencies":[],"unresolvedDependencies":[]}}\n' > "$d/VariantDependencies-debug.json"
+    echo "KILN-MODEL :app VariantDependencies-debug $d/VariantDependencies-debug.json"
     echo "BUILD SUCCESSFUL in 1s"
     exit 0
 fi

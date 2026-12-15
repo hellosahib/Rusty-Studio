@@ -128,14 +128,18 @@ fn build_end_to_end() {
     assert_eq!(b.application_id.as_deref(), Some("dev.kiln.fake"));
     assert!(trace.is_some_and(|t| t.exists()));
     assert!(root.join(".kiln/last-build.json").exists());
+    // The sync recorded the classpath the symbol index reads its library jars from.
+    let deps = fs::read_to_string(root.join(".kiln/deps-app-debug.json")).unwrap();
+    assert!(deps.contains("/fake/b-1.jar"), "{deps}");
 
     let calls = f.calls();
-    assert_eq!(calls.len(), 2, "{calls:?}");
+    assert_eq!(calls.len(), 3, "{calls:?}");
     assert!(calls[0].starts_with("gradlew ") && calls[0].ends_with(" --offline kilnDumpModels"), "{}", calls[0]);
+    assert!(calls[1].contains(":app:kilnDumpDependencies -Pkiln.variant=debug"), "{}", calls[1]);
     for want in ["--configuration-cache", "--init-script", "--offline", ":app:assembleDebug"] {
-        assert!(calls[1].contains(want), "{want} missing: {}", calls[1]);
+        assert!(calls[2].contains(want), "{want} missing: {}", calls[2]);
     }
-    assert!(!calls[1].contains("android.injected.build.api"), "no device, no target api");
+    assert!(!calls[2].contains("android.injected.build.api"), "no device, no target api");
 }
 
 #[test]

@@ -1346,6 +1346,9 @@ impl Workspace {
             }
             Done::Sync(r) => {
                 eprintln!("kiln-app: sync {} in {} ms", if r.success { "succeeded" } else { "failed" }, r.duration_ms);
+                if let Some(e) = &r.classpath_error {
+                    eprintln!("kiln-app: classpath not recorded: {e}");
+                }
                 let detail = match r.problems.first().filter(|_| !r.success) {
                     Some(p) => first_line(&p.message),
                     None => format!("{:.2} s", r.duration_ms as f64 / 1000.),

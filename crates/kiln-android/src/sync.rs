@@ -285,6 +285,9 @@ pub struct Report {
     pub problems: Vec<Problem>,
     pub command: String,
     pub log: PathBuf,
+    /// Why the default variant's classpath (`.kiln/deps-*.json`, read by the symbol index) was
+    /// not recorded after a good sync.
+    pub classpath_error: Option<String>,
 }
 
 /// Sync when the model is never-synced or stale. A failed sync is not an error here: the
@@ -333,6 +336,11 @@ pub fn run(
         saved.failed = Some(why);
         save(root, &saved)?;
     }
+    // The index's library jars: only `deps` resolves the classpath, so a good sync records the
+    // default variant's (a second, short Gradle run; served from the cache while unchanged).
+    let classpath_error = (attempt.success && !cancel.load(Ordering::Relaxed))
+        .then(|| dependencies(ctx, None, None, cancel, on_line).err().map(|e| format!("{e:#}")))
+        .flatten();
     Ok(Report {
         success: attempt.success,
         duration_ms: started.elapsed().as_millis() as u64,
@@ -340,6 +348,7 @@ pub fn run(
         problems: attempt.problems,
         command: g.command,
         log: g.log,
+        classpath_error,
     })
 }
 
