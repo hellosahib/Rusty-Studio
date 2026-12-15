@@ -1,0 +1,190 @@
+//! `~/Library/Application Support/Kiln/settings.json`: written with the defaults on first run,
+//! read again when saved from the editor or when the window comes back to the front. An invalid
+//! file keeps the last good values, and the error shows in the footer. Keys are listed in the
+//! README (JSON has no comments, though the reader tolerates them).
+
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::time::SystemTime;
+
+use serde::{Deserialize, Serialize};
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Settings {
+    /// Editor font size in points, 9 to 24.
+    pub font_size: f32,
+    /// Spaces that Tab inserts, 1 to 8.
+    pub tab_width: usize,
+    /// "auto" (follows macOS), "light", "dark", or an imported theme's name (themes/<name>.json).
+    pub theme: String,
+    /// Stop a language server after this many idle minutes.
+    pub lsp_idle_minutes: u32,
+    /// kotlin-lsp's -Xmx in MB.
+    pub kotlin_lsp_heap_mb: u32,
+    /// Save every changed file when the window loses focus.
+    pub autosave: bool,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self { font_size: 13., tab_width: 4, theme: "auto".into(), lsp_idle_minutes: 15, kotlin_lsp_heap_mb: 768, autosave: false }
+    }
+}
+
+impl gpui::Global for Settings {}
+
+impl Settings {
+    fn clamped(mut self) -> Self {
+        self.font_size = if self.font_size.is_finite() { self.font_size.clamp(9., 24.) } else { 13. };
+        self.tab_width = self.tab_width.clamp(1, 8);
+        self.lsp_idle_minutes = self.lsp_idle_minutes.max(1);
+        self.kotlin_lsp_heap_mb = self.kotlin_lsp_heap_mb.clamp(256, 16384);
+        self
+    }
+
+    /// The text JSON parses to; missing keys take their defaults, unknown keys are ignored.
+    pub fn parse(text: &str) -> Result<Self, String> {
+        let v = crate::jsonc::parse(text)?;
+        if !v.is_object() {
+            return Err("expected a JSON object".into());
+        }
+        serde_json::from_value::<Settings>(v).map(Settings::clamped).map_err(|e| e.to_string())
+    }
+}
+
+/// `~/Library/Application Support/Kiln`.
+pub fn support_dir() -> PathBuf {
+    PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join("Library/Application Support/Kiln")
+}
+
+/// The file, its last good values, and the error from the last read if it didn't parse.
+pub struct Store {
+    pub path: PathBuf,
+    pub values: Settings,
+    pub error: Option<String>,
+    stamp: Option<SystemTime>,
+}
+
+impl Store {
+    /// Read `path`, writing the defaults first if it doesn't exist.
+    pub fn open(path: PathBuf) -> Self {
+        if !path.exists()
+            && let Err(e) = write_defaults(&path)
+        {
+            eprintln!("kiln-app: {}: {e}", path.display());
+        }
+        let mut s = Store { path, values: Settings::default(), error: None, stamp: None };
+        s.reload();
+        s
+    }
+
+    /// Read the file again if it changed since the last read; true if the values or the error
+    /// changed.
+    pub fn reload_if_changed(&mut self) -> bool {
+        if mtime(&self.path) == self.stamp {
+            return false;
+        }
+        self.reload()
+    }
+
+    pub fn reload(&mut self) -> bool {
+        self.stamp = mtime(&self.path);
+        let (values, error) = match fs::read_to_string(&self.path) {
+            Ok(t) => match Settings::parse(&t) {
+                Ok(v) => (v, None),
+                Err(e) => (self.values.clone(), Some(e)),
+            },
+            Err(e) if e.kind() == io::ErrorKind::NotFound => (Settings::default(), None),
+            Err(e) => (self.values.clone(), Some(e.to_string())),
+        };
+        let changed = values != self.values || error != self.error;
+        (self.values, self.error) = (values, error);
+        changed
+    }
+
+    /// Set one key, keeping the others (unknown ones included). Refused while the file doesn't
+    /// parse, so a typo isn't overwritten.
+    pub fn set(&mut self, key: &str, value: serde_json::Value) -> Result<(), String> {
+        let mut v = match fs::read_to_string(&self.path) {
+            Ok(t) => crate::jsonc::parse(&t).map_err(|e| format!("settings.json doesn't parse, so it wasn't changed: {e}"))?,
+            Err(_) => serde_json::to_value(Settings::default()).expect("plain struct"),
+        };
+        let obj = v.as_object_mut().ok_or("settings.json isn't a JSON object")?;
+        obj.insert(key.into(), value);
+        write(&self.path, &v).map_err(|e| e.to_string())?;
+        self.reload();
+        Ok(())
+    }
+}
+
+fn mtime(p: &Path) -> Option<SystemTime> {
+    fs::metadata(p).and_then(|m| m.modified()).ok()
+}
+
+fn write_defaults(path: &Path) -> io::Result<()> {
+    write(path, &serde_json::to_value(Settings::default()).expect("plain struct"))
+}
+
+fn write(path: &Path, v: &serde_json::Value) -> io::Result<()> {
+    if let Some(dir) = path.parent() {
+        fs::create_dir_all(dir)?;
+    }
+    let mut text = serde_json::to_string_pretty(v)?;
+    text.push('\n');
+    crate::buffer::write_atomic(path, text.as_bytes())
+}
+
+/// `--settings <file>`: the values Kiln would use, as JSON; the parse error on stderr.
+pub fn print(path: &Path) -> bool {
+    let mut s = Store { path: path.to_path_buf(), values: Settings::default(), error: None, stamp: None };
+    s.reload();
+    println!("{}", serde_json::to_string_pretty(&s.values).expect("plain struct"));
+    match s.error {
+        Some(e) => {
+            eprintln!("kiln-app: {}: {e} (using the defaults)", path.display());
+            false
+        }
+        None => true,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_defaults_clamps_and_fallback() {
+        let dir = std::env::temp_dir().join(format!("kiln-settings-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let path = dir.join("Kiln/settings.json");
+        // First run writes the defaults.
+        let mut s = Store::open(path.clone());
+        assert_eq!((s.values.clone(), s.error.clone()), (Settings::default(), None));
+        assert_eq!(Settings::parse(&fs::read_to_string(&path).unwrap()).unwrap(), Settings::default());
+        // Partial file: missing keys default, unknown keys ignored, ranges clamped.
+        fs::write(&path, "{\"font_size\": 40, \"tab_width\": 2, \"future\": 1, // ok\n}").unwrap();
+        assert!(s.reload());
+        assert_eq!((s.values.font_size, s.values.tab_width, s.values.theme.as_str()), (24., 2, "auto"));
+        // Invalid JSON keeps the last good values and reports the line.
+        fs::write(&path, "{\n  \"tab_width\": 3,\n  \"font_size\": oops\n}").unwrap();
+        assert!(s.reload());
+        assert_eq!(s.values.tab_width, 2);
+        assert!(s.error.as_deref().unwrap().contains("line 3"), "{:?}", s.error);
+        // A wrong type is an error too, not a silent default.
+        fs::write(&path, "{\"tab_width\": \"wide\"}").unwrap();
+        s.reload();
+        assert!(s.error.is_some() && s.values.tab_width == 2);
+        // set() refuses to overwrite a broken file, then keeps unknown keys once it parses.
+        fs::write(&path, "{\"tab_width\": 3,").unwrap();
+        assert!(s.set("theme", "dark".into()).is_err());
+        assert_eq!(fs::read_to_string(&path).unwrap(), "{\"tab_width\": 3,");
+        fs::write(&path, "{\"future\": [1], \"font_size\": 15}").unwrap();
+        s.set("theme", "dark".into()).unwrap();
+        let v = crate::jsonc::parse(&fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!((v["future"].clone(), v["theme"].clone()), (serde_json::json!([1]), serde_json::json!("dark")));
+        assert_eq!((s.values.font_size, s.values.theme.as_str(), s.error.is_none()), (15., "dark", true));
+        let _ = fs::remove_dir_all(&dir);
+    }
+}

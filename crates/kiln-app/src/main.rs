@@ -6,13 +6,18 @@ mod editor;
 mod highlight;
 mod icons;
 mod input;
+mod journal;
+mod jsonc;
 mod logring;
 mod recent;
 mod script;
 mod search;
 mod services;
+mod session;
+mod settings;
 mod theme;
 mod tree;
+mod vstheme;
 mod workspace;
 mod xmlcomplete;
 
@@ -23,7 +28,7 @@ use gpui::{App, Bounds, KeyBinding, Menu, MenuItem, OsAction, TitlebarOptions, W
 use crate::services::{Job, Mock};
 use crate::theme::Theme;
 use crate::workspace::{
-    About, Auto, Build, BuildAab, BuildApk, CloseWindow, Debug, FindInProject, Help, Hide, Lint, Minimize, Open, Quit, Resume, Run, SdkManager, Settings, StepInto, StepOut,
+    About, Auto, Build, BuildAab, BuildApk, CloseWindow, Debug, FindInProject, Help, Hide, ImportTheme, Lint, Minimize, Open, Quit, Resume, Run, SdkManager, Settings, StepInto, StepOut,
     StepOver, Stop, Sync, Test, ToggleBreakpoint, ToggleRightPanel, ToggleSidebar, Workspace, Zoom, palette_for,
 };
 use kiln_android::sdk::Op;
@@ -110,6 +115,18 @@ fn main() {
                 recent::print(&recent::path());
                 return;
             }
+            "--settings-path" => {
+                let s = settings::Store::open(settings::support_dir().join("settings.json"));
+                println!("{}", s.path.display());
+                return;
+            }
+            "--settings" => std::process::exit(if settings::print(std::path::Path::new(&value())) { 0 } else { 1 }),
+            "--import-theme" => std::process::exit(import_theme(std::path::Path::new(&value()))),
+            "--journal-check" => {
+                journal::print(&settings::support_dir(), std::path::Path::new(&value()));
+                return;
+            }
+            "--session" => std::process::exit(if session::print(std::path::Path::new(&value())) { 0 } else { 1 }),
             "--mock" => {
                 mock = Mock::parse(&value());
                 if mock.is_none() {
@@ -130,6 +147,8 @@ fn main() {
              \x20      [--sdk-list | --sdk-install <package> | --sdk-uninstall <package>] [--sdk-root <dir>]\n\
              \x20      [--find <file> <text> [--case] [--regex] | --search <text> | --edit-script <file> <script>]\n\
              \x20      [--new-project-sheet | --create-project <dir>] [--template compose|views|none] [--recent]\n\
+             \x20      [--settings-path | --settings <file> | --import-theme <theme.json>]\n\
+             \x20      [--journal-check <project> | --session <project>]\n\
              --build, --build-aab, --test, --lint, --sync, --avds and --frames quit when done, with 0 on success.\n\
              --expect-hit quits after the first hit (and the step), printing frames and locals; 1 if none.\n\
              --sdk-list prints the SDK Manager's rows. --sdk-install/--sdk-uninstall run the command the panel\n\
@@ -140,7 +159,12 @@ fn main() {
              text (ops in src/script.rs). None of the three opens a window.\n\
              --new-project-sheet opens the New Project sheet and prints its state; --create-project fills it\n\
              for <dir>, presses Create, then opens and syncs the project and quits (0 on success).\n\
-             --recent prints the start screen's recent projects and exits."
+             --recent prints the start screen's recent projects and exits.\n\
+             --settings-path writes settings.json with the defaults if it's missing and prints its path;\n\
+             --settings prints the values Kiln would use from <file> (1 and the error if it doesn't parse).\n\
+             --import-theme converts a VS Code colour theme, saves it under themes/ and selects it.\n\
+             --journal-check lists the crash journal's unsaved files for a project; --session prints the\n\
+             project's saved session (.kiln/session.json). None of these opens a window."
         );
         std::process::exit(2);
     }
@@ -214,13 +238,16 @@ fn main() {
             KeyBinding::new("cmd-0", ToggleSidebar, None),
             KeyBinding::new("cmd-alt-0", ToggleRightPanel, None),
             KeyBinding::new("cmd-shift-f", FindInProject, None),
+            // ⌘F from outside the editor (the sidebar search); the editor binds its own.
+            KeyBinding::new("cmd-f", editor::Find, Some("Workspace")),
         ]);
         cx.on_action(|_: &Hide, cx| cx.hide());
         cx.set_menus([
             Menu::new("Kiln").items([
                 MenuItem::action("About Kiln", About),
                 MenuItem::separator(),
-                MenuItem::action("Settings…", Settings).disabled(true),
+                MenuItem::action("Settings…", Settings),
+                MenuItem::action("Import Theme…", ImportTheme),
                 MenuItem::separator(),
                 MenuItem::action("Hide Kiln", Hide),
                 MenuItem::separator(),
@@ -298,12 +325,34 @@ fn main() {
                 let palette = palette_for(window);
                 eprintln!("kiln-app: {} palette", if palette.dark { "dark" } else { "light" });
                 cx.set_global(Theme(palette));
+                auto.support = Some(settings::support_dir());
                 cx.new(|cx| Workspace::new(project, auto, mock, expect, window, cx))
             },
         )
         .detach();
         cx.activate(true);
     });
+}
+
+/// `--import-theme`: convert, save under themes/, select it in settings.json; print the result.
+fn import_theme(file: &std::path::Path) -> i32 {
+    let support = settings::support_dir();
+    let result = vstheme::import(file, &support).and_then(|(name, path)| {
+        let mut s = settings::Store::open(support.join("settings.json"));
+        s.set("theme", name.clone().into())?;
+        Ok((name, path))
+    });
+    match result {
+        Ok((name, path)) => {
+            println!("theme \"{name}\" saved to {} and selected", path.display());
+            println!("{}", std::fs::read_to_string(&path).unwrap_or_default().trim_end());
+            0
+        }
+        Err(e) => {
+            eprintln!("kiln-app: --import-theme: {e}");
+            1
+        }
+    }
 }
 
 /// `<file>:<line>:<col>`, 1-based.

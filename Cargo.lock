@@ -2693,6 +2693,7 @@ dependencies = [
  "libc",
  "regex",
  "ropey",
+ "serde",
  "serde_json",
  "tree-sitter",
  "tree-sitter-java",

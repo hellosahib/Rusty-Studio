@@ -94,6 +94,7 @@ impl Render for LineInput {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = cx.global::<Theme>().0;
         let focused = self.focus.is_focused(window);
+        let sel = p.selection(window.is_window_active());
         let entity = cx.entity();
         let focus = self.focus.clone();
         let empty = self.text.is_empty();
@@ -139,7 +140,7 @@ impl Render for LineInput {
                     cx.notify();
                 }
             }))
-            .child(if empty { div().text_color(p.muted).child(self.placeholder.clone()) } else { div().text_color(p.text).when(self.all && focused, |d| d.bg(p.accent_tint)).child(self.text.clone()) })
+            .child(if empty { div().text_color(p.muted).child(self.placeholder.clone()) } else { div().text_color(p.text).when(self.all && focused, |d| d.bg(sel)).child(self.text.clone()) })
             .when(focused, |d| d.child(div().w(px(1.5)).h(px(14.)).bg(p.accent)))
             .child(
                 canvas(|_, _, _| {}, move |bounds: Bounds<Pixels>, _, window, cx| window.handle_input(&focus, ElementInputHandler::new(bounds, entity), cx))

@@ -3,8 +3,11 @@
 
 mod debug;
 mod devices;
+mod dock;
 mod newproject;
+mod prefs;
 mod project_search;
+mod restore;
 mod sdk;
 
 use devices::print_avds;
@@ -43,7 +46,7 @@ use crate::tree;
 
 actions!(kiln, [Run, Stop, Quit, Build, BuildApk, BuildAab, Debug, Test, Lint, Sync, Resume, StepOver, StepInto, StepOut, ToggleBreakpoint, SdkManager]);
 // The standard menus (main.rs builds them).
-actions!(kiln, [About, Settings, Hide, Open, CloseWindow, Minimize, Zoom, ToggleSidebar, ToggleRightPanel, Help, FindInProject]);
+actions!(kiln, [About, Settings, ImportTheme, Hide, Open, CloseWindow, Minimize, Zoom, ToggleSidebar, ToggleRightPanel, Help, FindInProject]);
 
 /// What `main` asks for on the command line: a job to start once the project opens (Build,
 /// Test, Lint and Sync then quit with 0 or 1), the run configuration, and `--complete`.
@@ -80,6 +83,9 @@ pub struct Auto {
     pub create_project: Option<PathBuf>,
     /// `--template compose|views|none`: the sheet's starting template.
     pub template: Option<kiln_android::newproject::Template>,
+    /// `~/Library/Application Support/Kiln`: settings, themes and the crash journal live here,
+    /// and the session in the project's .kiln/. None (tests) keeps all of that off disk.
+    pub support: Option<PathBuf>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -213,6 +219,20 @@ pub struct Workspace {
     recent: Vec<PathBuf>,
     /// Open Folder picked a folder that isn't a Gradle project.
     not_gradle: Option<PathBuf>,
+    prefs: Option<crate::settings::Store>,
+    /// The selected theme couldn't be loaded.
+    theme_error: Option<String>,
+    dark_appearance: bool,
+    journal: Option<crate::journal::Journal>,
+    /// Journalled files from an unclean exit, waiting for Restore or Discard.
+    recovered: Vec<crate::journal::Entry>,
+    /// Dock sizes as stored, and as drawn in this window's size.
+    layout: crate::session::Layout,
+    shown: crate::session::Layout,
+    /// A splitter being dragged: which, the pointer where it started, the size then.
+    drag: Option<(crate::session::Split, f32, f32)>,
+    session_saved: Option<crate::session::Session>,
+    persist_ticks: u32,
     _tasks: Vec<Task<()>>,
     _subs: Vec<Subscription>,
 }
@@ -248,19 +268,30 @@ impl Workspace {
             }
         });
         let subs = vec![
-            cx.observe_window_appearance(window, |_, window, cx| {
-                cx.set_global(Theme(palette_for(window)));
-                cx.notify();
+            cx.observe_window_appearance(window, |w, window, cx| {
+                w.dark_appearance = palette_for(window).dark;
+                w.apply_prefs(cx);
             }),
-            cx.on_app_quit(|w, _| {
+            cx.on_app_quit(|w, cx| {
+                w.persist_close(cx);
                 w.shutdown();
                 async {}
             }),
-            // Build files may have changed in another editor.
-            cx.observe_window_activation(window, |w, window, _| {
+            cx.observe_window_activation(window, |w, window, cx| {
                 if window.is_window_active() {
+                    // Build files or settings.json may have changed in another editor.
                     w.services.sync_state();
+                    w.reload_prefs(cx);
+                } else {
+                    if w.prefs.as_ref().is_some_and(|p| p.values.autosave)
+                        && let Some(ed) = &w.editor
+                    {
+                        ed.update(cx, |ed, cx| ed.save_all(cx));
+                    }
+                    w.save_session(cx);
                 }
+                // Selections change colour with the window's state.
+                cx.notify();
             }),
         ];
         let log_query = auto.logcat_filter.clone().unwrap_or_else(|| DEFAULT_QUERY.into());
@@ -356,10 +387,21 @@ impl Workspace {
             new_sheet: None,
             recent: crate::recent::load(&crate::recent::path()),
             not_gradle: None,
+            prefs: None,
+            theme_error: None,
+            dark_appearance: palette_for(window).dark,
+            journal: None,
+            recovered: Vec::new(),
+            layout: Default::default(),
+            shown: Default::default(),
+            drag: None,
+            session_saved: None,
+            persist_ticks: 0,
             expect,
             _tasks: tasks.into_iter().chain([pump]).collect(),
             _subs: subs,
         };
+        w.load_prefs(cx);
         if let Some(p) = project {
             w.open_project(&p, window, cx);
         }
@@ -390,22 +432,23 @@ impl Workspace {
             return self.finish(false, cx);
         }
         self.not_gradle = None;
+        if self.root.is_some() {
+            self.persist_close(cx);
+            (self.recovered, self.session_saved) = (Vec::new(), None);
+        }
         self.name = root.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         self.saved_filters = logcat::saved_filters(&root);
         self.branch = git_branch(&root);
-        let mut node = tree::Node::root(&root);
+        let node = tree::Node::root(&root);
         let editor = cx.new(|cx| Editor::new(root.clone(), cx));
-        if let Some(first) = tree::first_source(&root) {
-            node.reveal(&first);
-            editor.update(cx, |ed, cx| ed.open(&first, None, window, cx));
-        }
         cx.observe(&editor, |w, _, cx| {
             w.maybe_load_xml(cx);
             cx.notify()
         })
         .detach();
         cx.subscribe(&editor, |w, _, GutterClick(path, line), cx| w.toggle_breakpoint(path.clone(), *line as i32 + 1, cx)).detach();
-        cx.subscribe(&editor, |w, _, Saved(path), _| {
+        cx.subscribe(&editor, |w, _, Saved(path), cx| {
+            w.reload_prefs(cx);
             // Spec: editing a build file makes the model stale; sync::state compares stamps.
             w.services.sync_state();
             if w.xml_requested && path.components().any(|c| c.as_os_str() == "res") {
@@ -413,11 +456,20 @@ impl Workspace {
             }
         })
         .detach();
-        self.rows = node.rows();
-        eprintln!("kiln-app: opened {} ({} tree rows)", root.display(), self.rows.len());
         self.tree = Some(node);
-        self.editor = Some(editor);
+        self.editor = Some(editor.clone());
         self.root = Some(root.clone());
+        self.apply_prefs(cx);
+        if !self.restore(&root, window, cx)
+            && let Some(first) = tree::first_source(&root)
+        {
+            editor.update(cx, |ed, cx| ed.open(&first, None, window, cx));
+        }
+        if let (Some(node), Some(path)) = (self.tree.as_mut(), editor.read(cx).active_path()) {
+            node.reveal(path);
+        }
+        self.rows = self.tree.as_ref().map(tree::Node::rows).unwrap_or_default();
+        eprintln!("kiln-app: opened {} ({} tree rows)", root.display(), self.rows.len());
         self.status = Status::Opening;
         self.services.open(&root);
         if self.services.mock.is_some() {
@@ -499,6 +551,7 @@ impl Workspace {
         }
         if let Some(nav) = self.auto.nav.take() {
             match nav.as_str() {
+                "files" => self.set_nav(Nav::Files, cx),
                 "devices" => self.set_nav(Nav::Devices, cx),
                 "screen" if !self.right_open => self.toggle_right(window, cx),
                 "sdk" => self.open_sdk(cx),
@@ -865,6 +918,7 @@ impl Workspace {
         if self.drain_search() {
             cx.notify();
         }
+        self.persist_tick(cx);
         if changed {
             cx.notify();
         }
@@ -1396,7 +1450,7 @@ impl Workspace {
     fn navigator(&self, p: &Palette, cx: &mut Context<Self>) -> impl IntoElement {
         let tabs = [("files", Some(Nav::Files)), ("search", Some(Nav::Search)), ("branch", None), ("phone", Some(Nav::Devices)), ("download", None)];
         div()
-            .w(px(260.))
+            .w(px(self.shown.nav_w))
             .flex_none()
             .flex()
             .flex_col()
@@ -1501,7 +1555,7 @@ impl Workspace {
         let errors = self.problems.iter().filter(|p| p.severity == Severity::Error).count();
         let seg = [("Logcat", Some(Pane::Logcat)), ("Build", Some(Pane::Build)), ("Problems", Some(Pane::Problems)), ("Tests", Some(Pane::Tests)), ("Debug", Some(Pane::Debug)), ("Terminal", None)];
         div()
-            .h(px(210.))
+            .h(px(self.shown.console_h))
             .flex_none()
             .flex()
             .flex_col()
@@ -1848,6 +1902,7 @@ impl Workspace {
                 let color = if matches!(s, State::Failed(_)) { p.err } else { p.muted };
                 d.child(chip("layers", format!("Model {}", truncate(&sync_label(s), 40)), color))
             })
+            .children(self.prefs_chip(p))
             .when_some(self.note.clone(), |d, n| d.child(chip("", truncate(&n, 90), p.muted)))
             .child(div().flex_1())
             .when_some(self.launch_ms, |d, ms| d.child(chip("", format!("Launched in {ms} ms"), p.muted)))
@@ -2049,6 +2104,18 @@ impl Render for Workspace {
             .on_action(cx.listener(|_, _: &Zoom, window, _| window.zoom_window()))
             .on_action(cx.listener(|w, _: &ToggleSidebar, _, cx| w.toggle_sidebar(cx)))
             .on_action(cx.listener(|w, _: &FindInProject, window, cx| w.find_in_project(window, cx)))
+            .on_action(cx.listener(|w, _: &Settings, window, cx| w.open_settings(window, cx)))
+            .on_action(cx.listener(|w, _: &ImportTheme, window, cx| w.prompt_import_theme(window, cx)))
+            // Edit › Find… with focus outside the editor (the sidebar search, the console): the
+            // active tab's find bar.
+            .when_some(self.editor.clone().filter(|e| e.read(cx).has_tabs()), |d, ed| {
+                d.on_action(cx.listener(move |w, _: &crate::editor::Find, window, cx| {
+                    w.sdk.open = false;
+                    ed.update(cx, |ed, cx| ed.find(window, cx));
+                }))
+            })
+            .on_mouse_move(cx.listener(|w, e, _, cx| w.drag_move(e, cx)))
+            .on_mouse_up(MouseButton::Left, cx.listener(|w, _, _, cx| w.drag_end(cx)))
             .on_action(cx.listener(|w, _: &ToggleRightPanel, window, cx| w.toggle_right(window, cx)))
             .on_action(cx.listener(|w, _: &Quit, _, cx| {
                 if w.may_quit(cx) {
@@ -2059,28 +2126,32 @@ impl Render for Workspace {
             return root.relative().child(self.welcome(&p, cx)).children(self.new_project_sheet(&p, cx));
         }
         let editor = self.editor.clone();
+        // The main row's room: less the side padding and splitters, and toolbar and footer.
+        let vp = window.viewport_size();
+        self.shown = self.layout.fit(vp.width / px(1.) - 40., vp.height / px(1.) - 120., self.nav_open, self.right_open);
+        use crate::session::Split;
         root.relative()
             .child(self.toolbar(&p, cx))
             .children(self.sync_banner(&p, cx))
+            .children(self.recovery_banner(&p, cx))
             .child(
                 div()
                     .flex_1()
                     .min_h(px(0.))
                     .flex()
-                    .gap(px(10.))
                     .px(px(10.))
-                    .when(self.nav_open, |d| d.child(self.navigator(&p, cx)))
+                    .when(self.nav_open, |d| d.child(self.navigator(&p, cx)).child(self.splitter(Split::Nav, cx)))
                     .child(
                         div()
                             .flex_1()
                             .min_w(px(0.))
                             .flex()
                             .flex_col()
-                            .gap(px(10.))
                             .map(|d| if self.sdk.open { d.child(self.sdk_manager(&p, cx)) } else { d.children(editor) })
+                            .child(self.splitter(Split::Console, cx))
                             .child(self.console(&p, cx)),
                     )
-                    .when(self.right_open, |d| d.child(self.right_panel(&p, cx))),
+                    .when(self.right_open, |d| d.child(self.splitter(Split::Right, cx)).child(self.right_panel(&p, cx))),
             )
             .child(self.footer(&p))
             .children(self.licence_dialog(&p, cx))

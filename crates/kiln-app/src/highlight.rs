@@ -13,6 +13,9 @@ pub enum Kind {
     Ty,
     Fn,
     Comment,
+    Num,
+    Const,
+    Var,
 }
 
 /// The languages the editor highlights, picked by file extension.
@@ -41,8 +44,12 @@ const KOTLIN: &str = r#"
 (string_literal) @str
 (multiline_string_literal) @str
 (character_literal) @str
+(number_literal) @num
+(float_literal) @num
+((identifier) @const (#match? @const "^(true|false|null)$"))
 ((identifier) @ty (#match? @ty "^[A-Z]"))
 (annotation) @ty
+(variable_declaration (identifier) @var)
 (function_declaration name: (identifier) @fn)
 (call_expression (identifier) @fn)
 (call_expression (navigation_expression (identifier) @fn .))
@@ -60,12 +67,18 @@ const JAVA: &str = r#"
 (block_comment) @comment
 (string_literal) @str
 (character_literal) @str
+[
+  (decimal_integer_literal) (hex_integer_literal) (octal_integer_literal) (binary_integer_literal)
+  (decimal_floating_point_literal) (hex_floating_point_literal)
+] @num
+[(true) (false) (null_literal)] @const
 (marker_annotation) @ty
 (annotation) @ty
 (type_identifier) @ty
 ((identifier) @ty (#match? @ty "^[A-Z]"))
 (method_declaration name: (identifier) @fn)
 (method_invocation name: (identifier) @fn)
+(variable_declarator name: (identifier) @var)
 [
   "package" "import" "class" "interface" "enum" "record" "extends" "implements"
   "public" "private" "protected" "static" "final" "abstract" "synchronized" "native"
@@ -104,6 +117,9 @@ impl Grammar {
                 "str" => Kind::Str,
                 "ty" => Kind::Ty,
                 "fn" => Kind::Fn,
+                "num" => Kind::Num,
+                "const" => Kind::Const,
+                "var" => Kind::Var,
                 _ => Kind::Comment,
             })
             .collect();
@@ -232,6 +248,20 @@ mod tests {
         let tree = h.parse(Lang::Kotlin, &rope).unwrap();
         let spans = h.spans(Lang::Kotlin, &tree, &rope, 0..rope.len_bytes());
         assert!(spans.windows(2).all(|w| w[0].0.end <= w[1].0.start));
+    }
+
+    /// The captures themes colour beyond the original five.
+    #[test]
+    fn numbers_constants_variables() {
+        let kt = kinds_of(Lang::Kotlin, "val count = 42 + 1.5f\nvar ok = true ?: null\n");
+        let java = kinds_of(Lang::Java, "class A { int n = 0x1F; boolean b = false; Object o = null; }");
+        let has = |got: &[(String, Kind)], t: &str, k| got.iter().any(|(s, kk)| s == t && *kk == k);
+        for (t, k) in [("count", Kind::Var), ("42", Kind::Num), ("1.5f", Kind::Num), ("ok", Kind::Var), ("true", Kind::Const), ("null", Kind::Const)] {
+            assert!(has(&kt, t, k), "{t}: {kt:?}");
+        }
+        for (t, k) in [("n", Kind::Var), ("0x1F", Kind::Num), ("false", Kind::Const), ("null", Kind::Const)] {
+            assert!(has(&java, t, k), "{t}: {java:?}");
+        }
     }
 
     #[test]

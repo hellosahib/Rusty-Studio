@@ -226,6 +226,19 @@ mod tests {
         cx.simulate_keystrokes("cmd-a");
         cx.simulate_input("x");
         assert_eq!(query(&w, cx), "x");
+        // Edit › Find… stays available in the sidebar field, and ⌘F moves to the editor's find
+        // bar (focus inside the editor, not on its text).
+        cx.update(|_, cx| cx.bind_keys([gpui::KeyBinding::new("cmd-f", crate::editor::Find, Some("Workspace"))]));
+        let ed = w.read_with(cx, |w, _| w.editor.clone().unwrap());
+        let where_ = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|window, cx| {
+                let h = ed.focus_handle(cx);
+                (window.is_action_available(&crate::editor::Find, cx), h.contains_focused(window, cx), h.is_focused(window))
+            })
+        };
+        assert_eq!(where_(cx), (true, false, false));
+        cx.simulate_keystrokes("cmd-f");
+        assert_eq!(where_(cx), (true, true, false));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

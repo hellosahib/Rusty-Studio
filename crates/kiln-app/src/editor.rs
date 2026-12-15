@@ -1,6 +1,7 @@
 //! The editor card: tabs, breadcrumb, the find bar and the code view over [`Buffer`].
 
 pub mod find;
+pub mod session;
 
 use std::cell::Cell;
 use std::ops::Range;
@@ -87,6 +88,8 @@ struct Tab {
     buf: Buffer,
     lang: Option<Lang>,
     tree: Option<Tree>,
+    /// First visible line, kept while another tab is showing.
+    top: usize,
 }
 
 pub struct Editor {
@@ -115,6 +118,9 @@ pub struct Editor {
     pub breakpoints: Vec<(PathBuf, usize, Mark)>,
     /// Where the debugger is paused: file, 0-based line.
     pub exec: Option<(PathBuf, usize)>,
+    /// From settings.json.
+    font_size: f32,
+    tab_width: usize,
 }
 
 /// Emitted after a file is written.
@@ -147,6 +153,8 @@ impl Editor {
             completion: None,
             breakpoints: Vec::new(),
             exec: None,
+            font_size: 13.,
+            tab_width: 4,
         }
     }
 
@@ -186,7 +194,7 @@ impl Editor {
             None => match Buffer::open(path) {
                 Ok(buf) => {
                     let lang = Lang::for_path(&buf.path);
-                    let mut tab = Tab { buf, lang, tree: None };
+                    let mut tab = Tab { buf, lang, tree: None, top: 0 };
                     reparse(&mut self.hl, &mut tab);
                     self.tabs.push(tab);
                     self.tabs.len() - 1
@@ -198,7 +206,7 @@ impl Editor {
                 }
             },
         };
-        self.active = ix;
+        self.activate(ix);
         self.marked = None;
         self.completion = None;
         if let Some((line, col)) = pos {
@@ -350,7 +358,7 @@ impl Editor {
 
     fn row_col(&self, ix: usize, x: Pixels) -> (usize, usize) {
         let cw = self.char_w.unwrap_or(px(7.8));
-        let col = ((x - self.origin.get().x - px(GUTTER)) / cw).round().max(0.) as usize;
+        let col = ((x - self.origin.get().x - px(self.gutter_w())) / cw).round().max(0.) as usize;
         (ix, col)
     }
 
@@ -387,9 +395,11 @@ impl Editor {
     fn rows(&mut self, range: Range<usize>, window: &mut Window, cx: &mut Context<Self>) -> Vec<gpui::AnyElement> {
         let p = cx.global::<Theme>().0;
         let focused = self.focus.is_focused(window);
+        let (fs, lh, num_w) = (self.font_size, self.line_h(), self.line_number_w());
+        let sel_color = p.selection(window.is_window_active());
         let cw = *self.char_w.get_or_insert_with(|| {
             let ts = window.text_system();
-            ts.advance(ts.resolve_font(&font(MONO_FONT)), px(13.), 'm').map(|s| s.width).unwrap_or(px(7.8))
+            ts.advance(ts.resolve_font(&font(MONO_FONT)), px(fs), 'm').map(|s| s.width).unwrap_or(px(7.8))
         });
         let Some(tab) = self.tabs.get(self.active) else { return vec![] };
         let b = &tab.buf;
@@ -429,7 +439,7 @@ impl Editor {
                 let found = find::spans_on_line(matches, line_start, line_start + text.chars().count());
                 let (sel_cols, carets) = b.marks_on_line(ix);
                 let band = |(s, e): (usize, usize), color| {
-                    div().absolute().top(px(2.)).left(cw * s as f32).w(cw * (e - s) as f32).h(px(LINE_H - 4.)).bg(color)
+                    div().absolute().top(px(2.)).left(cw * s as f32).w(cw * (e - s) as f32).h(px(lh - 4.)).bg(color)
                 };
                 let exec_here = exec == Some(ix);
                 let marker_color = if err_here.is_some() { p.err } else if exec_here { p.accent } else { p.ok };
@@ -440,7 +450,7 @@ impl Editor {
                 let path = b.path.clone();
                 div()
                     .id(ix)
-                    .h(px(LINE_H))
+                    .h(px(lh))
                     .w_full()
                     .flex()
                     .items_center()
@@ -463,16 +473,16 @@ impl Editor {
                             })
                             .child(
                                 div()
-                                    .w(px(40.))
+                                    .w(px(num_w))
                                     .flex_none()
                                     .text_right()
-                                    .text_color(if current { p.text } else { p.muted })
+                                    .text_color(if current { p.text } else { p.gutter })
                                     .child(SharedString::from((ix + 1).to_string())),
                             )
                             .child(div().w(px(18.)).flex_none().flex().justify_center().map(|d| match bp {
                                 Some(m) => d.child(crate::workspace::breakpoint_dot(m, &p)),
                                 None if current || err_here.is_some() || exec_here => {
-                                    d.child(div().w(px(3.)).h(px(LINE_H - 4.)).rounded(px(2.)).bg(marker_color))
+                                    d.child(div().w(px(3.)).h(px(lh - 4.)).rounded(px(2.)).bg(marker_color))
                                 }
                                 None => d,
                             })),
@@ -487,7 +497,7 @@ impl Editor {
                             .whitespace_nowrap()
                             .text_color(p.text)
                             .children(found.into_iter().map(|s| band(s, p.warn_tint)))
-                            .children(sel_cols.into_iter().map(|s| band(s, p.accent_tint)))
+                            .children(sel_cols.into_iter().map(|s| band(s, sel_color)))
                             .child(StyledText::new(text).with_highlights(hl))
                             .when_some(err_here, |d, (_, _, msg)| {
                                 d.child(
@@ -505,11 +515,11 @@ impl Editor {
                             })
                             .when(focused, |d| {
                                 d.children(carets.into_iter().map(|c| {
-                                    div().absolute().top(px(2.)).left(cw * c as f32).w(px(2.)).h(px(LINE_H - 4.)).bg(p.accent)
+                                    div().absolute().top(px(2.)).left(cw * c as f32).w(px(2.)).h(px(lh - 4.)).bg(p.accent)
                                 }))
                             })
                             .when_some(self.completion.as_ref().filter(|_| current), |d, (c, sel)| {
-                                d.child(popup(&p, c, *sel, cw * cur_col.saturating_sub(c.replace) as f32))
+                                d.child(popup(&p, c, *sel, cw * cur_col.saturating_sub(c.replace) as f32, lh))
                             }),
                     )
                     .into_any_element()
@@ -537,7 +547,7 @@ impl Editor {
 }
 
 /// Ten rows of the completion list around the selection, under the cursor.
-fn popup(p: &Palette, c: &Completion, sel: usize, x: Pixels) -> impl IntoElement {
+fn popup(p: &Palette, c: &Completion, sel: usize, x: Pixels, line_h: f32) -> impl IntoElement {
     const ROWS: usize = 10;
     let first = sel.saturating_sub(ROWS - 1);
     let list = div()
@@ -560,7 +570,7 @@ fn popup(p: &Palette, c: &Completion, sel: usize, x: Pixels) -> impl IntoElement
                 .when(ix == sel, |d| d.bg(p.accent))
                 .child(it.label.clone())
         }));
-    deferred(anchored().offset(point(x, px(LINE_H))).snap_to_window().child(list)).with_priority(1)
+    deferred(anchored().offset(point(x, px(line_h))).snap_to_window().child(list)).with_priority(1)
 }
 
 fn reparse(hl: &mut Highlighter, tab: &mut Tab) {
@@ -576,7 +586,10 @@ fn kind_color(p: &Palette, k: Kind) -> gpui::Hsla {
         Kind::Str => p.str_,
         Kind::Ty => p.ty,
         Kind::Fn => p.fn_,
-        Kind::Comment => p.muted,
+        Kind::Comment => p.comment,
+        Kind::Num => p.num,
+        Kind::Const => p.cnst,
+        Kind::Var => p.var_,
     }
 }
 
@@ -604,7 +617,7 @@ impl Render for Editor {
                 .when(on, |d| d.bg(p.ctl).font_weight(FontWeight::SEMIBOLD))
                 .when(!on, |d| d.text_color(p.muted).hover(|s| s.bg(p.hov)))
                 .on_click(cx.listener(move |ed, _, w, cx| {
-                    ed.active = ix;
+                    ed.activate(ix);
                     ed.marked = None;
                     w.focus(&ed.focus, cx);
                     cx.notify();
@@ -656,7 +669,8 @@ impl Render for Editor {
                 if ed.completion.is_some() {
                     ed.accept(cx)
                 } else {
-                    ed.edit(cx, |b| b.insert("    "))
+                    let indent = " ".repeat(ed.tab_width);
+                    ed.edit(cx, |b| b.insert(&indent))
                 }
             }))
             .on_action(cx.listener(|ed, _: &Cancel, w, cx| ed.cancel(w, cx)))
@@ -726,8 +740,8 @@ impl Render for Editor {
                     .flex_1()
                     .min_h(px(0.))
                     .font_family(MONO_FONT)
-                    .text_size(px(13.))
-                    .line_height(px(LINE_H))
+                    .text_size(px(self.font_size))
+                    .line_height(px(self.line_h()))
                     .cursor_text()
                     .child(
                         uniform_list("code", lines, cx.processor(|ed, range, window, cx| ed.rows(range, window, cx)))

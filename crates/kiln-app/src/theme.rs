@@ -30,6 +30,18 @@ pub struct Palette {
     pub warn_tint: Hsla,
     pub hov: Hsla,
     pub on_accent: Hsla,
+    /// Editor and field selections while the window is active, and the unemphasized grey
+    /// macOS uses while it isn't.
+    pub sel: Hsla,
+    pub sel_inactive: Hsla,
+    /// Line numbers.
+    pub gutter: Hsla,
+    pub comment: Hsla,
+    pub num: Hsla,
+    /// true, false, null.
+    pub cnst: Hsla,
+    /// Declared variable and property names.
+    pub var_: Hsla,
 }
 
 fn c(hex: u32) -> Hsla {
@@ -62,6 +74,13 @@ impl Palette {
             warn_tint: c(0xFFF1DE),
             hov: c(0xDADADF),
             on_accent: c(0xF8F8FA),
+            sel: c(0xDCEAFB),
+            sel_inactive: c(0xDCDCDC),
+            gutter: c(0x6B6B70),
+            comment: c(0x6B6B70),
+            num: c(0x1D1D1F),
+            cnst: c(0x9B2393),
+            var_: c(0x1D1D1F),
         }
     }
 
@@ -90,7 +109,47 @@ impl Palette {
             warn_tint: c(0x47331A),
             hov: c(0x46464A),
             on_accent: c(0x0E1A2A),
+            sel: c(0x1F3A5C),
+            sel_inactive: c(0x464646),
+            gutter: c(0xACACB2),
+            comment: c(0xACACB2),
+            num: c(0xF2F2F7),
+            cnst: c(0xFF7AB2),
+            var_: c(0xF2F2F7),
         }
+    }
+
+    /// The selection colour for the window's state.
+    pub fn selection(&self, active: bool) -> Hsla {
+        if active { self.sel } else { self.sel_inactive }
+    }
+
+    /// The colour a Kiln theme file names `key` (the field's name), for themes to override.
+    pub fn slot(&mut self, key: &str) -> Option<&mut Hsla> {
+        Some(match key {
+            "win" => &mut self.win,
+            "glass" => &mut self.glass,
+            "editor" => &mut self.editor,
+            "ctl" => &mut self.ctl,
+            "hair" => &mut self.hair,
+            "text" => &mut self.text,
+            "muted" => &mut self.muted,
+            "accent" => &mut self.accent,
+            "accent_tint" => &mut self.accent_tint,
+            "cur" => &mut self.cur,
+            "sel" => &mut self.sel,
+            "sel_inactive" => &mut self.sel_inactive,
+            "gutter" => &mut self.gutter,
+            "kw" => &mut self.kw,
+            "str" => &mut self.str_,
+            "ty" => &mut self.ty,
+            "fn" => &mut self.fn_,
+            "comment" => &mut self.comment,
+            "num" => &mut self.num,
+            "const" => &mut self.cnst,
+            "var" => &mut self.var_,
+            _ => return None,
+        })
     }
 
     /// `0 1px 2px rgba(30,30,40,.06), 0 8px 24px rgba(30,30,40,.06)` (dark: .3 and .28 black).
