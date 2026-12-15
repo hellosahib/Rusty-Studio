@@ -175,6 +175,13 @@ a line containing the text arrives, so scripts and tests terminate.
 - The right panel stays closed (reserved for previews).
 - States from the design: building (progress in the capsule, Stop active), failed (Problems
   badge), no device, and welcome.
+- Window lifecycle (`workspace/lifecycle.rs`): Close Window on a project returns to the start
+  screen; ⌘Q quits. Quit, Close Window, opening another project and Create over unsaved files
+  ask "Do you want to save the changes to N file(s)?" (Save / Don't Save / Cancel). The File menu
+  has New Project… (⇧⌘N), Open… and Open Recent (from recent.json).
+- settings.json reaches the language servers: `lsp_idle_minutes` at once, `kotlin_lsp_heap_mb`
+  (default 1536) at kotlin-lsp's next start. A restored session's visible tab starts its server
+  once a synced model exists ("Code intelligence starts after Sync" before that).
 - Git (`kiln-git`, `workspace/git.rs`, `editor/git.rs`): in the app, git and its hooks run with the
   login-shell environment kiln-android captures for Gradle (one owner; gpg, node or ktlint from
   Homebrew work in hooks), and `git` is found on that PATH (else /usr/bin/git); one
@@ -192,7 +199,7 @@ a line containing the text arrives, so scripts and tests terminate.
   build file stays on the start screen with "This folder isn't a Gradle project" and a New
   Project button.
 - New Project sheet: Compose, Views or No Activity template; name, package (follows the name
-  until edited), save location (native picker), minimum SDK (installed platforms, 23 to 36),
+  until edited), save location (native picker), minimum SDK (23 to 36, default 24; only compileSdk 36 must be installed),
   Kotlin. Create writes the project, opens it and syncs. The generator is
   `kiln_android::newproject::create`, shared with `kiln new` and MCP `create_project`; the
   templates and the Gradle wrapper (Apache-2.0, `crates/kiln-android/wrapper/NOTICE`) are built

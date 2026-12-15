@@ -4,7 +4,7 @@
 
 use std::path::{Path, PathBuf};
 
-use gpui::{App, Context, Entity, FontWeight, PathPromptOptions, SharedString, Subscription, Window, div, prelude::*, px};
+use gpui::{App, Context, Entity, Focusable, FontWeight, PathPromptOptions, SharedString, Subscription, Window, actions, div, prelude::*, px};
 use kiln_android::newproject::{self, COMPILE_SDK, MIN_SDK_FLOOR, Spec, Template};
 
 use super::{Workspace, pill};
@@ -14,6 +14,22 @@ use crate::services::Job;
 use crate::theme::Palette;
 
 const DEFAULT_NAME: &str = "My Application";
+/// Android Studio's default minimum: about 99 % of devices.
+const DEFAULT_MIN_SDK: u32 = 24;
+
+actions!(new_project, [NextField, PrevField, CancelSheet, CreateProject]);
+
+/// Registered after `input::bindings()`: at the same depth as `LineInput`'s Escape and Enter,
+/// the later binding wins.
+pub fn bindings() -> Vec<gpui::KeyBinding> {
+    let c = Some("NewProjectSheet > LineInput");
+    vec![
+        gpui::KeyBinding::new("tab", NextField, c),
+        gpui::KeyBinding::new("shift-tab", PrevField, c),
+        gpui::KeyBinding::new("escape", CancelSheet, c),
+        gpui::KeyBinding::new("enter", CreateProject, c),
+    ]
+}
 
 #[derive(Clone, Copy, PartialEq)]
 enum Field {
@@ -33,8 +49,10 @@ pub struct Sheet {
     package_auto: String,
     location_auto: String,
     min_sdk: u32,
-    /// The SDK and its installed platforms; None while `env::detect` runs.
+    /// The SDK and its installed platforms; None while they are read.
     sdk: Option<Result<(PathBuf, Vec<u32>), String>>,
+    /// No SDK was known, so `env::detect` runs (up to 5 s): the grey note shows meanwhile.
+    detecting: bool,
     error: Option<String>,
     _subs: Vec<Subscription>,
 }
@@ -47,11 +65,8 @@ fn default_location(name: &str) -> String {
     home.join("AndroidStudioProjects").join(if folder.is_empty() { "MyApplication" } else { folder }).display().to_string()
 }
 
-/// Installed platforms a project may name as its minimum: the floor to compileSdk.
-fn min_sdk_options(platforms: &[u32]) -> Vec<u32> {
-    let v: Vec<u32> = platforms.iter().copied().filter(|n| (MIN_SDK_FLOOR..=COMPILE_SDK).contains(n)).collect();
-    if v.is_empty() { vec![MIN_SDK_FLOOR] } else { v }
-}
+/// minSdk needs no installed platform (only compileSdk does), so every level is offered.
+const MIN_SDK_OPTIONS: std::ops::RangeInclusive<u32> = MIN_SDK_FLOOR..=COMPILE_SDK;
 
 impl Sheet {
     fn spec(&self, cx: &App) -> Result<Spec, (Field, String)> {
@@ -77,19 +92,19 @@ impl Sheet {
 
     /// One line for scripted checks.
     fn describe(&self, cx: &App) -> String {
-        let options = self.sdk.as_ref().and_then(|s| s.as_ref().ok()).map(|(_, p)| min_sdk_options(p)).unwrap_or_default();
         let state = match self.spec(cx) {
             Ok(_) => "Create enabled".to_string(),
             Err((_, e)) => format!("Create disabled: {e}"),
         };
         format!(
-            "template {}; name {:?}; package {}; location {}; min SDK {} of {:?}; language Kotlin; AGP {} · Gradle {} · Kotlin {}; {state}",
+            "template {}; name {:?}; package {}; location {}; min SDK {} of {}-{}; language Kotlin; AGP {} · Gradle {} · Kotlin {}; {state}",
             self.template.id(),
             self.name.read(cx).text,
             self.package.read(cx).text,
             self.location.read(cx).text,
             self.min_sdk,
-            options,
+            MIN_SDK_OPTIONS.start(),
+            MIN_SDK_OPTIONS.end(),
             newproject::AGP,
             newproject::GRADLE,
             newproject::KOTLIN
@@ -107,6 +122,8 @@ impl Workspace {
         let name = cx.new(|cx| LineInput::new(&name_text, "My Application", cx));
         let package = cx.new(|cx| LineInput::new(&package_text, "com.example.myapplication", cx));
         let location = cx.new(|cx| LineInput::new(&location_text, "/Users/you/AndroidStudioProjects/MyApplication", cx));
+        // The open project's SDK, else the one found last time.
+        let known = self.services.ctx.as_ref().map(|c| c.env.sdk.clone()).or_else(|| self.found_sdk.clone());
         let subs = vec![
             cx.observe(&name, |w, name, cx| {
                 let text = name.read(cx).text.clone();
@@ -127,29 +144,34 @@ impl Workspace {
         ];
         self.new_sheet = Some(Sheet {
             template: self.auto.template.unwrap_or(Template::Compose),
-            name,
+            name: name.clone(),
             package,
             location,
             package_auto: package_text,
             // A folder from Open Folder stays put when the name changes.
             location_auto: if folder.is_some() { String::new() } else { location_text },
-            min_sdk: MIN_SDK_FLOOR,
+            min_sdk: DEFAULT_MIN_SDK,
             sdk: None,
+            detecting: known.is_none(),
             error: None,
             _subs: subs,
         });
-        // env::detect reads the login shell's environment (up to 5 s): off the UI thread.
+        window.focus(&name.focus_handle(cx), cx);
+        // env::detect reads the login shell's environment (up to 5 s), and the platforms are a
+        // walk of the SDK: both off the UI thread.
         cx.spawn_in(window, async move |this, cx| {
             let found = cx
                 .background_executor()
                 .spawn(async move {
-                    let home = PathBuf::from(std::env::var_os("HOME").unwrap_or_default());
-                    kiln_android::env::detect(&home)
-                        .map(|e| {
-                            let platforms = newproject::installed_platforms(&e.sdk);
-                            (e.sdk, platforms)
-                        })
-                        .map_err(|e| format!("{e:#}"))
+                    let sdk = match known {
+                        Some(sdk) => sdk,
+                        None => {
+                            let home = PathBuf::from(std::env::var_os("HOME").unwrap_or_default());
+                            kiln_android::env::detect(&home).map_err(|e| format!("{e:#}"))?.sdk
+                        }
+                    };
+                    let platforms = newproject::installed_platforms(&sdk);
+                    Ok((sdk, platforms))
                 })
                 .await;
             let _ = this.update_in(cx, |w, window, cx| w.sheet_ready(found, window, cx));
@@ -160,8 +182,8 @@ impl Workspace {
 
     fn sheet_ready(&mut self, found: Result<(PathBuf, Vec<u32>), String>, window: &mut Window, cx: &mut Context<Self>) {
         let Some(s) = self.new_sheet.as_mut() else { return };
-        if let Ok((_, platforms)) = &found {
-            s.min_sdk = min_sdk_options(platforms)[0];
+        if let Ok((sdk, _)) = &found {
+            self.found_sdk = Some(sdk.clone());
         }
         s.sdk = Some(found);
         if let Some(dir) = self.auto.create_project.take() {
@@ -185,6 +207,14 @@ impl Workspace {
 
     /// Create's click. False when the sheet is invalid or the write failed (shown inline).
     fn create_new_project(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        // Creating opens the project in place of the one open now.
+        if self.root.is_some()
+            && !self.confirm_unsaved(window, cx, |w, window, cx| {
+                w.create_new_project(window, cx);
+            })
+        {
+            return false;
+        }
         let Some(s) = self.new_sheet.as_mut() else { return false };
         let spec = match s.spec(cx) {
             Ok(spec) => spec,
@@ -211,6 +241,15 @@ impl Workspace {
                 false
             }
         }
+    }
+
+    /// Cancel or Escape: the keyboard goes back to the editor, if a project is open.
+    pub(super) fn close_sheet(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.new_sheet = None;
+        if let Some(ed) = &self.editor {
+            window.focus(&ed.focus_handle(cx), cx);
+        }
+        cx.notify();
     }
 
     fn choose_location(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -264,7 +303,10 @@ impl Workspace {
             let on = s.template == t;
             div()
                 .id(SharedString::from(format!("tpl-{}", t.id())))
+                .debug_selector(move || format!("tpl-{}", t.id()))
                 .flex_1()
+                // Without it a card is at least as wide as its unwrapped description.
+                .min_w(px(0.))
                 .p(px(12.))
                 .flex()
                 .flex_col()
@@ -284,11 +326,7 @@ impl Workspace {
                     cx.notify();
                 }))
         };
-        let options = match &s.sdk {
-            Some(Ok((_, platforms))) => min_sdk_options(platforms),
-            _ => vec![],
-        };
-        let sdk_picker = div().flex_1().flex().flex_wrap().gap(px(6.)).children(options.into_iter().map(|n| {
+        let sdk_picker = div().flex_1().flex().flex_wrap().gap(px(6.)).children(MIN_SDK_OPTIONS.map(|n| {
             let on = n == s.min_sdk;
             pill_small(SharedString::from(format!("min-{n}")), p)
                 .bg(if on { p.accent } else { p.ctl })
@@ -302,10 +340,31 @@ impl Workspace {
                 }))
         }));
         let valid = check.is_ok();
+        // One line always kept for it, so the sheet doesn't jump when the SDK turns up.
+        let sdk_note = match (&s.sdk, error_for(Field::Sdk)) {
+            (None, Some(e)) if s.detecting => Some((p.muted, e)),
+            (Some(_), Some(e)) => Some((p.err, e)),
+            _ => None,
+        };
+        let sdk_note = div().h(px(15.)).pl(px(128.)).text_size(px(11.)).whitespace_nowrap().overflow_hidden().text_ellipsis().when_some(sdk_note, |d, (color, e)| d.text_color(color).child(e));
+        let fields = [s.name.clone(), s.package.clone(), s.location.clone()];
         Some(
             div().absolute().inset_0().flex().items_center().justify_center().bg(gpui::black().opacity(0.25)).occlude().child(
                 div()
                     .id("new-project-sheet")
+                    .debug_selector(|| "new-project-sheet".into())
+                    .key_context("NewProjectSheet")
+                    .on_action(cx.listener({
+                        let fields = fields.clone();
+                        move |_, _: &NextField, window, cx| step_focus(&fields, 1, window, cx)
+                    }))
+                    .on_action(cx.listener(move |_, _: &PrevField, window, cx| step_focus(&fields, fields.len() - 1, window, cx)))
+                    .on_action(cx.listener(|w, _: &CancelSheet, window, cx| w.close_sheet(window, cx)))
+                    .on_action(cx.listener(move |w, _: &CreateProject, window, cx| {
+                        if valid {
+                            w.create_new_project(window, cx);
+                        }
+                    }))
                     .w(px(640.))
                     .p(px(18.))
                     .flex()
@@ -340,7 +399,7 @@ impl Workspace {
                             .into_any_element(),
                         error_for(Field::Location),
                     ))
-                    .child(row("Minimum SDK", sdk_picker.into_any_element(), error_for(Field::Sdk)))
+                    .child(row("Minimum SDK", sdk_picker.into_any_element(), None).child(sdk_note))
                     .child(row("Language", div().child("Kotlin").into_any_element(), None))
                     .when_some(s.error.clone(), |d, e| d.child(div().text_size(px(12.)).text_color(p.err).child(e)))
                     .child(
@@ -356,10 +415,7 @@ impl Workspace {
                                     .text_color(p.muted)
                                     .child(format!("AGP {} · Gradle {} · Kotlin {}", newproject::AGP, newproject::GRADLE, newproject::KOTLIN)),
                             )
-                            .child(pill("np-cancel", p).on_click(cx.listener(|w, _, _, cx| {
-                                w.new_sheet = None;
-                                cx.notify();
-                            })).child("Cancel"))
+                            .child(pill("np-cancel", p).on_click(cx.listener(|w, _, window, cx| w.close_sheet(window, cx))).child("Cancel"))
                             .child(
                                 pill("np-create", p)
                                     .bg(p.accent)
@@ -373,6 +429,12 @@ impl Workspace {
             ),
         )
     }
+}
+
+/// Tab and ⇧Tab: the field `by` places on from the focused one, round the three.
+fn step_focus(fields: &[Entity<LineInput>], by: usize, window: &mut Window, cx: &mut App) {
+    let at = fields.iter().position(|f| f.focus_handle(cx).is_focused(window)).unwrap_or(fields.len() - 1);
+    window.focus(&fields[(at + by) % fields.len()].focus_handle(cx), cx);
 }
 
 fn pill_small(id: SharedString, p: &Palette) -> gpui::Stateful<gpui::Div> {
@@ -439,7 +501,107 @@ mod tests {
         assert!(default_location("My Application").ends_with("AndroidStudioProjects/MyApplication"));
         assert!(default_location("!!").ends_with("AndroidStudioProjects/MyApplication"));
         assert!(default_location("..").ends_with("AndroidStudioProjects/MyApplication"));
-        assert_eq!(min_sdk_options(&[21, 29, 36, 37]), [29, 36]);
-        assert_eq!(min_sdk_options(&[]), [MIN_SDK_FLOOR]);
+    }
+
+    /// A fake SDK with the given platforms (kiln-android's tests write the same package.xml).
+    fn fake_sdk(dir: &Path, platforms: &[u32]) -> PathBuf {
+        let sdk = dir.join("sdk");
+        for n in platforms {
+            let d = sdk.join(format!("platforms/android-{n}"));
+            std::fs::create_dir_all(&d).unwrap();
+            std::fs::write(
+                d.join("package.xml"),
+                format!(r#"<?xml version="1.0"?><ns2:repository xmlns:ns2="x"><localPackage path="platforms;android-{n}" obsolete="false"><revision><major>2</major></revision><display-name>Android SDK Platform {n}</display-name></localPackage></ns2:repository>"#),
+            )
+            .unwrap();
+        }
+        sdk
+    }
+
+    fn start(cx: &mut gpui::TestAppContext) -> (Entity<Workspace>, &mut gpui::VisualTestContext) {
+        cx.update(|cx| {
+            cx.set_global(Theme(Palette::light()));
+            cx.bind_keys(crate::input::bindings());
+            cx.bind_keys(bindings());
+        });
+        cx.add_window_view(|window, cx| Workspace::new(None, Auto::default(), Some(Mock::Ok), None, window, cx))
+    }
+
+    /// The three template cards fit the sheet; the Minimum SDK row offers 23 to 36 with 24
+    /// picked whatever is installed, and keeps its height while the SDK is looked for.
+    #[gpui::test]
+    fn sheet_layout(cx: &mut gpui::TestAppContext) {
+        let dir = std::env::temp_dir().join(format!("kiln-app-sheet-layout-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        // Only 36 is installed: minSdk still offers the whole range.
+        let (w, cx) = start(cx);
+        w.update(cx, |w, _| w.found_sdk = Some(fake_sdk(&dir, &[36])));
+        w.update_in(cx, |w, window, cx| w.open_new_sheet(None, window, cx));
+        cx.run_until_parked();
+        let sheet = cx.debug_bounds("new-project-sheet").expect("sheet drawn");
+        for t in ["tpl-compose", "tpl-views", "tpl-none"] {
+            let card = cx.debug_bounds(t).unwrap();
+            assert!(card.right() <= sheet.right() && card.left() >= sheet.left(), "{t} {card:?} spills out of {sheet:?}");
+        }
+        let (min, ok, desc) = w.read_with(cx, |w, cx| {
+            let s = w.new_sheet.as_ref().unwrap();
+            (s.min_sdk, matches!(&s.sdk, Some(Ok((_, p))) if p == &[36]), s.describe(cx))
+        });
+        assert_eq!((min, ok), (24, true));
+        assert!(desc.contains("min SDK 24 of 23-36"), "{desc}");
+        let ready = cx.debug_bounds("new-project-sheet").unwrap().size.height;
+        // Still looking for the SDK: a grey note in the same room, and Create disabled.
+        w.update(cx, |w, cx| {
+            let s = w.new_sheet.as_mut().unwrap();
+            (s.sdk, s.detecting) = (None, true);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert_eq!(cx.debug_bounds("new-project-sheet").unwrap().size.height, ready);
+        assert!(w.read_with(cx, |w, cx| w.new_sheet.as_ref().unwrap().spec(cx).is_err()));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Tab and ⇧Tab move round the fields, Escape cancels the sheet (the field keeps its text),
+    /// Return presses Create.
+    #[gpui::test]
+    fn sheet_keys(cx: &mut gpui::TestAppContext) {
+        let dir = std::env::temp_dir().join(format!("kiln-app-sheet-keys-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let (w, cx) = start(cx);
+        w.update(cx, |w, _| w.found_sdk = Some(fake_sdk(&dir, &[36])));
+        w.update_in(cx, |w, window, cx| w.open_new_sheet(None, window, cx));
+        cx.run_until_parked();
+        let focused = |w: &Entity<Workspace>, cx: &mut gpui::VisualTestContext| {
+            w.update_in(cx, |w, window, cx| {
+                let s = w.new_sheet.as_ref().unwrap();
+                [&s.name, &s.package, &s.location].iter().position(|f| f.focus_handle(cx).is_focused(window))
+            })
+        };
+        assert_eq!(focused(&w, cx), Some(0), "the name has the keyboard when the sheet opens");
+        cx.simulate_keystrokes("tab");
+        assert_eq!(focused(&w, cx), Some(1));
+        cx.simulate_keystrokes("tab tab");
+        assert_eq!(focused(&w, cx), Some(0));
+        cx.simulate_keystrokes("shift-tab");
+        assert_eq!(focused(&w, cx), Some(2));
+        let name = w.read_with(cx, |w, cx| w.new_sheet.as_ref().unwrap().name.read(cx).text.clone());
+        assert_eq!(name, DEFAULT_NAME, "Tab typed nothing");
+        cx.simulate_keystrokes("escape");
+        assert!(w.read_with(cx, |w, _| w.new_sheet.is_none()));
+
+        // Return creates (a fresh folder under the test's own directory) and opens it.
+        let proj = dir.join("Made");
+        w.update_in(cx, |w, window, cx| {
+            w.open_new_sheet(None, window, cx);
+            let s = w.new_sheet.as_ref().unwrap();
+            s.location.update(cx, |i, cx| i.set(&proj.display().to_string(), cx));
+        });
+        cx.run_until_parked();
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert!(proj.join("settings.gradle.kts").is_file());
+        assert_eq!(w.read_with(cx, |w, _| w.root.clone()), Some(proj.canonicalize().unwrap()));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

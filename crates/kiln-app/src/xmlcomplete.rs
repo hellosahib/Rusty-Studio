@@ -105,11 +105,14 @@ pub fn context(before: &str) -> Option<Context> {
     }
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Item {
     pub label: String,
     /// Replaces the last `replace` characters before the cursor.
     pub insert: String,
+    /// LSP only: the signature or type after the label, and the item's kind marker.
+    pub detail: String,
+    pub kind: &'static str,
 }
 
 /// What to offer: replace this many characters before the cursor with one of `items`.
@@ -122,7 +125,7 @@ pub struct Completion {
 const MAX_ITEMS: usize = 200;
 
 pub fn complete(ctx: &Context, intel: &Intel) -> Completion {
-    let item = |s: String, insert: String| Item { label: s, insert };
+    let item = |s: String, insert: String| Item { label: s, insert, ..Default::default() };
     match ctx {
         Context::AttrName { element, prefix } => {
             let items = intel

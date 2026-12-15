@@ -29,7 +29,7 @@ pub struct Settings {
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { font_size: 13., tab_width: 4, theme: "auto".into(), lsp_idle_minutes: 15, kotlin_lsp_heap_mb: 768, autosave: false }
+        Self { font_size: 13., tab_width: 4, theme: "auto".into(), lsp_idle_minutes: 15, kotlin_lsp_heap_mb: 1536, autosave: false }
     }
 }
 

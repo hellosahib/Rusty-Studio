@@ -126,7 +126,7 @@ shows the error in the footer. JSON has no comments, so the keys are listed here
 | `tab_width` | `4` | Spaces that Tab inserts, 1 to 8. |
 | `theme` | `"auto"` | `"auto"` follows macOS; `"light"`, `"dark"`, or an imported theme's name. |
 | `lsp_idle_minutes` | `15` | Stop a language server after this many idle minutes. |
-| `kotlin_lsp_heap_mb` | `768` | kotlin-lsp's maximum heap (`-Xmx`), in MB. |
+| `kotlin_lsp_heap_mb` | `1536` | kotlin-lsp's maximum heap (`-Xmx`), in MB. |
 | `autosave` | `false` | Save every changed file when the Kiln window loses focus. |
 
 Unknown keys are ignored. Kiln › Import Theme… (or `kiln-app --import-theme <file.json>`) reads a
