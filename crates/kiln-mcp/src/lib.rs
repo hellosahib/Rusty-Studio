@@ -219,7 +219,7 @@ pub fn dispatch(msg: &Value, tool: &ToolFn) -> Option<Value> {
             json!({
                 "protocolVersion": version,
                 "capabilities": {"tools": {}},
-                "serverInfo": {"name": "kiln", "version": env!("CARGO_PKG_VERSION")},
+                "serverInfo": {"name": "rusty", "version": env!("CARGO_PKG_VERSION")},
             })
         }
         "ping" => json!({}),
@@ -376,7 +376,7 @@ mod tests {
         assert_eq!(r["id"], 7);
         assert_eq!(r["result"]["protocolVersion"], "2025-03-26");
         assert_eq!(r["result"]["capabilities"], json!({"tools": {}}));
-        assert_eq!(r["result"]["serverInfo"]["name"], "kiln");
+        assert_eq!(r["result"]["serverInfo"]["name"], "rusty");
         let r = call("initialize", json!({"protocolVersion": "1999-01-01"}));
         assert_eq!(r["result"]["protocolVersion"], PROTOCOL_VERSION);
     }
