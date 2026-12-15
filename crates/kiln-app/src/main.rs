@@ -311,26 +311,39 @@ fn main() {
         auto.support = Some(settings::support_dir());
         // A plain launch with no project brings back the windows open at the last quit.
         let mut more = Vec::new();
+        let mut first_frame = None;
         if !scripted {
             if project.is_none() {
-                let mut open = recent::load(&windows_file()).into_iter().filter(|p| p.is_dir());
-                project = open.next();
+                let mut open = load_windows().into_iter().filter(|w| w.path().is_dir());
+                if let Some(w) = open.next() {
+                    project = Some(w.path().to_path_buf());
+                    first_frame = w.frame();
+                }
                 more = open.collect();
             }
             cx.on_app_quit(|cx| {
-                let open: Vec<PathBuf> = cx.windows().iter().filter_map(|h| h.downcast::<Workspace>()?.read(cx).ok()?.root().map(PathBuf::from)).collect();
-                if let Err(e) = recent::save(&windows_file(), &open) {
+                let open: Vec<OpenWindow> = cx
+                    .windows()
+                    .iter()
+                    .filter_map(|h| {
+                        let path = h.downcast::<Workspace>()?.read(cx).ok()?.root()?.to_path_buf();
+                        let b = h.update(cx, |_, window, _| window.window_bounds().get_bounds()).ok()?;
+                        let frame = [b.origin.x, b.origin.y, b.size.width, b.size.height].map(f32::from);
+                        Some(OpenWindow::Framed { path, frame })
+                    })
+                    .collect();
+                if let Err(e) = save_windows(&open) {
                     eprintln!("kiln-app: windows.json: {e}");
                 }
                 async {}
             })
             .detach();
         }
-        open_window(project, auto, mock, expect, cx);
-        for p in more {
+        open_window(project, first_frame, auto, mock, expect, cx);
+        for w in more {
             let mut auto = Auto::default();
             auto.support = Some(settings::support_dir());
-            open_window(Some(p), auto, mock, None, cx);
+            open_window(Some(w.path().to_path_buf()), w.frame(), auto, mock, None, cx);
         }
         cx.activate(true);
     });
@@ -341,11 +354,48 @@ fn windows_file() -> PathBuf {
     settings::support_dir().join("windows.json")
 }
 
-/// A window for `project` (None: the start screen), cascaded from the ones already open.
-pub fn open_window(project: Option<PathBuf>, auto: Auto, mock: Option<Mock>, expect: Option<String>, cx: &mut App) {
+/// A window open at the last quit: its project and frame (x, y, width, height). A windows.json
+/// written before frames were saved holds bare paths; those windows open cascaded.
+#[derive(Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(untagged)]
+enum OpenWindow {
+    Framed { path: PathBuf, frame: [f32; 4] },
+    Path(PathBuf),
+}
+
+impl OpenWindow {
+    fn path(&self) -> &std::path::Path {
+        match self {
+            OpenWindow::Framed { path, .. } | OpenWindow::Path(path) => path,
+        }
+    }
+
+    fn frame(&self) -> Option<Bounds<gpui::Pixels>> {
+        let OpenWindow::Framed { frame: [x, y, w, h], .. } = self else { return None };
+        Some(Bounds::new(point(px(*x), px(*y)), size(px(*w), px(*h))))
+    }
+}
+
+/// A missing or unreadable file is no windows.
+fn load_windows() -> Vec<OpenWindow> {
+    std::fs::read(windows_file()).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+}
+
+fn save_windows(list: &[OpenWindow]) -> std::io::Result<()> {
+    let file = windows_file();
+    std::fs::create_dir_all(settings::support_dir())?;
+    let tmp = file.with_extension("json.tmp");
+    std::fs::write(&tmp, serde_json::to_vec_pretty(list)?)?;
+    std::fs::rename(tmp, file)
+}
+
+/// A window for `project` (None: the start screen), at `frame` when restored, else cascaded from
+/// the ones already open.
+pub fn open_window(project: Option<PathBuf>, frame: Option<Bounds<gpui::Pixels>>, auto: Auto, mock: Option<Mock>, expect: Option<String>, cx: &mut App) {
     let step = px(26. * cx.windows().len() as f32);
     let mut bounds = Bounds::centered(None, size(px(1440.), px(880.)), cx);
     bounds.origin = point(bounds.origin.x + step, bounds.origin.y + step);
+    let bounds = frame.unwrap_or(bounds);
     let title = project.as_deref().and_then(|p| p.file_name()).map_or("Rusty Studio".to_string(), |n| n.to_string_lossy().into_owned());
     cx.open_window(
         WindowOptions {
@@ -473,6 +523,18 @@ fn parse_pos(s: &str) -> Option<(PathBuf, usize, usize)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// windows.json keeps each window's frame, and one written before frames (bare paths) still
+    /// restores its projects, cascaded.
+    #[test]
+    fn windows_file_keeps_frames_and_reads_bare_paths() {
+        let list = vec![OpenWindow::Framed { path: "/p/a".into(), frame: [36., 68., 1440., 880.] }];
+        let back: Vec<OpenWindow> = serde_json::from_slice(&serde_json::to_vec(&list).unwrap()).unwrap();
+        assert_eq!(back, list);
+        assert_eq!(back[0].frame().map(|b| f32::from(b.origin.x)), Some(36.));
+        let old: Vec<OpenWindow> = serde_json::from_str(r#"["/p/a", "/p/b"]"#).unwrap();
+        assert_eq!(old.iter().map(|w| (w.path().to_str().unwrap(), w.frame().is_some())).collect::<Vec<_>>(), [("/p/a", false), ("/p/b", false)]);
+    }
 
     /// File has New Project… and Open Recent; recent entries show `~`, missing ones greyed.
     #[test]

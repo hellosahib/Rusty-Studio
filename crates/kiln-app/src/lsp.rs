@@ -481,7 +481,7 @@ impl Lsp {
                 changed = true;
             }
             if slot.tx.is_some() && slot.used.is_some_and(|u| now.saturating_duration_since(u) >= idle) {
-                eprintln!("kiln-app: {} idle for {} s: stopping pid {:?}", s.name(), idle.as_secs(), slot.pid);
+                eprintln!("kiln-app: {} idle for {} s: stopping pid {}", s.name(), idle.as_secs(), slot.pid.unwrap_or_default());
                 self.stop(s, State::Idle);
                 changed = true;
             } else if mem {
@@ -513,7 +513,7 @@ impl Lsp {
             if !self.running(s) {
                 continue;
             }
-            eprintln!("kiln-app: {} stopped by the live cap (pid {:?})", s.name(), self.pid(s));
+            eprintln!("kiln-app: {} stopped by the live cap (pid {})", s.name(), self.pid(s).unwrap_or_default());
             self.stop(s, State::Idle);
         }
     }

@@ -128,7 +128,7 @@ impl Workspace {
             return cx.notify();
         }
         let auto = Auto { support: self.auto.support.clone(), ..auto };
-        crate::open_window(Some(path), auto, self.services.mock, None, cx);
+        crate::open_window(Some(path), None, auto, self.services.mock, None, cx);
     }
 
     /// The window gained or lost focus. Focused: its servers are foreground again (the visible
