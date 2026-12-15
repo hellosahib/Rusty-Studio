@@ -9,7 +9,7 @@ use anyhow::Context;
 use kiln_android::build::{self, BuildResult, OutputKind, Problem, Severity};
 use kiln_android::logcat::{self, Query};
 use kiln_android::testrun::{self, Status};
-use kiln_android::{Ctx, adb, device, emulator, lint, ops, sync};
+use kiln_android::{Ctx, adb, device, emulator, lint, newproject, ops, sync};
 use serde_json::{Map, Value, json};
 
 pub const LOGCAT_MAX_LINES: usize = 200;
@@ -34,30 +34,43 @@ pub struct Allow {
     pub gradle_tasks: bool,
     /// Side-effecting calls on a project with no `.kiln/last-build.json`: `--allow-first-build`.
     pub first_build: bool,
+    /// create_project: `--allow-create-project`.
+    pub create_project: bool,
 }
 
 impl Allow {
-    pub const FLAGS: [&str; 3] = ["--allow-device-input", "--allow-gradle-tasks", "--allow-first-build"];
+    pub const FLAGS: [&str; 4] = ["--allow-device-input", "--allow-gradle-tasks", "--allow-first-build", "--allow-create-project"];
 
-    /// Remove the three `--allow-*` flags from `args`.
+    /// Remove the `--allow-*` flags from `args`.
     pub fn take_flags(args: &mut Vec<String>) -> Allow {
         let mut take = |name: &str| {
             let before = args.len();
             args.retain(|a| a != name);
             args.len() != before
         };
-        Allow { device_input: take(Self::FLAGS[0]), gradle_tasks: take(Self::FLAGS[1]), first_build: take(Self::FLAGS[2]) }
+        Allow {
+            device_input: take(Self::FLAGS[0]),
+            gradle_tasks: take(Self::FLAGS[1]),
+            first_build: take(Self::FLAGS[2]),
+            create_project: take(Self::FLAGS[3]),
+        }
     }
 
     /// The wire form for kiln.sock.
     pub fn to_json(self) -> Value {
-        json!({"device_input": self.device_input, "gradle_tasks": self.gradle_tasks, "first_build": self.first_build})
+        json!({"device_input": self.device_input, "gradle_tasks": self.gradle_tasks, "first_build": self.first_build,
+            "create_project": self.create_project})
     }
 
     /// Anything but a literal `true` is off.
     pub fn from_json(v: &Value) -> Allow {
         let on = |k: &str| v.get(k) == Some(&Value::Bool(true));
-        Allow { device_input: on("device_input"), gradle_tasks: on("gradle_tasks"), first_build: on("first_build") }
+        Allow {
+            device_input: on("device_input"),
+            gradle_tasks: on("gradle_tasks"),
+            first_build: on("first_build"),
+            create_project: on("create_project"),
+        }
     }
 
     /// Allowed only where both allow.
@@ -66,6 +79,7 @@ impl Allow {
             device_input: self.device_input && o.device_input,
             gradle_tasks: self.gradle_tasks && o.gradle_tasks,
             first_build: self.first_build && o.first_build,
+            create_project: self.create_project && o.create_project,
         }
     }
 }
@@ -157,6 +171,16 @@ fn table() -> Vec<(&'static str, String, Value, Hints)> {
         ("run_gradle_task",
             format!("Run any one Gradle task, e.g. :app:dependencies or clean. Returns the build summary. {RUNS_GRADLE} Needs the server started with --allow-gradle-tasks. {UNTRUSTED}"),
             obj(json!({"task": {"type": "string", "description": "one task name or path, e.g. :core:assembleDebug"}}), &["task"]), DESTRUCTIVE),
+        ("create_project",
+            format!("Create a new Android project (Kotlin, Kotlin DSL, version catalog, Gradle wrapper; AGP {AGP}, Gradle {GRADLE}, Kotlin {KOTLIN}) in an empty or new folder. Never writes into a non-empty folder. Returns the files written. Needs the server started with --allow-create-project.",
+                AGP = newproject::AGP, GRADLE = newproject::GRADLE, KOTLIN = newproject::KOTLIN),
+            obj(json!({
+                "template": {"type": "string", "enum": ["compose", "views", "none"], "description": "compose: Empty Activity (Compose); views: Empty Views Activity; none: No Activity"},
+                "name": {"type": "string", "description": "app name: letters, digits, spaces, - _ ."},
+                "package": {"type": "string", "description": "application id and Kotlin package, e.g. com.example.app; defaults to one from the name"},
+                "min_sdk": {"type": "integer", "minimum": newproject::MIN_SDK_FLOOR, "maximum": newproject::COMPILE_SDK},
+                "dir": {"type": "string", "description": "absolute path of the new project's folder; must not exist or be empty"},
+            }), &["template", "name", "min_sdk", "dir"]), ACTS),
     ]
 }
 
@@ -214,6 +238,7 @@ pub enum Call {
     RunTests { module: Option<String>, variant: Option<String> },
     Lint { module: Option<String>, variant: Option<String> },
     RunGradleTask { task: String },
+    CreateProject(newproject::Spec),
 }
 
 #[derive(Debug, PartialEq)]
@@ -330,6 +355,21 @@ fn parse_args(name: &str, args: &Map<String, Value>) -> Result<Call, String> {
         "run_tests" => Call::RunTests { module: module()?, variant: variant()? },
         "lint" => Call::Lint { module: module()?, variant: variant()? },
         "run_gradle_task" => Call::RunGradleTask { task: name_token("task", need_s("task")?)? },
+        "create_project" => {
+            let t = need_s("template")?;
+            let name = need_s("name")?;
+            let package = s("package")?.unwrap_or_else(|| newproject::package_from_name(&name));
+            let min_sdk = n("min_sdk")?.ok_or("`min_sdk` is required")?;
+            let spec = newproject::Spec {
+                template: newproject::Template::parse(&t).ok_or("`template` must be compose, views or none")?,
+                name,
+                package,
+                min_sdk: u32::try_from(min_sdk).map_err(|_| "`min_sdk` is too large")?,
+                dir: PathBuf::from(need_s("dir")?),
+            };
+            newproject::check(&spec)?;
+            Call::CreateProject(spec)
+        }
         _ => unreachable!("every tool in the table is parsed"),
     })
 }
@@ -367,6 +407,11 @@ pub fn gate(name: &str, allow: Allow, built: bool) -> Result<(), String> {
         "run_gradle_task" if !allow.gradle_tasks => {
             return Err("run_gradle_task runs any Gradle task, so it is off until Kiln can ask you each time. \
                  To allow it, restart the server with `kiln mcp --allow-gradle-tasks`."
+                .into());
+        }
+        "create_project" if !allow.create_project => {
+            return Err("create_project writes a new project to disk, so it is off until Kiln can ask you each time. \
+                 To allow it, restart the server with `kiln mcp --allow-create-project`."
                 .into());
         }
         _ => {}
@@ -627,6 +672,11 @@ pub fn exec(ctx: &Ctx, call: Call) -> Outcome {
             let b = build::run(ctx, &opts, &cancel, quiet)?;
             done(build_summary(&b, None), !b.success, b.command.clone())
         }
+        Call::CreateProject(spec) => {
+            let files = newproject::create(&spec, &env.sdk)?;
+            let value = json!({"dir": spec.dir, "template": spec.template.id(), "package": spec.package, "files": files});
+            done(value, false, format!("create_project {} ({})", spec.dir.display(), spec.template.id()))
+        }
     }
 }
 
@@ -751,7 +801,7 @@ mod tests {
         let list = tools();
         let tools = list["tools"].as_array().unwrap();
         let names: Vec<&str> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
-        assert_eq!(names.len(), 17);
+        assert_eq!(names.len(), 18);
         for t in tools {
             let name = t["name"].as_str().unwrap();
             assert_eq!(t["inputSchema"]["type"], "object");
@@ -784,13 +834,18 @@ mod tests {
     #[test]
     fn gates() {
         let none = Allow::default();
-        let all = Allow { device_input: true, gradle_tasks: true, first_build: true };
+        let all = Allow { device_input: true, gradle_tasks: true, first_build: true, create_project: true };
         for t in ["tap", "swipe", "type_text"] {
             assert!(gate(t, none, true).unwrap_err().contains("kiln mcp --allow-device-input"));
             assert_eq!(gate(t, Allow { device_input: true, ..none }, true), Ok(()));
         }
         assert!(gate("run_gradle_task", Allow { device_input: true, first_build: true, ..none }, true).unwrap_err().contains("--allow-gradle-tasks"));
         assert_eq!(gate("run_gradle_task", Allow { gradle_tasks: true, ..none }, true), Ok(()));
+        let e = gate("create_project", Allow { device_input: true, gradle_tasks: true, first_build: true, ..none }, true).unwrap_err();
+        assert!(e.starts_with("create_project writes a new project") && e.contains("`kiln mcp --allow-create-project`"), "{e}");
+        assert_eq!(gate("create_project", Allow { create_project: true, ..none }, true), Ok(()));
+        // The first-build gate still applies on top.
+        assert!(gate("create_project", Allow { create_project: true, ..none }, false).unwrap_err().contains("--allow-first-build"));
         // Never built: side-effecting calls are refused, read-only ones are not.
         for t in ["build", "install_and_run", "sync_project", "run_tests", "lint", "start_emulator", "stop_emulator"] {
             assert!(gate(t, none, false).unwrap_err().contains("--allow-first-build"), "{t}");
@@ -872,11 +927,30 @@ mod tests {
     }
 
     #[test]
+    fn create_project_args() {
+        let ok = json!({"template": "views", "name": "My App", "min_sdk": 26, "dir": "/nonexistent/kiln-new"});
+        let Call::CreateProject(spec) = parse("create_project", ok.clone()).unwrap() else { panic!() };
+        assert_eq!((spec.package.as_str(), spec.min_sdk), ("com.example.myapp", 26));
+        let with = |k: &str, v: Value| {
+            let mut a = ok.clone();
+            a[k] = v;
+            a
+        };
+        assert!(bad("create_project", with("template", json!("wear"))).contains("template"));
+        assert!(bad("create_project", with("package", json!("com.example.in"))).contains("keyword"));
+        assert!(bad("create_project", with("name", json!("a\"b"))).contains("Name"));
+        assert!(bad("create_project", with("min_sdk", json!(5))).contains("Minimum SDK"));
+        assert!(bad("create_project", with("dir", json!("relative"))).contains("absolute"));
+        assert!(bad("create_project", with("dir", json!(env!("CARGO_MANIFEST_DIR")))).contains("isn't empty"));
+    }
+
+    #[test]
     fn allow_flags() {
         let mut a: Vec<String> = ["mcp", "--allow-device-input", "--http", "--allow-first-build"].map(String::from).to_vec();
         let allow = Allow::take_flags(&mut a);
-        assert_eq!(allow, Allow { device_input: true, gradle_tasks: false, first_build: true });
+        assert_eq!(allow, Allow { device_input: true, gradle_tasks: false, first_build: true, create_project: false });
         assert_eq!(a, ["mcp", "--http"]);
+        assert!(Allow::take_flags(&mut vec!["--allow-create-project".into()]).create_project);
     }
 
     fn problem(severity: Severity, msg: &str) -> Problem {

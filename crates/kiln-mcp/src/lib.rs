@@ -273,7 +273,7 @@ fn serve_lines(input: impl BufRead, out: &mut impl Write, handler: &dyn Fn(&Valu
 mod tests {
     use super::*;
 
-    const ALL: Allow = Allow { device_input: true, gradle_tasks: true, first_build: true };
+    const ALL: Allow = Allow { device_input: true, gradle_tasks: true, first_build: true, create_project: true };
 
     fn no_exec(_: Call) -> Outcome {
         panic!("exec must not run")
@@ -465,7 +465,7 @@ mod tests {
         assert!(text(forward(&dir, &root, Allow::default(), &tap(2), &here)).contains("--allow-device-input"));
         assert_eq!(app.seen.lock().unwrap().len(), 2);
         // Allowed by the client, but the app does not allow it: the app refuses.
-        let client = Allow { device_input: true, gradle_tasks: true, first_build: true };
+        let client = Allow { device_input: true, gradle_tasks: true, first_build: true, create_project: true };
         assert!(text(forward(&dir, &root, client, &tap(3), &here)).contains("--allow-device-input"));
         assert_eq!(app.seen.lock().unwrap().len(), 3);
         let log = fs::read_to_string(root.join(".kiln/command-log.jsonl")).unwrap();
@@ -481,7 +481,7 @@ mod tests {
 
     #[test]
     fn allow_wire_form() {
-        let a = Allow { device_input: true, gradle_tasks: false, first_build: true };
+        let a = Allow { device_input: true, gradle_tasks: false, first_build: true, create_project: false };
         assert_eq!(Allow::from_json(&a.to_json()), a);
         assert_eq!(Allow::from_json(&json!({"device_input": "yes", "gradle_tasks": 1})), Allow::default());
         assert_eq!(a.and(Allow { device_input: true, ..Default::default() }), Allow { device_input: true, ..Default::default() });
