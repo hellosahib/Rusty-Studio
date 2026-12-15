@@ -138,17 +138,28 @@ pub fn run(
     cancel: &AtomicBool,
     on_line: &mut dyn FnMut(&str, &build::Line),
 ) -> anyhow::Result<RunReport> {
-    let device = pick_device(ctx, serial)?;
+    // With no usable device the build still runs (untargeted), so a compile error is never
+    // hidden behind "no device"; the device error comes after a successful build.
+    let device = pick_device(ctx, serial);
+    let target = device.as_ref().ok();
     let opts = build::Opts {
         task: None,
         kind: build::OutputKind::Apk,
-        device_api: device.api,
-        device_abi: device.abi.clone(),
+        device_api: target.and_then(|d| d.api),
+        device_abi: target.and_then(|d| d.abi.clone()),
         ..opts.clone()
     };
     let mut trace = Trace::new();
-    let result = traced_sync(ctx, &mut trace, cancel, on_line)
-        .and_then(|()| steps(ctx, &device.serial, &opts, &mut trace, cancel, on_line));
+    let result = traced_sync(ctx, &mut trace, cancel, on_line).and_then(|()| match device {
+        Ok(d) => steps(ctx, &d.serial, &opts, &mut trace, cancel, on_line),
+        Err(e) => {
+            let build = traced_build(ctx, &opts, &mut trace, cancel, on_line)?;
+            if !build.success || cancel.load(Ordering::Relaxed) {
+                return Ok(RunReport { build, serial: String::new(), install: None, launch: None, trace: None });
+            }
+            Err(e.context("built, but cannot install"))
+        }
+    });
     // Written on failure too: the trace shows where it stopped.
     let path = trace.write(&ctx.project.root).ok();
     let mut report = result?;
