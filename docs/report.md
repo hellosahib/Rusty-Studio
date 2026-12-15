@@ -112,12 +112,13 @@ copy of the multi fixture:
   diagnostics follow daemon reuse: 11.5–14.4 s reused, 29–35 s with its own.
 - Completion inserts the bare name: kotlin-lsp applies imports and parentheses through a command
   Kiln does not run yet.
-- None of the editor visuals (squiggles, popups, chips, diff view) has been seen on screen yet.
+- The editor visuals (squiggles, popups, chips) were since seen on screen; the diff view was not.
 
 **Editor basics (P2b).** A crash journal of unsaved buffers (2 s debounce, kept on SIGTERM,
 offered back on the next open), per-project session restore in `.kiln/session.json`,
 `settings.json` with fallback to the last good values, VS Code theme import (JSONC), and
-draggable docks. Checked by tests and headless flags; the visuals are not seen yet.
+draggable docks. Checked by tests and headless flags; session restore and settings were since
+seen on screen, the crash journal's offer, theme import and dock dragging were not.
 
 **Visual review.** A second session captured the bundled app (rebuilt from `060139b`) and compared
 it with the Apple boards. The toolbar capsules, glass navigator, editor card, segmented console,
@@ -137,7 +138,8 @@ its findings:
   limited; this needs work in or around gpui.
 
 **Not verified in the Android pass**
-- **Visuals.** The states not in the review above are unseen.
+- **Visuals.** Later visual passes covered most states (see "What does not work"); the ones
+  still unseen are listed there.
 - **Paths that would change the user's machine** ran only against temp folders or fakes: real
   SDK installs (accepting a licence), AVD creation in `~/.android/avd`, booting a Rust-written
   AVD. Emulator start and stop through MCP were run for their refusals only.
@@ -172,36 +174,31 @@ its findings:
 
 ## What does not work, or was not verified
 
-- **Visual comparison with the design: not done.** You deferred UI checks to tomorrow, and this
-  session's computer-use tools lack macOS Accessibility and Screen Recording permission for the
-  Claude app, so I couldn't take screenshots.
-  - Your screenshot showed a real bug: no text was drawn at all. The cause was gpui's macOS
-    platform running without its `font-kit` feature, which installs a no-op text system. That's
-    fixed (`66a50bc`), but I haven't seen the result on screen.
+Updated 2026-12-15 against main. Seen on screen in visual passes by a second session (light and
+dark): the editor and its popups, squiggles, Problems, chips, find and replace, Git (tree marks,
+gutter, Source Control, branch menu), the terminal (colours, alternate screen, exit and restart),
+the New Project sheet, the start screen and File menu, the save prompt and the approval card.
+
 - **Known UI gaps:**
-  - The device picker cycles on click instead of opening a list.
-  - There's no undo or drag selection.
-  - The cursor column is wrong after a tab or a non-ASCII character.
-  - There's no horizontal scroll, and the logcat view always follows the bottom.
+  - Logcat and Build always scroll to the bottom on new output; there is no "stop following".
   - The building spinner doesn't rotate.
-  - Memory chips can't stop their process.
-  - The emulator had no chip in the app runs, because it was started outside Kiln then. Started
-    with `kiln emulator start`, it is in the ledger, but the app's chip for it wasn't seen.
-- **Not run on the real machine:**
-  - Stop during a real build in the app. The CLI's cancel path was tested: SIGINT, then gradlew
-    exited 0.4 s later.
-  - The folder picker on the welcome screen.
-  - JDK ladder rungs 1–3, which read project files.
-  - `install-multiple` for split APKs.
-- **Partly verified:** whether the Kotlin compile daemon exits once its Gradle daemon goes. At the
-  end, `kiln daemons stop` stopped the Gradle daemon (the only daemon in the ledger), and right
-  after, no Kotlin daemon was running; when it exited wasn't observed. Kiln stops a Kotlin daemon
-  by pid when it is in the ledger.
-- **Not built in the slice:** the "sync needed" state from the design. (Built in the Android pass.)
+  - Memory chips show a process but can't stop it.
+  - A click maps x to a column with one fixed character width, so it lands on the wrong column
+    after a tab or a double-width character. There is no horizontal scroll for long lines.
+  - Accessibility: VoiceOver sees only the window buttons (gpui).
+- **Not seen on screen:** the approval card's Allow Once clicked live; the card in dark mode; the
+  window coming forward on a single-instance hand-off; hover popups (the tools can't move the
+  pointer without taking the screen); drag selection and ⌘C/⌘V in the terminal; the crash
+  journal's offer after a real crash; VS Code theme import and draggable docks.
+- **Not run on the real machine:** Stop during a real build in the app (the CLI's cancel path is
+  tested); JDK ladder rungs 1–3; `install-multiple` for split APKs.
 - **Known limits:**
-  - Each CLI invocation spends about 1 s capturing the login-shell environment. That's needed for
-    Finder launches, but redundant from a terminal.
+  - Each CLI invocation spends about 1 s capturing the login-shell environment.
   - MCP has no request cancellation, and stdio handles one request at a time.
+  - Terminal: no reflow on resize, F7–F9 go to the debugger, one terminal per project.
+  - Git: local branches only; the gutter compares the saved file with HEAD.
+  - The Java server sees no AAR or Maven jars yet (false errors on real projects); kotlin-lsp
+    completion inserts the bare name (no auto-import).
 
 ## Measurements
 
@@ -619,29 +616,30 @@ Deviations from the spec's G5 design:
 
 ## Gaps against the spec's v1
 
-- **Built:** the supervisor and ledger (M1); the headless build, run and logcat through the CLI and
-  MCP (M1); tracing; a thin editor shell (M2: rope buffer, atomic save, tree-sitter Kotlin
-  highlighting, file tree, console).
-- **Not built, by milestone:**
-  - **M0 gates.** G0 measured (above; the frame's draw and gpui churn are open). G1 and G2 have
-    early figures; a clean G2 runs last. G5 measured on the Rust index (above); it is not wired into the app. G6
-    (AGP 8 and 9) ran and passed; see "G6, AGP 8 and 9" above.
-  - **M1.**
-    - The fake adb, fake gradlew and scripted LSP used for testing.
-    - Emulator gRPC (see Q1).
-    - The MCP tools `open_file` and `show_diff` (they need the editor's LSP side).
-    - One Kiln instance per user (`flock` on `lock`), and `kiln.sock`.
-    - The "click needed" gate for side effects; the MCP opt-in flags stand in for it.
-    - (Built in the Android pass: the adb socket client, project sync and model, AAB builds, and
-      the other MCP Android tools.)
-  - **M2.**
-    - Crash journal, undo, multi-cursor, search, terminal.
-    - Docks with draggable splits, VS Code themes, settings, session restore.
-  - **M3–M6.**
-    - The LSP client and kotlin-lsp; the Rust index's wiring into the app (the index, its child
-      and CLI exist: `kiln-index`, `kiln index`).
-    - Git.
-    - Notarisation and Sparkle.
+Updated 2026-12-15 against main.
+
+- **Built:**
+  - **M1:** supervisor and ledger; headless build, run and logcat through the CLI and MCP;
+    tracing; fake adb and fake gradlew for tests; MCP `open_file` and `show_diff` (20 tools);
+    one Kiln per user (`flock` plus `kiln.sock`, `kiln open <path>`); the click-to-approve card
+    for side effects not covered by flags.
+  - **M2:** the editor (rope buffer, atomic save, tree-sitter highlighting with incremental
+    reparse, undo with coalescing, multi-cursor, find and replace, project search), crash
+    journal, session restore, `settings.json`, VS Code theme import, draggable docks, the
+    integrated terminal.
+  - **M3–M6:** the LSP client with kotlin-lsp and jdtls (downloaded on consent, checksummed);
+    the Rust symbol index (`kiln-index`, `kiln index`, G5 measured); Git through the git CLI
+    (status, gutter, stage, unstage, commit, branch switch; never push).
+  - **M0 gates:** G0 measured (not a full pass: the 2 ms key budget is missed, keystroke to
+    pixels not measured); G1 measured; G5 measured and met on fixtures; G6 passed on AGP 8 and 9;
+    a clean G2 runs last.
+- **Not built:**
+  - The Rust index's wiring into the editor (in progress: index completion while no server is
+    ready, definition fallback, outline, workspace symbols).
+  - Emulator gRPC streaming (Q1: Running Devices uses `screencap` frames).
+  - NDK and C++ (Q2).
+  - Notarisation and Sparkle (needs a Developer ID certificate).
+  - Kotlin metadata in the index; members of Kotlin built-ins; call-chain inference.
 
 ## Decisions and questions for the owner
 
