@@ -86,9 +86,10 @@ impl Editor {
     }
 
     /// Every tick: take the index's answer.
-    pub(super) fn picker_poll(&mut self, cx: &mut Context<Self>) {
-        let Some(p) = &mut self.picker else { return };
-        let Some(Ok(reply)) = p.rx.as_ref().map(Receiver::try_recv) else { return };
+    /// True when the answer arrived (the caller repaints the window).
+    pub(super) fn picker_poll(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(p) = &mut self.picker else { return false };
+        let Some(Ok(reply)) = p.rx.as_ref().map(Receiver::try_recv) else { return false };
         p.rx = None;
         match reply {
             Ok(v) => p.all = syms(&v),
@@ -96,6 +97,7 @@ impl Editor {
         }
         p.refilter();
         cx.notify();
+        true
     }
 
     /// Up and Down while the picker is open.

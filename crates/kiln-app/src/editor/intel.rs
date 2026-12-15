@@ -242,6 +242,7 @@ pub struct IndexReq {
     at: (usize, usize),
     version: u64,
     rx: Receiver<crate::index::Reply>,
+    asked: Instant,
 }
 
 impl Editor {
@@ -295,7 +296,7 @@ impl Editor {
             Ask::Hover => return false,
         };
         self.index_reqs.retain(|r| r.ask != ask);
-        self.index_reqs.push(IndexReq { ask, path: t.buf.path.clone(), at, version: t.buf.version, rx });
+        self.index_reqs.push(IndexReq { ask, path: t.buf.path.clone(), at, version: t.buf.version, rx, asked: Instant::now() });
         true
     }
 
@@ -320,12 +321,20 @@ impl Editor {
         let mut done = Vec::new();
         self.index_reqs.retain_mut(|r| match r.rx.try_recv() {
             Ok(v) => {
+                // Slow answers are logged: an index busy re-reading the project, not a lost paint.
+                let ms = r.asked.elapsed().as_millis();
+                if ms > 500 {
+                    eprintln!("kiln-app: index {:?} answered in {ms} ms", r.ask);
+                }
                 done.push((r.ask, r.path.clone(), r.at, r.version, v));
                 false
             }
             Err(TryRecvError::Disconnected) => false,
             Err(TryRecvError::Empty) => true,
         });
+        if done.is_empty() {
+            return;
+        }
         for (ask, path, at, version, reply) in done {
             let v = match reply {
                 Ok(v) => v,
@@ -357,6 +366,8 @@ impl Editor {
                 _ => {}
             }
         }
+        // Drawn now, not at the next repaint from elsewhere (a reply lands in the 50 ms pump).
+        window.refresh();
         cx.notify();
     }
 
@@ -491,7 +502,9 @@ impl Editor {
         if self.index.as_mut().is_some_and(|ix| ix.tick(Instant::now())) {
             cx.notify();
         }
-        self.picker_poll(cx);
+        if self.picker_poll(cx) {
+            window.refresh();
+        }
         if let Some(lsp) = self.lsp.as_mut() {
             lsp.sync(self.tabs.iter_mut().map(|t| &mut t.buf));
             if lsp.tick(Instant::now()) {
@@ -558,6 +571,7 @@ impl Editor {
                 _ => {}
             }
         }
+        window.refresh();
         cx.notify();
     }
 
