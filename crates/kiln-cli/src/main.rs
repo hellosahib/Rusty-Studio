@@ -22,6 +22,7 @@ use kiln_proc::Supervisor;
 mod debug_cmds;
 mod device_cmds;
 mod git_cmds;
+mod index_cmds;
 mod instance_cmds;
 mod lsp_cmds;
 mod new_cmds;
@@ -79,6 +80,13 @@ const USAGE: &str = "usage: kiln [--project <path>] [-v] <command>
   lsp check --fake                      the LSP client's lifecycle against the scripted server
   lsp bench jdtls|kotlin-lsp <file> [--at L:C] [--heap MB]   cold start, hover and completion latency, RSS (--heap 0: the server's own default)
   lsp fake-server <script.json>         the scripted LSP server on stdio
+  index build [--no-cache]              index sources and jars (synced model, else convention + android.jar)
+  index stats                           symbols, files and memory of the index
+  index query <prefix> [--limit N] [--project-only]   name completion (prefix and camel humps)
+  index def <name> --file <f> | index def --file <f> --at L:C   go to definition from that file
+  index bench [--synthetic N]           G5 figures: cold, warm, completion and definition times, footprint
+  index serve                           the index child: line-delimited JSON on stdio
+  index agree [--file <log.tsv>]        G5 accuracy: each reference's definition, kotlin-lsp against the index
   git status | branches                 branch, upstream, changed files | local branches
   git diff <path>                       changed line ranges against HEAD (the gutter's view)
   git stage|unstage <path>...           add to / take out of the index (the working tree stays)
@@ -232,6 +240,9 @@ fn main() -> ExitCode {
         return code;
     }
     if let Some(code) = git_cmds::dispatch(&raw) {
+        return code;
+    }
+    if let Some(code) = index_cmds::dispatch(&raw) {
         return code;
     }
     if let Some(code) = new_cmds::dispatch(&raw) {

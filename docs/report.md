@@ -516,25 +516,105 @@ about 0.4 ms on the 10k file. No change is needed at this size.
   through the editor's input handler.
 - gpui churn per month.
 
-**G5 cannot be measured: Kiln has no index yet.** The spec's G5 covers the Rust Kotlin and Java
-symbol index (SQLite stores, class files and Kotlin metadata, the "approximate" fallback for
-kotlin-lsp). Its targets:
-- about 32 MB resident per 10k files, and over 64 MB per project fails;
-- a cold index of 10k files in ≤ 20 s, and android.jar in ≤ 3 s;
-- completion over 1M symbols at p99 ≤ 30 ms;
-- definition answers agreeing with kotlin-lsp ≥ 90% on the large app.
+**G5, the Rust symbol index (`kiln-index`, `kiln index bench|agree`).**
+- **Profile.** Release build of `kiln` (`cargo build --release -p kiln-cli`) in the index
+  branch's own target folder. The team rule is debug builds only, so this is a stated deviation:
+  debug times are about 5–10× slower and would not say anything about the targets. Apple-silicon
+  Mac; other sessions may have been building at the same time, so the times are indicative.
+- **Inputs.**
+  - `fixtures/multi` and `fixtures/convention`, unsynced: convention source roots plus
+    android.jar (android-36, declarations only);
+  - a generated 50-module tree of 10,000 Kotlin files (`scripts/bench.py tree <dir> 10000`,
+    39 MB). It is Kotlin only; no Java tree was generated;
+  - a synthetic library unit of 1,000,000 symbols (`kiln index bench --synthetic 1000000`).
+- **Runs.** 10k tree and 1M: 3 runs each, ranges shown. Fixtures: one run each.
 
-No branch has that index; the report's M3 gap already lists it. What exists near it:
-- project search, which scans files with no index (`kiln-app --project <dir> --search
-  needleUnique`):
-  - 5–8 ms on `fixtures/multi` and `fixtures/convention`;
-  - 225–247 ms over a generated 50-module tree of 10,000 Kotlin files (39 MB, from
-    `scripts/bench.py tree <dir> 10000`), 3 runs with the page cache warm (no cold run: dropping
-    the cache needs root), about 11 MB max RSS under `/usr/bin/time -l`;
-- the `res/values` index for XML;
-- the language servers' own indexing, which G1 measured above.
+| Target (spec G5) | Measured | Verdict |
+|---|---|---|
+| About 32 MB resident per 10k files; over 64 MB per project fails | 10k tree with android.jar (258,665 symbols), the `kiln index serve` child (1.2 MB idle before open). Opened warm from the cache: footprint 22.5 MB, RSS 30.5 MB. Opened cold (it parsed the 10k files): footprint 19.9–20.5 MB, RSS about 95 MB. Tables' heap 22.9 MB | pass on footprint and on warm RSS; RSS after a cold index is over the line |
+| Cold index of 10k files ≤ 20 s | 0.46–0.62 s (10k files parsed in 0.41–0.56 s on 10 worker threads, 12 cores) | pass |
+| android.jar ≤ 3 s | 62–71 ms (97,937 symbols) | pass |
+| Completion over 1M symbols, p99 ≤ 30 ms | p99 8.2–8.5 ms, p50 0.89–0.93 ms, max 10–24 ms; 1-character prefixes p99 8.6–9.0 ms | pass |
+| Definition agrees with kotlin-lsp ≥ 90% on the large app | 95% first answer, 96% any answer (220 and 221 of 231 Kotlin references); `fixtures/multi` alone: 19 and 20 of 21 | ≥ 90% on a 231-reference sample; the large app was not measured |
 
-None of these is G5.
+Other figures:
+- Warm start (nothing changed): 88–103 ms on the 10k tree, 5 ms on each fixture.
+- Completion on the 10k tree (limit 50): p50 0.52–0.56 ms, p99 1.69–1.77 ms. Through the child,
+  JSON included: p99 about 1.9 ms. Fixtures: p99 0.34–0.38 ms.
+- Definition by name on the 10k tree: p50 about 0.35 ms, p99 0.62–0.73 ms; 300 of 300 found their
+  own declaration. Definition at a position (the agreement run): p50 0.32 ms, p99 1.46 ms.
+- 1M table: built and sorted in 0.40–0.44 s, 66.7 MB heap (the 1M figure is a stress case for
+  the query, not a project).
+- RSS against footprint. After a cold index the child's RSS is about 95 MB and its footprint
+  20 MB. A new child that opens the same project warm has RSS 30.5 MB and footprint 22.5 MB
+  (two runs, the same both times). So the extra RSS comes from the cold parse: memory the 10
+  parse workers used and freed. Footprint does not count it, and macOS reclaims it under
+  pressure. Why the allocator keeps it mapped was not investigated. An app that wants RSS under
+  64 MB after a cold index can restart the child once the cache is written: a warm open takes
+  about 0.1 s.
+
+Definition agreement:
+- Setup:
+  - a scratch copy of `fixtures/multi`, offline (`gradle.startParameter.isOffline = true`),
+    synced with `kiln sync --offline`, `kiln deps --offline`, and built with
+    `kiln build --offline`;
+  - kotlin-lsp from `~/Library/Caches/kiln/servers`, started through `kiln-lsp` under a scratch
+    ledger;
+  - every identifier reference in the sources that is not a declaration name, a keyword, or a
+    package or import line, asked of both. The index's answer is compared with kotlin-lsp's
+    file and line for sources, and by class for jars.
+- The sample is small. `fixtures/multi` alone has 24 references (21 that kotlin-lsp answers), so
+  three files were added to the scratch copy only:
+  - `NotesActivity.kt` (107 references, Kotlin), written before the resolution work and then
+    used while developing it, so it is not independent;
+  - `Tally.java` (55 references). kotlin-lsp answers nothing in Java files, so Java is not compared
+    (jdtls would be the reference; not done);
+  - `TimerScreen.kt` (103 references), written after that work by the same author, who knew
+    what the index resolves, and measured as it was:
+    96 of 101 agreed. The 5 misses were the probe's own errors (`text` answered with
+    `TextView.getText` in the same class file; the `L` of `0L` taken as a name). After the probe
+    was fixed: 101 of 101. The index was not changed in between.
+- Final run: 283 references, 231 that kotlin-lsp answers; 220 agree on the first answer (95%),
+  221 on any answer (96%). The rest:
+  - members of built-in Kotlin collections (`size`, `add`): built-ins have no class file;
+  - call chains with no declared type (`prefs.edit().putInt`, `makeText(...).show()`);
+  - a named argument (`separator =`);
+  - `T::class.java`;
+  - an implicit receiver inside `apply { }`.
+- Before the second round of work the same harness gave 82% on the first answer and 88% on any
+  answer (130 references; locals, inherited members and getter properties were not resolved).
+- kotlin-lsp was ready 19–53 s after start and was shut down by the probe each time. The sync and
+  builds used a Gradle daemon that was already running and that this work did not start. The
+  first `kiln build --offline` of the scratch copy started a Kotlin compile daemon. Kiln recorded
+  it in the ledger as KotlinDaemon; it was left for the lead to stop.
+
+What the index does:
+- Declarations come from tree-sitter for Kotlin and Java sources.
+- Library declarations come from the class files' declaration data only: constant pool, access
+  flags, supertypes, names, descriptors and `Signature`. Code attributes are skipped by their
+  length, never read.
+- Storage is one string arena per unit and fixed-size symbol rows. Name lookups use sorted
+  8-byte prefix keys plus a camel-hump key. The cache holds one file per project's sources and
+  one per jar (by path, size and mtime), so projects share jar tables.
+
+Deviations from the spec's G5 design:
+- No SQLite and no class-file or protobuf crate: the stores are flat binary files and the jar
+  reader is the index's own (zip over `miniz_oxide`, already a dependency of the workspace).
+- **No Kotlin metadata.** What that loses, for library Kotlin:
+  - properties appear as `getX`/`setX` and extension receivers as the first parameter;
+  - typealiases and `internal` name mangling are not known;
+  - `@JvmName` facades stay classes;
+  - nullability is unknown;
+  - a facade's private statics are kept, because Kotlin's `@InlineOnly` functions (`apply`,
+    `let`, `println`) compile to them. They are marked `private` and rank last in completion,
+    and they cannot be told apart from top-level functions that really are private.
+
+  File facades are recognised by name (`FooKt`, and multi-file parts `FooKt__Bar`), and their
+  members become top-level declarations of the package. Kotlin's built-in classes (`Int`,
+  `String`, `List`, …) are added by name for kotlin-stdlib, without members.
+- tree-sitter-kotlin-ng 1.1 rejects a class body closed on the same line as its last member
+  (`interface I { fun a() }`) and can turn a whole file into an ERROR node. The parser retries
+  with `" }"` changed to `";}"` (same length, so offsets hold), and also walks ERROR nodes.
 
 ## Gaps against the spec's v1
 
@@ -543,7 +623,7 @@ None of these is G5.
   highlighting, file tree, console).
 - **Not built, by milestone:**
   - **M0 gates.** G0 measured (above; the frame's draw and gpui churn are open). G1 and G2 have
-    early figures; a clean G2 runs last. G5 cannot run until the Rust symbol index exists. G6
+    early figures; a clean G2 runs last. G5 measured on the Rust index (above); it is not wired into the app. G6
     (AGP 8 and 9) ran and passed; see "G6, AGP 8 and 9" above.
   - **M1.**
     - The fake adb, fake gradlew and scripted LSP used for testing.
@@ -557,7 +637,8 @@ None of these is G5.
     - Crash journal, undo, multi-cursor, search, terminal.
     - Docks with draggable splits, VS Code themes, settings, session restore.
   - **M3–M6.**
-    - The LSP client and kotlin-lsp; the Rust index.
+    - The LSP client and kotlin-lsp; the Rust index's wiring into the app (the index, its child
+      and CLI exist: `kiln-index`, `kiln index`).
     - Git.
     - Notarisation and Sparkle.
 

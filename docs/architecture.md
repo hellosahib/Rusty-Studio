@@ -18,7 +18,9 @@ kiln-lsp      LSP client over stdio, fake server, jdtls/kotlin-lsp hosting,
               verified downloads into ~/Library/Caches/kiln/servers   -> proc
 kiln-mcp      MCP over stdio and loopback HTTP                            -> android, proc, trace
 kiln-git      Git through the git CLI: status, hunks, stage, commit, switch (no Kiln deps)
-kiln-cli      the `kiln` binary                                           -> android, debug, git, lsp, mcp, proc, trace
+kiln-index    symbol index: tree-sitter Kotlin/Java, class-file reader, on-disk cache,
+              completion, definition, outline; the `kiln index serve` child   -> android, proc
+kiln-cli      the `kiln` binary                                           -> android, debug, git, index, lsp, mcp, proc, trace
 kiln-app      the `kiln-app` binary (gpui)                                -> android, mcp, proc
 ```
 
@@ -62,6 +64,34 @@ this slice needs (see `docs/decisions.md`).
   is adopted when a `KotlinCompileDaemon` pid appears during a build that was not there before it.
   Kiln stops daemons only by ledger pid, never with `gradlew --stop`.
 - Memory: `footprint(pid)` (phys_footprint via `proc_pid_rusage`) and `rss(pid)`.
+- `Kind::Indexer` is the symbol index child (`kiln index serve`). It is not persistent: it is
+  stopped with its owner, and it exits on its own when stdin closes.
+
+## Symbol index (`kiln-index`)
+
+- Sources: tree-sitter Kotlin (kotlin-ng) and Java. Each declaration keeps package, container,
+  kind, visibility, signature text (to the body, 200 bytes at most), receiver (extensions) or
+  supertypes (classes), file and range.
+- Libraries: jars and AARs (`classes.jar`, `libs/*.jar`). Only the class files' declaration data
+  is read: constant pool, access flags, this/super/interfaces, fields, methods, `Signature`.
+  Code attributes are skipped by length, never decoded; there is no disassembler. No Kotlin
+  metadata: `*Kt` facades are recognised by name. A malformed or missing jar is skipped and
+  reported in `errors`.
+- Tables (`table.rs`): one string arena per unit and u32 ids; symbol rows sorted by an 8-byte
+  lowercase name key and by a camel-hump key, plus an unsorted tail for recent edits. Unit 0 is
+  the project's sources; each jar is its own unit.
+- Cache: `~/Library/Caches/kiln/index/<hash of roots>/sources.bin` (files by mtime and size) and
+  `~/Library/Caches/kiln/index/jars/<hash of path, size, mtime>.bin`, shared across projects.
+  Written to a temp file and renamed; a corrupt file is treated as absent.
+- Inputs (`project::options`): with a synced model, every source set's roots, generated sources,
+  the boot classpath and `.kiln/deps-*.json` artifacts; otherwise `src/<set>/java|kotlin` and the
+  android.jar of the highest `compileSdk`.
+- Queries: completion by prefix and camel humps, definition by name from a file (imports, the
+  file, its package, star imports, default imports) or at a position (adds locals and parameters,
+  inherited members, `super.`), outline, workspace symbols. Every answer has `source: "index"`.
+- Child: `kiln index serve`, line-delimited JSON on stdio (`serve.rs`). `serve::Client::spawn`
+  starts it through the Supervisor as `Kind::Indexer`. The child is a subcommand of `kiln`, not
+  a separate binary, because the bundle already ships and signs `kiln`.
 
 ## Environment (`kiln-android::env`)
 
@@ -163,8 +193,9 @@ this slice needs (see `docs/decisions.md`).
 `kiln --help` is the full list. Groups: project (`sync`, `model`, `deps`, `build`, `run`, `test`,
 `lint`, `wrapper`), device (`devices`, `shell`, `pid`, `screenshot`, `ui`, `tap`, `swipe`,
 `type`, `key`, `logcat [--filter]`), emulator and SDK (`avds`, `emulator`, `avd`, `sdk`),
-`signing init`, `debug`, `trace`, `daemons`, `mcp`. Subcommands live in their own files
-(`project_cmds`, `device_cmds`, `ui_cmds`, `sdk_cmds`, `debug_cmds`) with dispatch in `main.rs`.
+`signing init`, `debug`, `trace`, `daemons`, `mcp`, `index` (`build`, `stats`, `query`, `def`,
+`bench`, `agree`, `serve`). Subcommands live in their own files (`project_cmds`, `device_cmds`,
+`ui_cmds`, `sdk_cmds`, `debug_cmds`, `index_cmds`) with dispatch in `main.rs`.
 Commands that change the SDK, AVDs or app data are dry runs unless `--yes` (or opt in with
 `--reinstall`).
 
