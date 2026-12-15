@@ -1,5 +1,6 @@
 //! The editor card: tabs, breadcrumb, the find bar and the code view over [`Buffer`].
 
+pub mod bench;
 pub mod diff;
 pub mod find;
 pub mod git;
@@ -89,12 +90,23 @@ const GUTTER: f32 = 40. + 18.;
 /// Files larger than this open without highlighting.
 const HIGHLIGHT_MAX: usize = 1 << 20;
 
+/// Spec "Limits": a file with a longer line opens in large-file mode, without highlighting.
+const LONG_LINE: usize = 64 << 10;
+
 struct Tab {
     buf: Buffer,
     lang: Option<Lang>,
     tree: Option<Tree>,
     /// First visible line, kept while another tab is showing.
     top: usize,
+}
+
+impl Tab {
+    fn new(buf: Buffer) -> Self {
+        let long = buf.rope.lines().any(|l| l.len_bytes() > LONG_LINE);
+        let lang = Lang::for_path(&buf.path).filter(|_| !long);
+        Self { buf, lang, tree: None, top: 0 }
+    }
 }
 
 pub struct Editor {
@@ -224,8 +236,7 @@ impl Editor {
             Some(ix) => ix,
             None => match Buffer::open(path) {
                 Ok(buf) => {
-                    let lang = Lang::for_path(&buf.path);
-                    let mut tab = Tab { buf, lang, tree: None, top: 0 };
+                    let mut tab = Tab::new(buf);
                     reparse(&mut self.hl, &mut tab);
                     self.tabs.push(tab);
                     self.tabs.len() - 1
@@ -252,6 +263,17 @@ impl Editor {
             self.scroll.scroll_to_item(line, ScrollStrategy::Center);
         }
         window.focus(&self.focus, cx);
+        cx.notify();
+    }
+
+    /// Lines in the active tab.
+    pub fn line_count(&self) -> usize {
+        self.buf().map_or(0, |b| b.rope.len_lines())
+    }
+
+    /// Show `line` at the top (the windowed editor bench); the cursor stays.
+    pub fn scroll_to(&mut self, line: usize, cx: &mut Context<Self>) {
+        self.scroll.scroll_to_item(line, ScrollStrategy::Top);
         cx.notify();
     }
 
@@ -663,11 +685,17 @@ fn popup(p: &Palette, c: &Completion, sel: usize, x: Pixels, line_h: f32) -> imp
     intel::line_popup("completion-popup", x, line_h, list)
 }
 
+/// Bring the tab's tree up to date with its text, reusing the old tree (incremental reparse).
 fn reparse(hl: &mut Highlighter, tab: &mut Tab) {
+    let edits = tab.buf.take_syntax_edits();
+    let old = tab.tree.take().map(|mut t| {
+        edits.iter().for_each(|e| t.edit(e));
+        t
+    });
     tab.tree = tab
         .lang
         .filter(|_| tab.buf.rope.len_bytes() <= HIGHLIGHT_MAX)
-        .and_then(|lang| hl.parse(lang, &tab.buf.rope));
+        .and_then(|lang| hl.parse(lang, &tab.buf.rope, old.as_ref()));
 }
 
 fn kind_color(p: &Palette, k: Kind) -> gpui::Hsla {
@@ -954,6 +982,19 @@ mod tests {
     use crate::theme::Palette;
     use gpui::{Entity, Modifiers, point};
     use std::cell::RefCell;
+
+    /// A line over 64 KB opens without highlighting; typing then reparses nothing.
+    #[test]
+    fn long_line_is_large_file_mode() {
+        let path = Path::new("/tmp/L.kt");
+        let mut hl = Highlighter::new();
+        let mut ok = Tab::new(Buffer::from_str(path, &format!("val s = \"{}\"\n", "a".repeat(LONG_LINE - 20))));
+        reparse(&mut hl, &mut ok);
+        assert!(ok.lang.is_some() && ok.tree.is_some());
+        let mut long = Tab::new(Buffer::from_str(path, &format!("val s = \"{}\"\n", "a".repeat(LONG_LINE))));
+        reparse(&mut hl, &mut long);
+        assert!(long.lang.is_none() && long.tree.is_none());
+    }
 
     /// Lays the editor out as the workspace does: in a flex column that fills the window.
     struct Host(Entity<Editor>);

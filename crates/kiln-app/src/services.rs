@@ -679,8 +679,19 @@ fn mock_logcat(stop: &AtomicBool, tx: Sender<Ev>) {
     let entry = |dt: f64, tag: &str, msg: &str| Entry { epoch: now + dt, uid: "u0_a149".into(), pid: 2020, tid: 2020, level: 'I', tag: tag.into(), msg: msg.into() };
     let _ = tx.send(Ev::Log(entry(0., "KilnHello", "onCreate")));
     let _ = tx.send(Ev::Log(entry(0.155, "ActivityTaskManager", "Displayed dev.kiln.hello/.MainActivity: +848ms")));
+    // `KILN_MOCK_LOGCAT_RATE=<lines/s>`: a child-output flood for the editor bench (gate G0).
+    let rate: usize = std::env::var("KILN_MOCK_LOGCAT_RATE").ok().and_then(|r| r.parse().ok()).unwrap_or(0);
+    let mut n = 0;
     while !stop.load(Ordering::Relaxed) {
-        thread::sleep(Duration::from_millis(200));
+        if rate == 0 {
+            thread::sleep(Duration::from_millis(200));
+            continue;
+        }
+        thread::sleep(Duration::from_millis(50));
+        for _ in 0..rate / 20 {
+            n += 1;
+            let _ = tx.send(Ev::Log(entry(n as f64 / rate as f64, "KilnFlood", &format!("line {n}: the quick brown fox jumps over the lazy dog"))));
+        }
     }
 }
 

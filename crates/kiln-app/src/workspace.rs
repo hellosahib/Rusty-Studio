@@ -89,6 +89,9 @@ pub struct Auto {
     pub create_project: Option<PathBuf>,
     /// `--template compose|views|none`: the sheet's starting template.
     pub template: Option<kiln_android::newproject::Template>,
+    /// `--bench-type <file>`: open it, type 300 keys and jump 300 pages, 50 ms apart, printing
+    /// each step's handler time, then quit (gate G0; frame times come from `GPUI_MEASUREMENTS=1`).
+    pub bench_type: Option<PathBuf>,
     /// `~/Library/Application Support/Kiln`: settings, themes and the crash journal live here,
     /// and the session in the project's .kiln/. None (tests) keeps all of that off disk.
     pub support: Option<PathBuf>,
@@ -585,6 +588,9 @@ impl Workspace {
         if self.auto.avds {
             self.services.avds();
         }
+        if let Some(file) = self.auto.bench_type.take() {
+            self.bench_type(file, window, cx);
+        }
         for spec in std::mem::take(&mut self.auto.breaks) {
             if !self.add_scripted_breakpoint(&spec, cx) {
                 EXIT_CODE.store(1, Ordering::Relaxed);
@@ -638,6 +644,35 @@ impl Workspace {
         {
             self.start_logcat(serial, cx);
         }
+    }
+
+    fn bench_type(&mut self, file: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        use gpui::EntityInputHandler;
+        let Some(ed) = self.editor.clone() else { return };
+        let file = self.root.as_ref().map(|r| r.join(&file)).unwrap_or(file);
+        ed.update(cx, |ed, cx| ed.open(&file, None, window, cx));
+        let lines = ed.read(cx).line_count();
+        ed.update(cx, |ed, cx| ed.open(&file, Some((lines / 2, 8)), window, cx));
+        self._tasks.push(cx.spawn_in(window, async move |_, cx| {
+            // Let the project settle and the mock build reach logcat first.
+            cx.background_executor().timer(Duration::from_secs(8)).await;
+            for i in 0..600 {
+                cx.background_executor().timer(Duration::from_millis(50)).await;
+                let r = ed.update_in(cx, |ed, window, cx| {
+                    let t = Instant::now();
+                    if i < 300 {
+                        ed.replace_text_in_range(None, if i % 25 == 24 { "\n" } else { "x" }, window, cx);
+                    } else {
+                        ed.scroll_to((i - 300) * lines / 300, cx);
+                    }
+                    eprintln!("kiln-app: bench {} {:.3} ms", if i < 300 { "key" } else { "page" }, t.elapsed().as_secs_f64() * 1e3);
+                });
+                if r.is_err() {
+                    return;
+                }
+            }
+            let _ = cx.update(|_, cx| cx.quit());
+        }));
     }
 
     /// (Re)start the Logcat stream on `serial` with the current query; `package:mine` is the

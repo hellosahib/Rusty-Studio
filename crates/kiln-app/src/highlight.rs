@@ -150,8 +150,11 @@ impl Highlighter {
         &self.grammars[lang as usize]
     }
 
-    // ponytail: full reparse per edit; pass the old tree with InputEdits if big files get slow.
-    pub fn parse(&mut self, lang: Lang, rope: &Rope) -> Option<Tree> {
+    /// Parse `rope`; with `old` (already `Tree::edit`ed to match), only the changed parts are
+    /// reparsed.
+    // ponytail: runs on the main thread; the spec's background parse (one in flight, old
+    // highlights shifted meanwhile) is the upgrade if a big file's reparse misses 5 ms.
+    pub fn parse(&mut self, lang: Lang, rope: &Rope, old: Option<&Tree>) -> Option<Tree> {
         let grammar = &self.grammars[lang as usize].lang;
         self.parser.set_language(grammar).expect("grammar ABI");
         let len = rope.len_bytes();
@@ -163,7 +166,7 @@ impl Highlighter {
                 let (chunk, start, _, _) = rope.chunk_at_byte(byte);
                 &chunk.as_bytes()[byte - start..]
             },
-            None,
+            old,
             None,
         )
     }
@@ -223,7 +226,7 @@ mod tests {
     fn kinds_of(lang: Lang, src: &str) -> Vec<(String, Kind)> {
         let rope = Rope::from_str(src);
         let mut h = Highlighter::new();
-        let tree = h.parse(lang, &rope).unwrap();
+        let tree = h.parse(lang, &rope, None).unwrap();
         h.spans(lang, &tree, &rope, 0..rope.len_bytes())
             .into_iter()
             .map(|(r, k)| (src[r].to_string(), k))
@@ -245,7 +248,7 @@ mod tests {
         // Sorted and non-overlapping.
         let rope = Rope::from_str(SRC);
         let mut h = Highlighter::new();
-        let tree = h.parse(Lang::Kotlin, &rope).unwrap();
+        let tree = h.parse(Lang::Kotlin, &rope, None).unwrap();
         let spans = h.spans(Lang::Kotlin, &tree, &rope, 0..rope.len_bytes());
         assert!(spans.windows(2).all(|w| w[0].0.end <= w[1].0.start));
     }
@@ -264,11 +267,46 @@ mod tests {
         }
     }
 
+    /// Every edit path (typing at several cursors, undo, redo, Replace All, reload, a selection
+    /// replaced) leaves the incrementally reparsed tree equal to a fresh parse.
+    #[test]
+    fn incremental_reparse_matches_fresh_parse() {
+        let mut b = crate::buffer::Buffer::from_str(std::path::Path::new("/tmp/x.kt"), SRC);
+        let mut h = Highlighter::new();
+        let mut tree = h.parse(Lang::Kotlin, &b.rope, None).unwrap();
+        b.take_syntax_edits();
+        let steps = [
+            "goto 3:1; type val x = \"a\\nb\"\n",
+            "goto 1:2; next; next; type Zé😀",
+            "undo",
+            "redo",
+            "replace-all /fun/fn/",
+            "undo",
+            "select 2:1 5:3; backspace",
+            "paste // multi\\nline \"str\" { (",
+            "reload fun main() {\\n    println(1)\\n}\\n",
+            "goto 2:5; newline; type val y = listOf(1, 2)",
+        ];
+        for step in steps {
+            crate::script::run(&mut b, step).unwrap();
+            for e in b.take_syntax_edits() {
+                tree.edit(&e);
+            }
+            // The edited old tree must already line up with the new text, or nothing is reused.
+            let fresh = h.parse(Lang::Kotlin, &b.rope, None).unwrap();
+            let (old, new) = (tree.root_node(), fresh.root_node());
+            assert_eq!((old.end_byte(), old.end_position()), (new.end_byte(), new.end_position()), "edited tree, after {step}");
+            tree = h.parse(Lang::Kotlin, &b.rope, Some(&tree)).unwrap();
+            assert_eq!(tree.root_node().to_sexp(), fresh.root_node().to_sexp(), "after {step}");
+            assert_eq!(tree.root_node().byte_range(), fresh.root_node().byte_range(), "after {step}");
+        }
+    }
+
     #[test]
     fn spans_clip_to_range_and_scope() {
         let rope = Rope::from_str(SRC);
         let mut h = Highlighter::new();
-        let tree = h.parse(Lang::Kotlin, &rope).unwrap();
+        let tree = h.parse(Lang::Kotlin, &rope, None).unwrap();
         let line = rope.line_to_byte(8)..rope.line_to_byte(9); // Log.i(...)
         let spans = h.spans(Lang::Kotlin, &tree, &rope, line.clone());
         assert!(spans.iter().all(|(r, _)| r.start >= line.start && r.end <= line.end));
