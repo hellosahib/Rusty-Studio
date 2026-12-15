@@ -91,3 +91,17 @@ both can't hold.
   | After: `LogRow` | 103k | 17.5 MB (16 MB live) |
 
 - Owner question: is about 100k lines of history enough, or should the budget grow?
+
+## D9. Syntax highlighting stops at 1 MB
+
+Decided by the owner on 2026-12-15. The spec said 16 MB. The tree-sitter tree costs about 40
+bytes per source byte, so a 50k-line file took 210 ms to open and +68 MB at the larger limit,
+and 16 MB would mean seconds and about 650 MB. Files over 1 MB (or with a line over 64 KB) open
+as plain text. Reopen if highlighting moves to a background parse with a smaller tree.
+
+## D10. The symbol index reads library jars' declarations only
+
+Decided by the owner on 2026-12-15, under the rule against decompiling Google SDK jars. For
+android.jar and every library jar, `kiln-index` reads the class file's declaration metadata:
+constant pool, access flags, supertypes, field and method names, descriptors and `Signature`.
+Code attributes (method bodies) are skipped by length and never read, and javap is never run.

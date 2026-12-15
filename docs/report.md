@@ -482,8 +482,8 @@ The files come from `scripts/bench.py`:
 - The editor's limit is 1 MB, not the spec's 16 MB.
 - With the limit raised (one run), the 50k file opened in 210 ms (207 ms of parse) and took
   +68 MB. The tree is about 40 bytes per source byte. Typing still cost p99 2.0 ms per key.
-- At 16 MB that would mean seconds to open and a tree of about 650 MB, so the 1 MB limit stays.
-  The owner should choose a value between 1 and 16 MB, and the spec's figure needs revisiting.
+- At 16 MB that would mean seconds to open and a tree of about 650 MB, so the limit is 1 MB.
+  **Approved by the owner** ("approve … the 1 MB limit"): larger files open as plain text.
 
 **Replace All keeps at most 100,000 matches** (`find::MAX`).
 - No run reached that limit: all 73,329 matches of `e` in the 50k file were kept.
@@ -592,7 +592,8 @@ What the index does:
 - Declarations come from tree-sitter for Kotlin and Java sources.
 - Library declarations come from the class files' declaration data only: constant pool, access
   flags, supertypes, names, descriptors and `Signature`. Code attributes are skipped by their
-  length, never read.
+  length, never read, and javap is never run. **Approved by the owner** for android.jar and all
+  library jars, under the no-decompiling rule.
 - Storage is one string arena per unit and fixed-size symbol rows. Name lookups use sorted
   8-byte prefix keys plus a camel-hump key. The cache holds one file per project's sources and
   one per jar (by path, size and mtime), so projects share jar tables.
@@ -664,7 +665,13 @@ Each of these is recorded in `docs/decisions.md`, with the safer default chosen.
 8. **Q2, NDK and C++.** Not built; the spec gives it no release.
 9. **Q3, SDK installs.** `sdkmanager` installs and updates, with Kiln showing each licence; the
    Android CLI 1.1 writes licence files itself, so it is used only for uninstall.
-10. **Distribution.** A DMG for other Macs needs a Developer ID Application certificate and a
+10. **Highlight limit. Decided by the owner: 1 MB.** Tree-sitter highlighting stops at 1 MB (the
+    spec said 16 MB); larger files open as plain text. A 50k-line file would take seconds and
+    about 650 MB of tree at 16 MB.
+11. **Symbol index and android.jar. Decided by the owner: declarations only.** The index reads
+    class files' declaration metadata (names, descriptors, `Signature`), never Code attributes,
+    never javap.
+12. **Distribution.** A DMG for other Macs needs a Developer ID Application certificate and a
     notary profile to pass Gatekeeper; this Mac has only Apple Development and Distribution.
 
 ## Process hygiene
