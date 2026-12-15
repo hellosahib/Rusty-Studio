@@ -75,7 +75,6 @@ pub struct Auto {
 enum Nav {
     Files,
     Devices,
-    Screen,
 }
 
 /// The Logcat console's query when none is saved: the app's own lines, as in Studio.
@@ -182,6 +181,8 @@ pub struct Workspace {
     ticks: u32,
     branch: Option<String>,
     nav_open: bool,
+    /// The right-hand panel (Running Devices); frames flow only while it is open.
+    right_open: bool,
     quit_armed: bool,
     note: Option<String>,
     /// `--expect-log`: quit once the Logcat console shows a line containing this.
@@ -317,6 +318,7 @@ impl Workspace {
             ticks: 0,
             branch: None,
             nav_open: true,
+            right_open: false,
             quit_armed: false,
             note: None,
             log_scroll: UniformListScrollHandle::new(),
@@ -449,10 +451,10 @@ impl Workspace {
         }
         if let Some(nav) = self.auto.nav.take() {
             match nav.as_str() {
-                "devices" => self.set_nav(Nav::Devices, window, cx),
-                "screen" => self.set_nav(Nav::Screen, window, cx),
+                "devices" => self.set_nav(Nav::Devices, cx),
+                "screen" if !self.right_open => self.toggle_right(window, cx),
                 "sdk" => self.open_sdk(cx),
-                _ => self.set_nav(Nav::Files, window, cx),
+                _ => {}
             }
         }
         if let Some((op, pkg)) = self.auto.sdk_op.take() {
@@ -466,7 +468,7 @@ impl Workspace {
             self.sdk_run(cx);
         }
         if self.auto.frames.is_some() {
-            self.nav = Nav::Screen;
+            self.right_open = true;
             self.start_frames();
             if self.frame_stop.is_none() {
                 eprintln!("kiln-app: no device for Running Devices");
@@ -669,6 +671,9 @@ impl Workspace {
                     self.status = Status::Ready;
                     self.refresh_app_id();
                     self.maybe_load_xml(cx);
+                    if !self.auto.avds {
+                        self.services.avds(); // AVD display names for the device pill
+                    }
                     self.start_auto(window, cx);
                 }
                 Ev::Opened(Err(e)) => {
@@ -722,7 +727,14 @@ impl Workspace {
                 }
                 Ev::Devices(d) => {
                     eprintln!("kiln-app: {} device(s) online", d.iter().filter(|d| d.state == "device").count());
+                    // An emulator Kiln can't name yet: reload the AVD rows that map serials to names.
+                    if d.iter().any(|x| x.serial.starts_with("emulator-") && !self.avds.iter().any(|r| r.serial.as_ref() == Some(&x.serial))) {
+                        self.services.avds();
+                    }
                     self.devices = d;
+                    if self.right_open && self.frame_stop.is_none() {
+                        self.start_frames();
+                    }
                 }
                 Ev::BuildTotal(n) => self.total = Some(n),
                 Ev::BuildLine { text, task, problem } => {
@@ -981,6 +993,7 @@ impl Workspace {
 
     fn open_problem(&mut self, p: &Problem, window: &mut Window, cx: &mut Context<Self>) {
         let (Some(file), Some(ed)) = (p.file.clone(), self.editor.clone()) else { return };
+        self.sdk.open = false;
         let line = p.line.map(|l| l.saturating_sub(1) as usize);
         let pos = line.map(|l| (l, p.col.map_or(0, |c| c.saturating_sub(1) as usize)));
         if let Some(t) = &mut self.tree {
@@ -1019,7 +1032,7 @@ impl Workspace {
     fn toolbar(&self, p: &Palette, cx: &mut Context<Self>) -> impl IntoElement {
         let building = self.building();
         let device = self.device();
-        let dest = device.map(device_label).unwrap_or_else(|| "No Device".into());
+        let dest = device.map(|d| device_label(d, &self.avds)).unwrap_or_else(|| "No Device".into());
         div()
             .h(px(54.))
             .flex_none()
@@ -1032,14 +1045,7 @@ impl Workspace {
             .child(div().w(px(62.)).flex_none())
             .child(
                 icon_button("nav", "sidebar", 18., p.muted, p)
-                    .on_click(cx.listener(|w, _, window, cx| {
-                        w.nav_open = !w.nav_open;
-                        // Running Devices captures only while it is on screen.
-                        if w.nav == Nav::Screen {
-                            if w.nav_open { w.start_frames() } else { w.stop_frames(window) }
-                        }
-                        cx.notify();
-                    })),
+                    .on_click(cx.listener(|w, _, _, cx| w.toggle_sidebar(cx))),
             )
             .child(
                 div()
@@ -1091,7 +1097,7 @@ impl Workspace {
             )
             .child(div().flex_1().min_w(px(280.)).flex().justify_center().child(self.capsule(p)))
             .when_some(self.branch.clone(), |d, b| d.child(pill("branch", p).child(icon("branch", 15., p.muted)).child(b)))
-            .child(icon_button("inspector", "inspector", 18., p.muted, p))
+            .child(icon_button("inspector", "inspector", 18., if self.right_open { p.accent } else { p.muted }, p).on_click(cx.listener(|w, _, window, cx| w.toggle_right(window, cx))))
     }
 
     fn toggle_menu(&mut self, m: Menu, cx: &mut Context<Self>) {
@@ -1168,7 +1174,7 @@ impl Workspace {
         let current = self.device().map(|d| d.serial.clone());
         for (ix, d) in online.iter().enumerate() {
             let on = current.as_deref() == Some(d.serial.as_str());
-            col = col.child(menu_row(("device", ix), device_label(d), d.serial.clone(), on, p).on_click(cx.listener(move |w, _, _, cx| {
+            col = col.child(menu_row(("device", ix), device_label(d, &self.avds), d.serial.clone(), on, p).on_click(cx.listener(move |w, _, _, cx| {
                 w.device_ix = ix;
                 w.menu = None;
                 cx.notify();
@@ -1262,7 +1268,7 @@ impl Workspace {
     }
 
     fn capsule(&self, p: &Palette) -> impl IntoElement {
-        let device = self.device().map(device_label);
+        let device = self.device().map(|d| device_label(d, &self.avds));
         let (ic, ic_color, label, detail, detail_color): (&'static str, Hsla, String, String, Hsla) = match &self.status {
             Status::Opening => ("spin", p.muted, format!("Opening {}", self.name), String::new(), p.muted),
             Status::Ready if device.is_none() => ("phone", p.muted, "Ready".into(), "No device".into(), p.muted),
@@ -1286,6 +1292,8 @@ impl Workspace {
             Status::Failed(n) => ("xcircle", p.err, "Build Failed".into(), plural(*n, "error"), p.err),
             Status::Cancelled => ("xcircle", p.muted, "Build Stopped".into(), String::new(), p.muted),
             Status::Error(e) => ("warn", p.git, "Run Failed".into(), truncate(e, 48), p.muted),
+            // Paused is a state, not a success: green stays for done.
+            Status::Done { ok: true, title, detail } if title.starts_with("Paused") => ("pause", p.accent, title.clone(), detail.clone(), p.muted),
             Status::Done { ok: true, title, detail } => ("check-bold", p.ok, title.clone(), detail.clone(), p.muted),
             Status::Done { ok: false, title, detail } => ("xcircle", p.err, title.clone(), detail.clone(), p.err),
         };
@@ -1326,7 +1334,7 @@ impl Workspace {
     // ---------------------------------------------------------------- navigator
 
     fn navigator(&self, p: &Palette, cx: &mut Context<Self>) -> impl IntoElement {
-        let tabs = [("files", Some(Nav::Files)), ("search", None), ("branch", None), ("phone", Some(Nav::Devices)), ("display", Some(Nav::Screen)), ("download", None)];
+        let tabs = [("files", Some(Nav::Files)), ("search", None), ("branch", None), ("phone", Some(Nav::Devices)), ("download", None)];
         div()
             .w(px(260.))
             .flex_none()
@@ -1352,7 +1360,7 @@ impl Workspace {
                     .justify_center()
                     .rounded(px(8.))
                     .when(on, |d| d.bg(p.ctl))
-                    .when_some(nav, |d, nav| d.on_click(cx.listener(move |w, _, window, cx| w.set_nav(nav, window, cx))))
+                    .when_some(nav, |d, nav| d.on_click(cx.listener(move |w, _, _, cx| w.set_nav(nav, cx))))
                     .when(sdk, |d| {
                         d.on_click(cx.listener(|w, _, _, cx| {
                             if w.sdk.open {
@@ -1371,7 +1379,6 @@ impl Workspace {
                     .flex_1()
                     .into_any_element(),
                 Nav::Devices => self.device_manager(p, cx).into_any_element(),
-                Nav::Screen => self.running_devices(p, cx).into_any_element(),
             })
             .child(
                 div()
@@ -1928,7 +1935,8 @@ impl Render for Workspace {
                             .gap(px(10.))
                             .map(|d| if self.sdk.open { d.child(self.sdk_manager(&p, cx)) } else { d.children(editor) })
                             .child(self.console(&p, cx)),
-                    ),
+                    )
+                    .when(self.right_open, |d| d.child(self.right_panel(&p, cx))),
             )
             .child(self.footer(&p))
             .children(self.licence_dialog(&p, cx))
@@ -2029,10 +2037,16 @@ fn problem_place(p: &Problem, root: Option<&Path>) -> String {
     format!("{at}: {} [{}]", p.message, p.source)
 }
 
-fn device_label(d: &Device) -> String {
-    match (&d.model, d.api) {
-        (Some(m), Some(api)) => format!("{}, API {api}", m.replace('_', " ")),
-        (Some(m), None) => m.replace('_', " "),
+/// An emulator by its AVD's display name (matched by serial, else by `adb emu avd name`), any
+/// other device by its model; then the API level.
+fn device_label(d: &Device, avds: &[AvdRow]) -> String {
+    let avd = avds
+        .iter()
+        .find(|r| r.serial.as_ref() == Some(&d.serial) || (d.avd.is_some() && d.avd.as_ref() == Some(&r.avd.name)))
+        .map(|r| r.avd.display_name.clone().unwrap_or_else(|| r.avd.name.replace('_', " ")));
+    match (avd.or_else(|| d.model.as_ref().map(|m| m.replace('_', " "))), d.api) {
+        (Some(n), Some(api)) => format!("{n}, API {api}"),
+        (Some(n), None) => n,
         _ => d.serial.clone(),
     }
 }
@@ -2081,6 +2095,29 @@ fn clock(epoch_ms: u64) -> String {
 mod tests {
     use super::*;
     use kiln_android::logcat::Entry;
+
+    #[test]
+    fn device_names() {
+        let dev = |serial: &str, model: Option<&str>, avd: Option<&str>| Device {
+            serial: serial.into(),
+            state: "device".into(),
+            model: model.map(Into::into),
+            api: Some(35),
+            abi: None,
+            avd: avd.map(Into::into),
+        };
+        let row = |name: &str, display: Option<&str>, serial: Option<&str>| AvdRow {
+            avd: kiln_android::emulator::Avd { name: name.into(), display_name: display.map(Into::into), ..Default::default() },
+            serial: serial.map(Into::into),
+            ours: false,
+        };
+        let avds = [row("Test_Phone", Some("Test Phone"), Some("emulator-5556")), row("Other_Tablet", None, None)];
+        let model = Some("sdk_gphone64_arm64");
+        assert_eq!(device_label(&dev("emulator-5556", model, None), &avds), "Test Phone, API 35");
+        assert_eq!(device_label(&dev("emulator-5558", model, Some("Other_Tablet")), &avds), "Other Tablet, API 35");
+        assert_eq!(device_label(&dev("emulator-5560", model, None), &avds), "sdk gphone64 arm64, API 35");
+        assert_eq!(device_label(&dev("R5CT1", None, None), &[]), "R5CT1");
+    }
 
     #[gpui::test]
     fn editor_typing_and_save(cx: &mut gpui::TestAppContext) {

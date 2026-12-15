@@ -84,6 +84,14 @@ pub fn plan(op: Op, packages: &[String], root: &Path, ide_sdk: &Path, path_var: 
     Ok(Planned { op, program, args })
 }
 
+/// A banner's one short line and the detail under it: split at the first ": ".
+pub fn headline(text: &str) -> (&str, Option<&str>) {
+    match text.split_once(": ") {
+        Some((h, d)) => (h, Some(d)),
+        None => (text, None),
+    }
+}
+
 fn shell_line(program: &Path, args: &[String]) -> String {
     std::iter::once(program.display().to_string())
         .chain(args.iter().cloned())
@@ -201,12 +209,9 @@ impl Workspace {
             div().id(id).h(px(24.)).px(px(12.)).flex().flex_none().items_center().rounded(px(6.)).bg(p.ctl).text_size(px(12.)).whitespace_nowrap().child(label)
         };
         let busy = self.sdk.running.is_some() || self.sdk.confirm.is_some();
-        // One short line; the detail (after the first ": ") goes under it in small type.
         let banner = |text: String, ic: &'static str, color, bg| {
-            let (head, detail) = match text.split_once(": ") {
-                Some((h, d)) => (h.to_string(), Some(d.to_string())),
-                None => (text, None),
-            };
+            let (head, detail) = headline(&text);
+            let (head, detail) = (head.to_string(), detail.map(str::to_string));
             div()
                 .p(px(10.))
                 .flex()
@@ -271,7 +276,7 @@ impl Workspace {
                 .border_b_1()
                 .border_color(p.hair)
                 .child(div().flex_1().min_w(px(0.)).truncate().child(r.name.clone()))
-                .child(div().w(px(260.)).flex_none().truncate().font_family(MONO_FONT).text_size(px(11.)).text_color(p.muted).child(r.path.clone()))
+                .child(div().flex_1().min_w(px(0.)).max_w(px(260.)).truncate().font_family(MONO_FONT).text_size(px(11.)).text_color(p.muted).child(r.path.clone()))
                 .child(div().w(px(70.)).flex_none().text_color(p.muted).child(r.version.clone()))
                 .child(div().w(px(64.)).flex_none().text_size(px(11.)).text_color(p.git).when(r.obsolete, |d| d.child("Obsolete")))
                 // Quieter than a button: a red text action; it still only plans the command.
@@ -470,5 +475,11 @@ mod tests {
         assert!(plan(Op::Update, &[], &root, &ide, path).is_err());
         assert_eq!(plan(Op::Uninstall, &["tools".into()], &root, &ide, path).unwrap().args[0], "--no-metrics");
         std::fs::remove_dir_all(&tmp).unwrap();
+    }
+
+    #[test]
+    fn banner_headline() {
+        assert_eq!(headline("cmdline-tools 19.0 is older than this SDK: x uses SDK XML 04. Update it."), ("cmdline-tools 19.0 is older than this SDK", Some("x uses SDK XML 04. Update it.")));
+        assert_eq!(headline("No sdkmanager"), ("No sdkmanager", None));
     }
 }

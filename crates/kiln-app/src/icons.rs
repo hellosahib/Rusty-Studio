@@ -12,6 +12,7 @@ const ICONS: &[(&str, f32, &str)] = &[
     ("phone", 1.6, r#"<rect x="7" y="3" width="10" height="18" rx="2.5"/><path d="M11 18h2"/>"#),
     ("sparkle", 1.6, r#"<path d="M12 4l1.8 4.6 4.7 1.9-4.7 1.9L12 17l-1.8-4.6-4.7-1.9 4.7-1.9z"/>"#),
     ("play", 1.6, r##"<path d="M8 5.5v13l10.5-6.5z" fill="#000" stroke="none"/>"##),
+    ("pause", 1.6, r##"<rect x="7" y="5.5" width="3.5" height="13" rx="1" fill="#000" stroke="none"/><rect x="13.5" y="5.5" width="3.5" height="13" rx="1" fill="#000" stroke="none"/>"##),
     ("stop", 1.6, r##"<rect x="6.5" y="6.5" width="11" height="11" rx="2" fill="#000" stroke="none"/>"##),
     ("sidebar", 1.6, r#"<rect x="3.5" y="5" width="17" height="14" rx="2.5"/><path d="M9.5 5v14"/>"#),
     ("inspector", 1.6, r#"<rect x="3.5" y="5" width="17" height="14" rx="2.5"/><path d="M14.5 5v14"/>"#),

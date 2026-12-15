@@ -14,8 +14,8 @@ use crate::theme::Palette;
 
 /// Running Devices pulls `screencap` frames at this rate (~3.8 fps measured on the emulator).
 const FPS: f64 = 4.0;
-/// The screen view's width in the navigator.
-const VIEW_W: f32 = 236.;
+/// The screen view's width in the right panel (340 px less its padding and border).
+const VIEW_W: f32 = 314.;
 
 /// The device pixel under `click`, for a view at `view` showing a `dev` sized screen.
 pub fn to_device(click: Point<Pixels>, view: Bounds<Pixels>, dev: (u32, u32)) -> Option<(i32, i32)> {
@@ -57,18 +57,50 @@ pub fn print_avds(rows: &[AvdRow]) {
 }
 
 impl Workspace {
-    pub(super) fn set_nav(&mut self, nav: Nav, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn set_nav(&mut self, nav: Nav, cx: &mut Context<Self>) {
         self.nav = nav;
-        match nav {
-            Nav::Devices => {
-                self.services.avds();
-                self.services.devices();
-                self.stop_frames(window);
-            }
-            Nav::Screen => self.start_frames(),
-            Nav::Files => self.stop_frames(window),
+        if nav == Nav::Devices {
+            self.services.avds();
+            self.services.devices();
         }
         cx.notify();
+    }
+
+    pub(super) fn toggle_sidebar(&mut self, cx: &mut Context<Self>) {
+        self.nav_open = !self.nav_open;
+        cx.notify();
+    }
+
+    /// The right-hand panel holds Running Devices; frames flow only while it is open.
+    pub(super) fn toggle_right(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.right_open = !self.right_open;
+        if self.right_open {
+            self.start_frames();
+        } else {
+            self.stop_frames(window);
+        }
+        cx.notify();
+    }
+
+    /// The board's right panel (ApplePreview's aside): 340 px, glass, scrolls when the screen
+    /// is taller than the window.
+    pub(super) fn right_panel(&self, p: &Palette, cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .id("right-panel")
+            .w(px(340.))
+            .flex_none()
+            .overflow_y_scroll()
+            .flex()
+            .flex_col()
+            .gap(px(12.))
+            .p(px(12.))
+            .bg(p.glass)
+            .border_1()
+            .border_color(p.hair)
+            .rounded(px(16.))
+            .shadow(p.shadow())
+            .child(div().text_size(px(13.)).font_weight(FontWeight::SEMIBOLD).child("Running Devices"))
+            .child(self.running_devices(p, cx))
     }
 
     /// Frames flow only while Running Devices is the visible tab.
@@ -123,7 +155,7 @@ impl Workspace {
                 .px(px(8.))
                 .py(px(5.))
                 .rounded(px(7.))
-                .child(div().flex().items_center().gap(px(6.)).child(icon("phone", 14., if on { p.ok } else { p.muted })).child(device_label(d)))
+                .child(div().flex().items_center().gap(px(6.)).child(icon("phone", 14., if on { p.ok } else { p.muted })).child(device_label(d, &self.avds)))
                 .child(div().pl(px(20.)).text_size(px(11.)).text_color(p.muted).child(format!(
                     "{} · {}{}",
                     d.serial,
@@ -187,7 +219,7 @@ impl Workspace {
             return div().p(px(8.)).text_size(px(13.)).text_color(p.muted).child("No device connected").into_any_element();
         };
         let serial = device.serial.clone();
-        let label = device_label(device);
+        let label = device_label(device, &self.avds);
         let bounds = self.screen_bounds.clone();
         let screen = self.screen.as_ref().map(|(image, w, h)| {
             let view_h = VIEW_W * *h as f32 / (*w).max(1) as f32;
@@ -218,7 +250,15 @@ impl Workspace {
             .items_center()
             .gap(px(8.))
             .text_size(px(12.))
-            .child(div().flex().w_full().px(px(6.)).text_color(p.muted).child(label).child(div().ml_auto().children(fps)))
+            .child(
+                div()
+                    .flex()
+                    .w_full()
+                    .gap(px(8.))
+                    .text_color(p.muted)
+                    .child(div().flex_1().min_w(px(0.)).truncate().child(label))
+                    .child(div().flex_none().children(fps)),
+            )
             .child(match screen {
                 Some(s) => s.into_any_element(),
                 None => div().h(px(200.)).flex().items_center().text_color(p.muted).child("Waiting for the first frame…").into_any_element(),
