@@ -159,15 +159,20 @@ a line containing the text arrives, so scripts and tests terminate.
   filters and clickable stack frames, and Running Devices: `screencap` frames (about 3.9 fps)
   with click-to-tap, plus a button that opens `android --no-metrics device hub`. Frames pause
   when the panel is hidden.
-- SDK Manager panel: installed packages, the outdated cmdline-tools warning, and install, update
-  and uninstall that show the exact command and run only after a click; each licence is a dialog.
+- SDK Manager pane (in the editor area): installed packages, the outdated cmdline-tools warning,
+  Install, Update All and a secondary Uninstall that show the exact command and run only after a
+  click; each licence is a dialog.
+- Running Devices lives in the 340 px right panel (⌥⌘0); frames flow only while it is open.
+  Devices are named by AVD display name. Menus: Kiln, File, Edit (Undo, Redo, Cut, Copy, Paste,
+  Select All), View, Product, Debug, Tools, Window, Help.
 - Debugger: gutter breakpoints (state from `kiln_debug::Session::breakpoints`), a Debug pane with
   threads, frames and locals, Resume F9, Step Over F8, Into F7, Out ⇧F8; detach before the forward
   is removed.
 - `--project <path>` opens a project; `--run` builds and runs on start, and `--build`,
   `--build-aab`, `--test`, `--lint`, `--sync`, `--avds`, `--frames <n>`, `--complete f:l:c`,
   `--logcat-filter`, `--debug --break F:l [--step k] --expect-hit`, `--sdk-list`, `--sdk-root`,
-  `--sdk-install`, `--sdk-uninstall` and `--nav files|devices|screen|sdk` drive the same code
+  `--sdk-install`, `--sdk-uninstall`, `--nav files|devices|screen|sdk` (screen opens the right
+  panel, sdk the pane) and `--appearance light|dark` drive the same code
   paths for scripted checks. The app also starts the MCP
   HTTP server.
 - Work runs on background threads; the UI thread only drains channels.
