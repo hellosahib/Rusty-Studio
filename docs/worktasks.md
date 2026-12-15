@@ -49,6 +49,11 @@ G2 passed (34% less family footprint at 5 projects with the cap; report "G2, man
 agent's report); brief: [briefs/compose-preview.md](briefs/compose-preview.md). The lead reviews and
 merges; then the review session checks it on screen.
 
+**Memory levers MVP** (owner: "Give all 5 to an agent, do an MVP and see how much we can save
+without affecting functionality or usability of the app"), by a second slice agent in its own
+worktree; brief: [briefs/memory-levers.md](briefs/memory-levers.md). It measures only when no
+other agent's processes run.
+
 ### If a slice agent is gone
 
 For whatever slice is in flight, with its worktree `<wt>` and agent id `<id>`:
