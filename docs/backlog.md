@@ -80,9 +80,10 @@ holds the open items in detail.
   template) and Compose `Text` first when imported (ec69a49). Before the first sync it has
   android.jar only. Not seen on screen yet.
 - The "kotlin-lsp never settles" loop seen with a trace was the trace itself: a `KILN_LSP_TRACE`
-  file inside the project is a write per message, which kotlin-lsp re-indexes (10,067 Indexing
-  runs in 4 minutes, no diagnostics; 3 runs and diagnostics at 16 s with the trace elsewhere).
-  Keep traces and `--stderr` outside the project.
+  file inside the project, or beside it in its parent folder, is a write per message, which
+  kotlin-lsp re-indexes (inside: 10,067 Indexing runs in 4 minutes; beside: 2,252 in 2 minutes;
+  no diagnostics either way). With the trace in a folder that is neither, diagnostics at 16 s.
+  Keep traces and `--stderr` out of both.
 - `rusty deps` on AGP 9 is untried (no AGP 9 in the Gradle cache): the dump reads the v2 model by
   getter name (`getKey`, `getDependencies`, `getLibraryInfo`, …).
 - File > Save is disabled while the app is in the background, so ⌘S sent to a background

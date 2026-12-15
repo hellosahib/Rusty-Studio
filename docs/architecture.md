@@ -305,9 +305,10 @@ a line containing the text arrives, so scripts and tests terminate.
   terminal plus the shell; `seq 1 100000` in ~0.2–0.3 s.
 - Debugging a language server: `KILN_LSP_TRACE=<file>` (in the app's or the CLI's environment)
   appends every JSON-RPC message sent (`>`) and received (`<`) to that file. It holds source
-  text, so it is opt-in only. Put it outside the project: kotlin-lsp watches the workspace and
-  re-indexes on every write there, and each run's progress messages are written again (10,067
-  Indexing runs in 4 minutes and no diagnostics, against 3 runs and diagnostics at 16 s).
+  text, so it is opt-in only. Put it outside the project and its parent folder: kotlin-lsp
+  re-indexes on every write in either, and each run's progress messages are written again
+  (inside: 10,067 Indexing runs in 4 minutes; beside the project: 2,252 in 2 minutes; neither
+  with diagnostics. In a folder that is neither: diagnostics at 16 s).
 - Git (`kiln-git`, `workspace/git.rs`, `editor/git.rs`): in the app, git and its hooks run with the
   login-shell environment kiln-android captures for Gradle (one owner; gpg, node or ktlint from
   Homebrew work in hooks), and `git` is found on that PATH (else /usr/bin/git); one
