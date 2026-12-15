@@ -244,6 +244,27 @@ impl Services {
         });
     }
 
+    /// The Gradle daemon this project's latest build or sync ran on (0: none yet).
+    pub fn daemon_pid(&self) -> u32 {
+        self.daemon.load(Ordering::Relaxed)
+    }
+
+    /// The project closed: stop its Gradle daemon by pid, unless another open project's builds
+    /// run on it too (`busy`). Only a daemon in Kiln's ledger; off the UI thread.
+    pub fn stop_daemon(&self, busy: &[u32]) {
+        let (Some(ctx), None) = (self.ctx.clone(), self.mock) else { return };
+        let pid = self.daemon_pid();
+        if pid == 0 || busy.contains(&pid) {
+            return;
+        }
+        thread::spawn(move || {
+            if ctx.sup.entries().iter().any(|e| e.pid == pid && e.kind == Kind::GradleDaemon) {
+                let gone = ctx.sup.stop(pid, kiln_proc::TERM_LADDER);
+                eprintln!("kiln-app: Gradle daemon pid {pid} {}", if gone { "stopped" } else { "STILL RUNNING" });
+            }
+        });
+    }
+
     pub fn devices(&self) {
         let tx = self.tx.clone();
         match (self.mock, &self.ctx) {

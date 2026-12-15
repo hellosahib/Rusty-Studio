@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use gpui::{App, Context, Entity, Focusable, FontWeight, PathPromptOptions, SharedString, Subscription, Window, actions, div, prelude::*, px};
 use kiln_android::newproject::{self, COMPILE_SDK, MIN_SDK_FLOOR, Spec, Template};
 
-use super::{Workspace, pill};
+use super::{Auto, Workspace, pill};
 use crate::icons::icon;
 use crate::input::LineInput;
 use crate::services::Job;
@@ -230,8 +230,8 @@ impl Workspace {
                 self.new_sheet = None;
                 // Open it, then sync (start_auto runs the job once the project is open). Pinned
                 // versions resolve from the local cache with no network request.
-                self.auto.job = Some(Job::Sync);
-                self.open_project(&spec.dir, window, cx);
+                let auto = Auto { job: Some(Job::Sync), ..Default::default() };
+                self.open_or_focus(&spec.dir, auto, window, cx);
                 true
             }
             Err(e) => {

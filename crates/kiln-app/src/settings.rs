@@ -80,6 +80,11 @@ impl Settings {
 
 /// `~/Library/Application Support/Kiln`.
 pub fn support_dir() -> PathBuf {
+    // `KILN_SUPPORT_DIR`: a Kiln of its own (settings, recent, windows, kiln.sock), for checks
+    // that must not hand off to, or be found by, the user's running Kiln.
+    if let Some(d) = std::env::var_os("KILN_SUPPORT_DIR") {
+        return PathBuf::from(d);
+    }
     PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join("Library/Application Support/Kiln")
 }
 

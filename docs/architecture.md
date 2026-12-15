@@ -59,8 +59,10 @@ runtime on one thread per Running Devices stream, behind std types (D2 exception
   while Rusty Studio is on screen. The app (`kiln-app/src/instance.rs`) acquires on a plain launch (only
   `--project`, `--nav`, `--appearance`); a second plain launch hands over its `--project` (or
   pings) and exits 0, and `rusty <path>` / `rusty open <path>` do the same from the CLI ("no Rusty Studio
-  running", exit 1, without an app). The window opens the folder through the unsaved-changes
-  dialog and comes to the front. Scripted runs (any other flag) stay out of it, so checks can run
+  running", exit 1, without an app). The project's window comes to the front, or a new window
+  opens for it (the start screen's window is reused); nothing open is replaced. A forwarded MCP
+  call goes to the window whose project is the call's `--project` (`instance::FORWARD`, one
+  entry per open project); a project with no window gets the "not open" refusal above. Scripted runs (any other flag) stay out of it, so checks can run
   beside a user's Rusty Studio.
 - Gradle daemons leave gradlew's process group. The init script prints `KILN-DAEMON <pid>`; when
   the same build printed "Starting a Gradle Daemon", Rusty Studio adopts that pid. A Kotlin compile daemon
@@ -212,7 +214,35 @@ a line containing the text arrives, so scripts and tests terminate.
 
 ## App (`kiln-app`)
 
-- gpui 0.3.0 with `runtime_shaders`. One window that matches `reference/design/Main.dc.html`
+- Many projects, one process (spec "Many projects open at once"): one window per project, each a
+  `Workspace` with its own editor, services, `Ctx` (and `Supervisor` handle on the shared
+  ledger), MCP server, language servers, index child, logcat stream and terminal. Shared by all
+  windows: adb and the device list, emulators, Gradle daemons (Gradle reuses compatible ones),
+  the login environment capture, settings, theme and the server caches.
+  - Opening (File › Open…, Open Recent, the start screen, New Project, `rusty <path>`) focuses the
+    project's window if it has one, else opens it in the start screen's window, else in a new
+    window (`lifecycle::open_or_focus`). The window's title is the project's folder, so macOS's
+    Window menu lists the projects; switching starts nothing.
+  - Closing a project window (⌘W, the red button) asks about its unsaved files, then stops that
+    project's children by pid: language servers, index child, logcat, terminal, MCP server, and
+    the Gradle daemon its builds ran on unless another open window's builds ran on the same
+    one. Other windows are untouched. The last project window goes back to the start screen
+    (as Xcode); closing the start screen quits. ⌘Q asks each window with unsaved files in turn.
+  - Every window's `Supervisor` has the same owner (the process), so `Supervisor::shutdown`
+    would stop every window's children: per-window close stops pids only, and the sweep runs at
+    quit only, in the future each window's `on_app_quit` returns. gpui runs every quit callback
+    before polling any future, so each window's index saves its cache and its servers stop
+    before the sweep's SIGTERM.
+  - Language servers: one set per project with D12's live cap (awaiting the owner): only the
+    focused window starts servers, at most the focused window and the one focused before it keep
+    theirs (LRU, `lsp::evict`), and a background window's servers stop after 2 unused minutes.
+    Focusing a window again restarts its visible tab's server.
+  - Session: `windows.json` in the support folder lists the projects open at quit; a plain launch
+    without `--project` reopens them all. `KILN_SUPPORT_DIR` moves the support folder (settings,
+    recent, windows, kiln.sock) so a check can run its own Rusty Studio beside the user's.
+  - Footer chips per window: its servers, index and Gradle daemon; emulators and logcat are
+    marked shared (the ledger does not record which window started a logcat).
+- gpui 0.3.0 with `runtime_shaders`. Each window matches `reference/design/Main.dc.html`
   (Apple style; palette in `apple_states.py` `APPLE`).
   - Toolbar: traffic lights, sidebar toggle, Run/Stop capsule, the module and device picker, a
     status capsule ("Build Succeeded · 0.70 s"), and the branch.
@@ -240,8 +270,7 @@ a line containing the text arrives, so scripts and tests terminate.
   build: 2.4 s cold, 0.38 s warm). A re-open in the same child keeps both tables alive for a
   moment (10k files: 30 → 52 MB RSS, then flat). Stopped on project switch or close (the editor's
   hub drops: `shutdown`, the cache is saved, the ledger entry goes) and on quit before the
-  language servers, whose `sup.shutdown` would SIGTERM it (the child saves only on `shutdown` or
-  EOF).
+  supervisor's sweep, which would SIGTERM it (the child saves only on `shutdown` or EOF).
   - Completion: while the file's server is not Ready or doesn't have the buffer yet, the popup
     asks the index `complete {prefix}` (not after a `.`: no members by receiver type), on every
     keystroke since it matches camel humps; marked `index`. A Ready server's list is used alone.
