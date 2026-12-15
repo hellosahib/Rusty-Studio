@@ -245,6 +245,11 @@ impl Lsp {
         self.slots[ix(s)].pid
     }
 
+    /// `path` is open in its server (didOpen sent).
+    pub fn attached(&self, path: &Path) -> bool {
+        self.docs.contains_key(path)
+    }
+
     fn running(&self, s: Server) -> bool {
         self.slots[ix(s)].tx.is_some()
     }

@@ -223,6 +223,9 @@ impl Workspace {
             Msg::Polled(Ok((repo, status, hunks))) => {
                 let g = &mut self.git;
                 g.polling = false;
+                // Files came, went or changed (a branch switch, a checkout in the terminal): the
+                // index re-reads the project. Not on the first poll, while it is being built.
+                let moved = g.status.is_some() && g.status.as_ref() != Some(&status);
                 if g.status.as_ref() != Some(&status) {
                     g.marks = marks(&repo.top, &status.files);
                     self.branch = Some(branch_label(&status));
@@ -230,6 +233,9 @@ impl Workspace {
                     cx.notify();
                 }
                 (g.repo, g.problem) = (Some(repo), None);
+                if moved {
+                    self.refresh_index(cx);
+                }
                 if let (Some(ed), Some(h)) = (&self.editor, hunks) {
                     ed.update(cx, |ed, cx| {
                         if ed.git_hunks.as_ref() != Some(&h) {

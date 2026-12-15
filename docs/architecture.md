@@ -220,7 +220,33 @@ a line containing the text arrives, so scripts and tests terminate.
   - Console: a segmented Logcat / Build / Problems.
   - Footer: branch, problem count, launch time, and memory chips: this project's Gradle daemon
     (the KILN-DAEMON pid of its latest sync or build; other Kiln daemons, Kotlin included, in
-    the tooltip), the emulator, and logcat.
+    the tooltip), the emulator, logcat, the language servers and the index ("Indexing…" while
+    its first open runs, then "index · N MB", its footprint).
+- Symbol index in the app (`index.rs`, `editor/intel.rs`, `editor/symbols.rs`): one
+  `kiln index serve` child per open project (`kiln` beside `kiln-app`, else on PATH), started
+  once the environment is in (`Ev::Opened`) and only while settings.json `index_enabled` (default
+  true). A worker thread owns `serve::Client`; each request answers on its own channel that the
+  editor polls on its tick, so the UI never waits. It is fed `changed` on save and re-sends
+  `project` (a warm re-open: unchanged files and jars come from the cache) when the window comes
+  back to the front, when Git status changes after the first poll (a branch switch, a checkout in
+  the terminal) and after a successful sync (new jars). After a `project` the child is restarted
+  once when its RSS is over 64 MB, unless it is a fresh child whose open was already warm: a cold
+  10k-file index leaves it at ~90 MB RSS and the restarted child opens warm at ~30 MB (debug
+  build: 2.4 s cold, 0.38 s warm). A re-open in the same child keeps both tables alive for a
+  moment (10k files: 30 → 52 MB RSS, then flat). Stopped on project switch or close (the editor's
+  hub drops: `shutdown`, the cache is saved, the ledger entry goes) and on quit before the
+  language servers, whose `sup.shutdown` would SIGTERM it (the child saves only on `shutdown` or
+  EOF).
+  - Completion: while the file's server is not Ready or doesn't have the buffer yet, the popup
+    asks the index `complete {prefix}` (not after a `.`: no members by receiver type), on every
+    keystroke since it matches camel humps; marked `index`. A Ready server's list is used alone.
+  - Go to Definition (F12, ⌘-click): the server when Ready, else the index `definition` with the
+    unsaved text; the index also answers when the server finds nothing or times out. A jar
+    answer opens nothing and shows its FQN and signature (never decompiled). Columns: the index
+    uses bytes, the editor chars.
+  - ⇧⌘O lists `outline {file}` (filtered as you type), ⌘T asks `symbols {query}`; Enter or a click
+    opens the symbol. The breadcrumb keeps the live tree-sitter scope (it follows unsaved edits;
+    the outline is the saved file's).
 - The right panel stays closed (reserved for previews).
 - States from the design: building (progress in the capsule, Stop active), failed (Problems
   badge), no device, and welcome.

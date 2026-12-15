@@ -5,6 +5,7 @@ mod debugger;
 mod editor;
 mod highlight;
 mod icons;
+mod index;
 mod input;
 mod instance;
 mod journal;
@@ -291,6 +292,8 @@ fn main() {
             KeyBinding::new("cmd-shift-f", FindInProject, None),
             // ⌘F from outside the editor (the sidebar search); the editor binds its own.
             KeyBinding::new("cmd-f", editor::Find, Some("Workspace")),
+            KeyBinding::new("cmd-shift-o", editor::GoToSymbolInFile, Some("Workspace")),
+            KeyBinding::new("cmd-t", editor::GoToSymbol, Some("Workspace")),
         ]);
         cx.on_action(|_: &Hide, cx| cx.hide());
         cx.set_menus(menus(&recent::load(&recent::path())));
@@ -361,6 +364,10 @@ fn menus(recent: &[PathBuf]) -> Vec<Menu> {
             MenuItem::action("Find Next", editor::FindNext),
             MenuItem::action("Find Previous", editor::FindPrevious),
             MenuItem::action("Find in Project…", FindInProject),
+            MenuItem::separator(),
+            MenuItem::action("Go to Symbol in File…", editor::GoToSymbolInFile),
+            MenuItem::action("Go to Symbol in Project…", editor::GoToSymbol),
+            MenuItem::action("Go to Definition", editor::GoToDefinition),
             MenuItem::separator(),
             MenuItem::action("Add Next Occurrence", editor::SelectNext),
             MenuItem::action("Add Cursor Above", editor::AddCursorAbove),

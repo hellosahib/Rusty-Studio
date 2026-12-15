@@ -34,6 +34,7 @@ impl Workspace {
             t.update(cx, |t, cx| t.set_prefs(s.font_size, s.terminal_scrollback, s.terminal_option_as_meta, cx));
         }
         cx.set_global::<Settings>(s);
+        self.sync_index(cx);
         cx.notify();
     }
 

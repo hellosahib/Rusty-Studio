@@ -110,6 +110,12 @@ target/Kiln.app/Contents/MacOS/kiln-app --project fixtures/hello
   console takes a filter query.
 - `--build`, `--build-aab`, `--test <:m>`, `--lint`, `--sync`, `--avds` and `--frames <n>` run
   one action and quit with 0 on success, for scripted checks.
+- Kotlin and Java: Kiln's symbol index answers at once, before (or without) a language server:
+  name completion (⌃Space, or as you type), Go to Definition (F12), Go to Symbol in File (⇧⌘O)
+  and Go to Symbol in Project (⌘T). Its answers are marked `index`. A library symbol has no
+  source to open, so Kiln shows its name and signature instead.
+- `--complete <file>:<line>:<col>` prints the completions there and quits: XML from the schema,
+  `.kt` and `.java` from the index.
 
 The app also starts the MCP server on a random loopback port.
 
@@ -130,6 +136,7 @@ shows the error in the footer. JSON has no comments, so the keys are listed here
 | `autosave` | `false` | Save every changed file when the Kiln window loses focus. |
 | `terminal_scrollback` | `5000` | Lines the terminal keeps above the screen, 100 to 100,000. |
 | `terminal_option_as_meta` | `false` | ⌥ sends ESC + the key in the terminal (Meta) instead of the character macOS composes. |
+| `index_enabled` | `true` | Run Kiln's symbol index for the open project (completion and Go to Definition before a language server is ready, ⇧⌘O and ⌘T). |
 
 Unknown keys are ignored. Kiln › Import Theme… (or `kiln-app --import-theme <file.json>`) reads a
 VS Code colour theme, comments and trailing commas included. Kiln takes the editor background,

@@ -29,6 +29,8 @@ pub struct Settings {
     pub terminal_scrollback: usize,
     /// ⌥ sends ESC + the key in the terminal (Meta), instead of the character macOS composes.
     pub terminal_option_as_meta: bool,
+    /// Run the symbol index (`kiln index serve`) for the open project.
+    pub index_enabled: bool,
 }
 
 impl Default for Settings {
@@ -42,6 +44,7 @@ impl Default for Settings {
             autosave: false,
             terminal_scrollback: 5000,
             terminal_option_as_meta: false,
+            index_enabled: true,
         }
     }
 }

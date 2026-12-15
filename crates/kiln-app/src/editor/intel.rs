@@ -1,14 +1,17 @@
 //! Language-server features in the editor: diagnostics squiggles, hover, completion and go to
-//! definition, over [`crate::lsp::Lsp`]. Replies arrive on the workspace's tick ([`Editor::lsp_tick`]);
-//! nothing here waits on a server.
+//! definition, over [`crate::lsp::Lsp`], with the symbol index ([`crate::index`]) answering
+//! completion and definition while the file's server isn't ready (and definition when the server
+//! finds nothing). Replies arrive on the workspace's tick ([`Editor::lsp_tick`]); nothing here
+//! waits on a server or the index.
 
 use std::ops::Range;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{Receiver, TryRecvError};
 use std::time::{Duration, Instant};
 
 use gpui::{Context, Pixels, StyledText, TextRun, Window, anchored, deferred, div, font, point, prelude::*, px};
 use kiln_lsp::{CompletionItem, Diagnostic};
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use super::Editor;
 use crate::highlight::Lang;
@@ -232,9 +235,128 @@ pub fn squiggle(d: &Diagnostic, ix: usize, text: &str) -> Option<(usize, usize)>
     Some((a, b.max(a + 1)))
 }
 
+/// An index request in flight, as [`crate::lsp::Req`].
+pub struct IndexReq {
+    ask: Ask,
+    path: PathBuf,
+    at: (usize, usize),
+    version: u64,
+    rx: Receiver<crate::index::Reply>,
+}
+
 impl Editor {
     fn lsp_lang(&self) -> bool {
-        self.lsp.is_some() && self.tabs.get(self.active).is_some_and(|t| matches!(t.lang, Some(Lang::Kotlin | Lang::Java)))
+        (self.lsp.is_some() || self.index.is_some()) && self.tabs.get(self.active).is_some_and(|t| matches!(t.lang, Some(Lang::Kotlin | Lang::Java)))
+    }
+
+    /// The active file's language server can't answer yet (or there is none): the index does.
+    fn index_first(&self) -> bool {
+        let Some(t) = self.tabs.get(self.active) else { return true };
+        let Some(lsp) = &self.lsp else { return true };
+        let state = crate::lsp::server_for(&t.buf.path, lsp.model.as_ref()).and_then(|s| lsp.state(s));
+        crate::index::use_index(state, lsp.attached(&t.buf.path))
+    }
+
+    /// An explicit request (⌃Space, F12, ⌘-click): attach the buffer's server, starting it if
+    /// need be, whoever answers this one.
+    fn attach(&mut self) {
+        let Some(lsp) = self.lsp.as_mut() else { return };
+        if let Some(t) = self.tabs.get(self.active) {
+            lsp.want(&t.buf.path);
+        }
+        lsp.sync(self.tabs.iter_mut().map(|t| &mut t.buf));
+    }
+
+    /// Ask the index at `at` in the active buffer: completion of the identifier before it (none
+    /// after a `.`: the index has no members by receiver type), or the definition under it,
+    /// with the unsaved text. False when it can't be asked.
+    fn index_ask(&mut self, ask: Ask, at: (usize, usize)) -> bool {
+        let (Some(ix), Some(t)) = (&self.index, self.tabs.get(self.active)) else { return false };
+        if !matches!(t.lang, Some(Lang::Kotlin | Lang::Java)) {
+            return false;
+        }
+        let line = t.buf.line_text(at.0);
+        let rx = match ask {
+            Ask::Completion => {
+                let n = prefix_len(&line, at.1);
+                if n == 0 {
+                    return false;
+                }
+                let prefix: String = line.chars().skip(at.1 - n).take(n).collect();
+                ix.call("complete", json!({ "prefix": prefix, "limit": 50 }))
+            }
+            Ask::Definition => {
+                // The cursor just after a name (F12 at a word's end) means that name.
+                let ident = |c: Option<char>| c.is_some_and(|c| c.is_alphanumeric() || c == '_');
+                let col = if !ident(line.chars().nth(at.1)) && at.1 > 0 && ident(line.chars().nth(at.1 - 1)) { at.1 - 1 } else { at.1 };
+                let text = t.buf.rope.to_string();
+                ix.call("definition", json!({ "file": t.buf.path, "line": at.0, "col": crate::index::byte_col(&line, col), "text": text }))
+            }
+            Ask::Hover => return false,
+        };
+        self.index_reqs.retain(|r| r.ask != ask);
+        self.index_reqs.push(IndexReq { ask, path: t.buf.path.clone(), at, version: t.buf.version, rx });
+        true
+    }
+
+    /// Completion at `at`: the server when it is ready, else the index (else a starting server).
+    fn ask_completion(&mut self, at: (usize, usize)) -> bool {
+        if self.index_first() { self.index_ask(Ask::Completion, at) || self.lsp_ask(Ask::Completion, at, false) } else { self.lsp_ask(Ask::Completion, at, false) }
+    }
+
+    /// Open `path` with the cursor on `line` at the index's byte column (or the server's UTF-16
+    /// one).
+    pub(super) fn goto(&mut self, path: &Path, line: usize, col: impl Fn(&str) -> usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.open(path, Some((line, 0)), window, cx);
+        if let Some(t) = self.tabs.get_mut(self.active).filter(|t| t.buf.path == path) {
+            let c = col(&t.buf.line_text(line));
+            t.buf.set_cursor(line, c, false);
+        }
+    }
+
+    /// Index replies that have arrived.
+    fn index_replies(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let mut done = Vec::new();
+        self.index_reqs.retain_mut(|r| match r.rx.try_recv() {
+            Ok(v) => {
+                done.push((r.ask, r.path.clone(), r.at, r.version, v));
+                false
+            }
+            Err(TryRecvError::Disconnected) => false,
+            Err(TryRecvError::Empty) => true,
+        });
+        for (ask, path, at, version, reply) in done {
+            let v = match reply {
+                Ok(v) => v,
+                Err(e) => {
+                    eprintln!("kiln-app: index {ask:?} at {}:{}:{}: {e}", path.display(), at.0 + 1, at.1 + 1);
+                    continue;
+                }
+            };
+            let syms = crate::index::syms(&v);
+            let current = self.buf().is_some_and(|b| b.path == path && b.version == version);
+            match ask {
+                Ask::Completion if current && self.line_col() == Some(at) => {
+                    self.lsp_items = syms.iter().map(crate::index::item).collect();
+                    self.from_index = true;
+                    self.refilter();
+                }
+                Ask::Definition => match syms.first() {
+                    Some(s) => match (s.line, s.col) {
+                        (Some(line), col) => {
+                            eprintln!("kiln-app: definition from the index: {}:{}", s.path, line + 1);
+                            let col = col.unwrap_or(0);
+                            self.goto(Path::new(&s.path), line as usize, |l| crate::index::char_col(l, col), window, cx);
+                        }
+                        // A jar: Kiln never decompiles; say what it is.
+                        _ => self.note = Some(format!("{}  {} (library, no source) · index", s.fqn, s.sig)),
+                    },
+                    None => self.note = Some("No definition found".into()),
+                },
+                _ => {}
+            }
+        }
+        cx.notify();
     }
 
     /// Flush edits to the servers, then ask at `at` (char line, col) in the active buffer.
@@ -277,7 +399,13 @@ impl Editor {
         let text = b.line_text(line);
         let n = prefix_len(&text, col);
         let prefix: String = text.chars().skip(col - n).take(n).collect();
-        let items = filter(&self.lsp_items, &prefix);
+        // Index items stand until the re-ask on this keystroke answers (the index matches camel
+        // humps); after a `.` the index has nothing.
+        let items = match self.from_index {
+            true if n == 0 => Vec::new(),
+            true => self.lsp_items.clone(),
+            false => filter(&self.lsp_items, &prefix),
+        };
         self.completion = (!items.is_empty()).then_some((Completion { replace: n, items }, 0));
     }
 
@@ -297,33 +425,40 @@ impl Editor {
         }
     }
 
-    /// After a save: flush the edits, then didSave.
+    /// After a save: flush the edits, then didSave; the index reads the file again.
     pub(super) fn lsp_saved(&mut self, path: &Path) {
         if let Some(lsp) = self.lsp.as_mut() {
             lsp.sync(self.tabs.iter_mut().map(|t| &mut t.buf));
             lsp.did_save(path);
         }
+        if let Some(ix) = &self.index {
+            ix.changed(&[path]);
+        }
     }
 
-    /// ⌃Space: XML completion, or ask the language server now.
-    pub(super) fn complete_now(&mut self, cx: &mut Context<Self>) {
+    /// ⌃Space: XML completion, or ask the language server now (the index while it isn't ready).
+    pub fn complete_now(&mut self, cx: &mut Context<Self>) {
         if self.active_is_xml() {
             self.completion = self.completions().map(|c| (c, 0));
         } else if let Some(at) = self.line_col() {
             self.lsp_items.clear();
             self.complete_due = None;
-            if !self.lsp_ask(Ask::Completion, at, true) {
+            self.attach();
+            if !self.ask_completion(at) {
                 self.note = Some("No language server for this file yet".into());
             }
         }
         cx.notify();
     }
 
-    /// F12 or ⌘-click: ask for the definition at the cursor.
-    pub(super) fn definition(&mut self, cx: &mut Context<Self>) {
-        if let Some(at) = self.line_col()
-            && !self.lsp_ask(Ask::Definition, at, true)
-        {
+    /// F12 or ⌘-click: ask for the definition at the cursor: the server when it is ready, else
+    /// the index (which also answers when the server finds nothing).
+    pub fn definition(&mut self, cx: &mut Context<Self>) {
+        let Some(at) = self.line_col() else { return };
+        self.attach();
+        let first = self.index_first();
+        let asked = (first && self.index_ask(Ask::Definition, at)) || self.lsp_ask(Ask::Definition, at, false) || (!first && self.index_ask(Ask::Definition, at));
+        if !asked {
             self.note = Some("No language server for this file yet".into());
             cx.notify();
         }
@@ -345,16 +480,21 @@ impl Editor {
 
     /// Every workspace tick: send edits, ask what is due, apply replies, stop idle servers.
     pub fn lsp_tick(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(lsp) = self.lsp.as_mut() else { return };
-        lsp.sync(self.tabs.iter_mut().map(|t| &mut t.buf));
-        if lsp.tick(Instant::now()) {
+        if self.index.as_mut().is_some_and(|ix| ix.tick(Instant::now())) {
             cx.notify();
+        }
+        self.picker_poll(cx);
+        if let Some(lsp) = self.lsp.as_mut() {
+            lsp.sync(self.tabs.iter_mut().map(|t| &mut t.buf));
+            if lsp.tick(Instant::now()) {
+                cx.notify();
+            }
         }
         let now = Instant::now();
         if self.complete_due.is_some_and(|t| t <= now) {
             self.complete_due = None;
             if let Some(at) = self.line_col() {
-                self.lsp_ask(Ask::Completion, at, false);
+                self.ask_completion(at);
             }
         }
         if let Some((line, col, since)) = self.rest
@@ -363,16 +503,24 @@ impl Editor {
             self.rest = None;
             self.lsp_ask(Ask::Hover, (line, col), false);
         }
+        if !self.index_reqs.is_empty() {
+            self.index_replies(window, cx);
+        }
         let replies = self.lsp.as_mut().map(|l| l.replies()).unwrap_or_default();
         if replies.is_empty() {
             return;
         }
         for (req, reply) in replies {
             let current = self.buf().is_some_and(|b| b.path == req.path && b.version == req.version);
+            // A definition the server didn't find (or timed out on): the index tries.
+            let on_this = self.buf().is_some_and(|b| b.path == req.path);
             let v = match reply {
                 Ok(v) => v,
                 Err(e) => {
                     eprintln!("kiln-app: {:?} at {}:{}:{}: {e:#}", req.ask, req.path.display(), req.at.0 + 1, req.at.1 + 1);
+                    if req.ask == Ask::Definition && on_this {
+                        self.index_ask(Ask::Definition, req.at);
+                    }
                     continue;
                 }
             };
@@ -385,20 +533,18 @@ impl Editor {
                 Ask::Completion if current && self.line_col() == Some(req.at) => {
                     let raw = v.as_array().or_else(|| v["items"].as_array()).cloned().unwrap_or_default();
                     self.lsp_items = kiln_lsp::completion_items(&v).iter().enumerate().map(|(i, c)| lsp_item(c, raw.get(i).unwrap_or(&Value::Null))).collect();
+                    self.from_index = false;
                     self.refilter();
                 }
                 Ask::Definition => match kiln_lsp::locations(&v).first() {
                     Some(loc) => match kiln_lsp::uri_path(&loc.uri) {
                         Some(path) => {
-                            let line = loc.range.start.line as usize;
-                            self.open(&path, Some((line, 0)), window, cx);
-                            if let Some(t) = self.tabs.get_mut(self.active) {
-                                let col = char_col(&t.buf.line_text(line), loc.range.start.character);
-                                t.buf.set_cursor(line, col, false);
-                            }
+                            let utf16 = loc.range.start.character;
+                            self.goto(&path, loc.range.start.line as usize, |l| char_col(l, utf16), window, cx);
                         }
                         None => self.note = Some(format!("The definition is in a library: {}", loc.uri)),
                     },
+                    None if on_this && self.index_ask(Ask::Definition, req.at) => {}
                     None => self.note = Some("No definition found".into()),
                 },
                 _ => {}
