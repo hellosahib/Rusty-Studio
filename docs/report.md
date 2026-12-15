@@ -28,6 +28,45 @@ and a new `fixtures/multi` (two modules, free and paid flavours, a JUnit test).
 | App SDK Manager and debugger (A16, B1) | `--debug --break MainActivity.kt:20 --step over --expect-hit`, then a tap: paused in `Counter.next` with `n = 1`, step to line 21 with `m = 2`, detached, forward removed. SDK install on a temp root opened the licence dialog for `android-sdk-license`, declined, nothing installed. Uninstall through the Android CLI unpacked a 265 MB embedded install into the (temp) Android home on first use; a user's first Uninstall will do the same in `~/.android`. |
 | Install on other Macs | `scripts/dmg.sh` builds `target/Kiln-0.1.0-arm64.dmg`; it mounted, `kiln env` and the app ran from it, no `/Users/` paths in the binaries. Not tried on a second Mac; Gatekeeper rejects the ad-hoc signature, as expected. |
 
+**Language servers (P1 backend, G1).** `crates/kiln-lsp`: a stdio JSON-RPC client on std threads
+(incremental sync with UTF-16 columns, diagnostics, hover, completion, definition, timeout with
+`$/cancelRequest`, shutdown then the supervisor's stop ladder by pid), a scripted fake server, and
+hosting for jdtls and kotlin-lsp. Downloads approved by the owner in chat, each verified against the
+vendor's published SHA-256 into `~/Library/Caches/kiln/servers/` only:
+
+| Artifact | Version | URL | SHA-256 | Size |
+|---|---|---|---|---|
+| Temurin JDK (runs jdtls) | 25.0.5.1+2 | github.com/adoptium/temurin25-binaries/…/OpenJDK25U-jdk_aarch64_mac_hotspot_25.0.5.1_2.tar.gz | 248353ea41be39d5d2c1c67c7ce0ae4d1668966aacd0c5308464bc1be42f677b (Adoptium API) | 136 MB (294 MB unpacked) |
+| Eclipse jdtls | 1.64.0 | download.eclipse.org/jdtls/milestones/1.64.0/jdt-language-server-1.64.0-202612071418.tar.gz | 3621cbc4649c676873676bfde8bcf07bf3ed08da19e04bd98ab8aff5debdf6fd (`.sha256` beside it) | 48 MB (52 MB) |
+| JetBrains kotlin-lsp | 271.3588.0 | download.jetbrains.com/language-server/kotlin-server/271.3588.0/kotlin-server-271.3588.0-aarch64.sit | db72f02b4a70936133d66ffbe7540bbed1da3740ab4822dc6684edd04e51b296 (`.sha256` beside it) | 366 MB (1.1 GB) |
+
+- kotlin-lsp v262.9593.0 (the brief's v262.x) was downloaded first and refused to start: "This
+  build of intellij-server has expired". It was replaced by v271.3588.0 (the spec's version) and
+  deleted. kotlin-lsp bundles its own JBR 25, so the Temurin JDK 25 is needed only by jdtls (its
+  README requires Java 25).
+- The `download-cdn.jetbrains.com` link on the release page answers 404; `download.jetbrains.com`
+  redirects to a signed CDN link that works.
+
+G1 on the multi fixture, taken while another session ran a Studio comparison (under load):
+
+| | kotlin-lsp 271 (MainActivity.kt) | jdtls 1.64 (core Greeter.java) |
+|---|---|---|
+| initialize | 5.2 s | 6.0 s |
+| spawn to first diagnostics | 34.8 s | 48.3 s |
+| hover, 3 samples | 196, 16, 9 ms | 7,965, 5, 2 ms (no result) |
+| completion, 3 samples | 1,002, 108, 107 ms | 30, 8, 6 ms (no items) |
+| RSS / footprint, 10 s idle | 2,286 MB / 990 MB | 1,118 MB / 968 MB |
+| shutdown | 0.8 s, process gone | 1.0 s, process gone |
+
+- **kotlin-lsp RSS (2.3 GB) is under the panel's 2.5 GB G1 line but over the delivery lead's
+  1.5 GB.** Its Gradle import started a Gradle daemon on Homebrew's OpenJDK 21, not the project
+  JDK; Kiln stopped it by pid.
+- **jdtls does not understand Android modules.** It logged
+  "src/main/java/dev/kiln/core [in core] does not exist" and gave no hover or completion on the
+  library's Java file. Kiln has to hand jdtls the source roots and `android.jar` classpath from its
+  own model; that is part of the app-integration slice. Its import also started a Gradle daemon,
+  stopped by pid.
+
 **Visual review.** A second session captured the bundled app (rebuilt from `060139b`) and compared
 it with the Apple boards. The toolbar capsules, glass navigator, editor card, segmented console,
 inline error, Problems badge, footer memory chips and single accent matched closely. Fixed from
