@@ -55,7 +55,15 @@ pub fn lsp_item(c: &CompletionItem, raw: &Value) -> Item {
         shown.push_str("  ");
         shown.push_str(detail);
     }
-    Item { detail: shown.strip_prefix(&c.label).unwrap_or("").to_string(), label: c.label.clone(), insert: crate::lsp::insert_of(c), kind: kind_mark(c.kind) }
+    // kotlin-lsp (ILS-271) sends no `kind`: a signature starting with "(" is a function, anything
+    // else with a type is a value.
+    let kind = match c.kind {
+        Some(k) => kind_mark(Some(k)),
+        None if sig.or(c.detail.as_deref()).is_some_and(|s| s.starts_with('(')) => "f",
+        None if desc.is_some() || !detail.is_empty() => "v",
+        None => kind_mark(None),
+    };
+    Item { detail: shown.strip_prefix(&c.label).unwrap_or("").to_string(), label: c.label.clone(), insert: crate::lsp::insert_of(c), kind }
 }
 
 /// A one-letter marker for an LSP CompletionItemKind.
@@ -569,6 +577,11 @@ mod tests {
         // jdtls puts the signature in the label already.
         assert_eq!(lsp_item(&item("d(String tag, String msg) : int", Some(2), Some("android.util.Log.d(String, String)")), &Value::Null).detail, "  android.util.Log.d(String, String)");
         assert_eq!((kind_mark(Some(7)), kind_mark(Some(14)), kind_mark(None)), ("C", "k", "·"));
+        // No kind (kotlin-lsp): inferred from the signature, as its `Log.` items arrive.
+        let bare = item("d", None, None);
+        let f = lsp_item(&bare, &json!({"labelDetails": {"detail": "(tag: String?, msg: String)", "description": "Int"}}));
+        let v = lsp_item(&item("ASSERT", None, None), &json!({"labelDetails": {"description": "Int"}}));
+        assert_eq!((f.kind, v.kind, lsp_item(&bare, &Value::Null).kind), ("f", "v", "·"));
         assert_eq!(clip("abcdef", 4), "abc…");
     }
 
