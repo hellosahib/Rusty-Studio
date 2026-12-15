@@ -416,16 +416,9 @@ fn gradle(
     })
 }
 
-/// Write the sync init script next to the build one (write then rename, like kiln-trace).
+/// Write the sync init script next to the build one.
 fn install(dir: &Path) -> anyhow::Result<PathBuf> {
-    let path = dir.join("kiln.sync.init.gradle.kts");
-    if fs::read_to_string(&path).ok().as_deref() != Some(INIT_SCRIPT) {
-        fs::create_dir_all(dir)?;
-        let tmp = dir.join(format!(".kiln.sync.init.gradle.kts.{}", std::process::id()));
-        fs::write(&tmp, INIT_SCRIPT)?;
-        fs::rename(&tmp, &path)?;
-    }
-    Ok(path)
+    Ok(kiln_trace::install_script(dir, "kiln.sync.init.gradle.kts", INIT_SCRIPT)?)
 }
 
 fn save(root: &Path, s: &Saved) -> anyhow::Result<()> {
