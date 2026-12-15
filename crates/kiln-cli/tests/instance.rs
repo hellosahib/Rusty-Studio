@@ -1,4 +1,4 @@
-//! `kiln instance` and `kiln mcp` against a primary this test serves, under a throwaway HOME so
+//! `rusty instance` and `rusty mcp` against a primary this test serves, under a throwaway HOME so
 //! the real Application Support directory (and any running Kiln) is never touched.
 
 use std::io::Write;
@@ -22,7 +22,7 @@ impl Handler for Primary {
 }
 
 fn kiln(home: &Path, args: &[&str], stdin: &str) -> Output {
-    let mut child = Command::new(env!("CARGO_BIN_EXE_kiln"))
+    let mut child = Command::new(env!("CARGO_BIN_EXE_rusty"))
         .args(args)
         .env("HOME", home)
         .stdin(Stdio::piped())

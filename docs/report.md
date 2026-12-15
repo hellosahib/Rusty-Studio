@@ -15,18 +15,18 @@ and a new `fixtures/multi` (two modules, free and paid flavours, a JUnit test).
 
 | Area | Verified by |
 |---|---|
-| Sync and model (A1–A3) | `kiln sync` 1.0–1.6 s; never-synced, stale and failed states; `kiln model` lists modules, variants and each variant's source sets (a `src/free/java` file only under the free variants). `--variant paidDebug` and `--aab` (760 KB bundle) build. |
+| Sync and model (A1–A3) | `rusty sync` 1.0–1.6 s; never-synced, stale and failed states; `rusty model` lists modules, variants and each variant's source sets (a `src/free/java` file only under the free variants). `--variant paidDebug` and `--aab` (760 KB bundle) build. |
 | Run paths (A5–A8, C1, C3) | Signature mismatch classified and `--reinstall` retried; no launcher activity lists activities; `track-app` pid equals `pidof`; session install 72–75 ms vs 81–96 ms for `adb install`; `--delta` sent a 16 KB patch for a 20 MB APK and the new code ran. |
-| Dependencies (C6) | `kiln deps` showed `:core` and kotlin-stdlib; a pinned older stdlib in `:core` showed `2.0.21 -> 2.2.20`. One run with a made-up coordinate probably queried Google's and Maven Central's repositories for it, because Rusty Studio's Gradle runs had no offline switch. Fixed: `build`, `run`, `sync`, `deps`, `test` and `lint` take `--offline`, and the MCP `build` and `sync_project` tools take `offline: true`; the build's recorded command ends in `--offline`. |
-| Tests and lint (B2–B4) | `kiln test --module :core` (pass and fail runs, JUnit XML); `kiln lint` 2 warnings on the fixture. Instrumented tests built but not run (no androidTest). |
-| Debugger (A14, B1) | `kiln run --debug` then `kiln debug --break MainActivity.kt:20`: hit in `Counter.next` with `n = 1`, step over to `m = 2`; a blank line reports "no code on line 17 (nearest: 18)"; the forward is removed. |
-| Device tools (A9, A11) | `kiln avds`, `screenshot` (590×1280 JPEG, 0.3 s), `ui` (found the GREET button), `tap` (the app logged `Hello, tap`), `swipe`, `type`, `key`. |
+| Dependencies (C6) | `rusty deps` showed `:core` and kotlin-stdlib; a pinned older stdlib in `:core` showed `2.0.21 -> 2.2.20`. One run with a made-up coordinate probably queried Google's and Maven Central's repositories for it, because Rusty Studio's Gradle runs had no offline switch. Fixed: `build`, `run`, `sync`, `deps`, `test` and `lint` take `--offline`, and the MCP `build` and `sync_project` tools take `offline: true`; the build's recorded command ends in `--offline`. |
+| Tests and lint (B2–B4) | `rusty test --module :core` (pass and fail runs, JUnit XML); `rusty lint` 2 warnings on the fixture. Instrumented tests built but not run (no androidTest). |
+| Debugger (A14, B1) | `rusty run --debug` then `rusty debug --break MainActivity.kt:20`: hit in `Counter.next` with `n = 1`, step over to `m = 2`; a blank line reports "no code on line 17 (nearest: 18)"; the forward is removed. |
+| Device tools (A9, A11) | `rusty avds`, `screenshot` (590×1280 JPEG, 0.3 s), `ui` (found the GREET button), `tap` (the app logged `Hello, tap`), `swipe`, `type`, `key`. |
 | Logcat (A12, C2) | Studio-style queries (`package:mine` follows the flavour's app id), reconnect with `-T` and no duplicates after adb EOF, `--binary` missed 0 of 5,361 lines. |
-| SDK, AVD, signing (A10, A13, C5, C7) | `kiln sdk list` matched `sdkmanager --list_installed` (22 packages) with no JVM; licences shown one by one (decline path, real sdkmanager, temp roots); `kiln avd create` against a temp AVD home; `kiln signing init` produced a release APK that `apksigner` verifies, for Kotlin and Groovy DSL. |
+| SDK, AVD, signing (A10, A13, C5, C7) | `rusty sdk list` matched `sdkmanager --list_installed` (22 packages) with no JVM; licences shown one by one (decline path, real sdkmanager, temp roots); `rusty avd create` against a temp AVD home; `rusty signing init` produced a release APK that `apksigner` verifies, for Kotlin and Groovy DSL. |
 | MCP (A15) | 20 tools over stdio, each annotated; tap and Gradle tasks refused without their opt-in flag; build, install and run, ui_tree, tap then logcat, screenshot (image content), tests, lint, sync; every call in `.kiln/command-log.jsonl`. |
 | App (A16, A17, C8) | Scripted flags drove: variant builds (APK and AAB), sync banner states, a problem opening the file at 10:54, tests and lint panes, debug launch and forward cleanup, XML completion (`@string/g` → `@string/greet`, `visibility` values, manifest attributes), logcat filter and a clickable stack frame, Running Devices at 3.9 fps. |
 | App SDK Manager and debugger (A16, B1) | `--debug --break MainActivity.kt:20 --step over --expect-hit`, then a tap: paused in `Counter.next` with `n = 1`, step to line 21 with `m = 2`, detached, forward removed. SDK install on a temp root opened the licence dialog for `android-sdk-license`, declined, nothing installed. Uninstall through the Android CLI unpacked a 265 MB embedded install into the (temp) Android home on first use; a user's first Uninstall will do the same in `~/.android`. |
-| Install on other Macs | `scripts/dmg.sh` builds `target/Rusty-Studio-0.1.0-arm64.dmg`; it mounted, `kiln env` and the app ran from it, no `/Users/` paths in the binaries. Not tried on a second Mac; Gatekeeper rejects the ad-hoc signature, as expected. |
+| Install on other Macs | `scripts/dmg.sh` builds `target/Rusty-Studio-0.1.0-arm64.dmg`; it mounted, `rusty env` and the app ran from it, no `/Users/` paths in the binaries. Not tried on a second Mac; Gatekeeper rejects the ad-hoc signature, as expected. |
 
 **Language servers (P1 backend, G1).** `crates/kiln-lsp`: a stdio JSON-RPC client on std threads
 (incremental sync with UTF-16 columns, diagnostics, hover, completion, definition, timeout with
@@ -67,7 +67,7 @@ G1 on the multi fixture, taken while another session ran a Studio comparison (un
   own model; that is part of the app-integration slice. Its import also started a Gradle daemon,
   stopped by pid.
 
-**New Project (start screen, `kiln new`, MCP `create_project`).** One generator; templates and
+**New Project (start screen, `rusty new`, MCP `create_project`).** One generator; templates and
 the Gradle wrapper built into Rusty Studio. Live, offline, on the emulator:
 
 | Template | Sync | Build | Run |
@@ -159,16 +159,16 @@ its findings:
 | Area | Verified by |
 |---|---|
 | Build, test, lint | `cargo build --release`, `cargo test` (70 tests, 2 measurement tests ignored by default), `cargo clippy --all-targets -- -D warnings`: all pass on the workspace. |
-| `kiln build` | Fixture builds through gradlew with `--configuration-cache --build-cache`, the init script, and `JAVA_HOME` set. Task lines, problems, the APK and the trace path are printed. |
-| `kiln run` | Builds with the device's API and ABI, installs, launches with `am start -W -S`, and prints TotalTime and the pid. A second run with the same APK prints `install: skipped (unchanged)`. |
-| `kiln logcat --until onCreate` | Prints `I KilnHello: onCreate` and exits 0 in 2.0 s, including the history logged before it attached. |
+| `rusty build` | Fixture builds through gradlew with `--configuration-cache --build-cache`, the init script, and `JAVA_HOME` set. Task lines, problems, the APK and the trace path are printed. |
+| `rusty run` | Builds with the device's API and ABI, installs, launches with `am start -W -S`, and prints TotalTime and the pid. A second run with the same APK prints `install: skipped (unchanged)`. |
+| `rusty logcat --until onCreate` | Prints `I KilnHello: onCreate` and exits 0 in 2.0 s, including the history logged before it attached. |
 | Build problems | A kotlinc error is reported as `MainActivity.kt:10:54 Unresolved reference`, and an aapt2 manifest error as one AGPBI problem (its plain echo is dropped). Exit code 1. |
 | Trace | One Chrome-trace JSON per run in `.kiln/traces/`, with build, install and launch spans plus 45 Gradle tasks labelled EXECUTED, UP-TO-DATE, FROM-CACHE, SKIPPED or FAILED. Retention keeps 50. `.kiln/.gitignore` holds `*`. |
-| Supervisor | Ledger keyed by (pid, start time), written atomically under a separate lock. Orphans are reaped on open, a corrupt ledger is quarantined, and recycled pids are never signalled (tests). `kiln daemons stop` stopped Rusty Studio's Gradle daemon by pid. |
+| Supervisor | Ledger keyed by (pid, start time), written atomically under a separate lock. Orphans are reaped on open, a corrupt ledger is quarantined, and recycled pids are never signalled (tests). `rusty daemons stop` stopped Rusty Studio's Gradle daemon by pid. |
 | Daemon idle stop | `-Dorg.gradle.daemon.idletimeout` on the command line set the timeout of a daemon Rusty Studio started: at 30 s it exited 31 s after the build. Rusty Studio now passes 15 minutes. |
 | MCP over stdio | initialize (2025-06-18), tools/list (6 tools), and tools/call for `list_devices` and `logcat` (tag KilnHello) return data. A logcat call with no filter is refused. |
 | MCP over HTTP | Rerun by me with curl: 200 with the token; 401 with no or a wrong token; 403 with any Origin header (even with a valid token) or a Host of `localhost`; 405 for GET. The CLI engineer also saw 202 for a notification. `mcp.json` is mode 0600 and deleted on exit. |
-| Emulator through Rusty Studio | `kiln emulator start <avd> --headless` booted the AVD with `-no-window -read-only` in 30 s and recorded it in the ledger; `kiln run` then installed and launched (TotalTime 545 ms, COLD); `kiln emulator stop` left no qemu process. |
+| Emulator through Rusty Studio | `rusty emulator start <avd> --headless` booted the AVD with `-no-window -read-only` in 30 s and recorded it in the ledger; `rusty run` then installed and launched (TotalTime 545 ms, COLD); `rusty emulator stop` left no qemu process. |
 | Desktop app, end to end | `kiln-app --project <fixture copy> --run --expect-log "KilnHello: onCreate"` opened the project, built in 1.25 s, launched in 816 ms, showed the line in its Logcat console ring, and exited 0, 6 s after start. No logcat child was left running. |
 | Desktop app, failure path | With a broken `Log` call, the app reports a failed build with 1 problem (tested by the app engineer). |
 
@@ -218,7 +218,7 @@ Two-module multi fixture (AGP 8.13, Gradle 9.0):
 | | Rusty Studio | Studio |
 |---|---|---|
 | Cold open to project shown | 0.21 s file tree; 1.35 s services ready (no auto-sync, stale banner) | 49 s wall to sync done |
-| Cold sync, no daemon | 20.6 s (`kiln sync`) | 34.5 s |
+| Cold sync, no daemon | 20.6 s (`rusty sync`) | 34.5 s |
 | Warm sync | 2.7–5.6 s; 3.3 s after a build-file edit | 6.7 s |
 | IDE process RSS | 103 MB | 2,179 MB |
 | Gradle daemon RSS | 1,638 MB after several syncs | 642 MB after its first sync |
@@ -240,7 +240,7 @@ nowinandroid at 7d45eae4 (AGP 9.0.0, Gradle 9.4.0), Rusty Studio.app from 66f4dd
 | | Rusty Studio | Studio |
 |---|---|---|
 | Open to project shown | 0.25 s (62 tree rows); services ready 1.37 s; no auto-sync, stale banner | about 2 m 27 s to ready (sync and indexing) |
-| Cold sync, no daemon, warm caches | 37.3 s (`kiln sync`, CLI 122 MB RSS) | 2 m 5 s |
+| Cold sync, no daemon, warm caches | 37.3 s (`rusty sync`, CLI 122 MB RSS) | 2 m 5 s |
 | Warm sync | 3.4–3.9 s; 3.5 s after a build-file edit | 43.6 s |
 | In-app Sync Now from the stale banner | 8.6 s | n/a |
 | IDE process RSS | 105 MB | 4.1–4.4 GB |
@@ -263,7 +263,7 @@ the same time as another session's editor timings (G0, G5), so the times are ind
 Setup:
 - Throwaway copies of `fixtures/multi` and `fixtures/convention`, one per AGP version. Every
   Rusty Studio step ran with `--offline` first, falling back to one online build only when an artifact
-  was missing. All runs used Android Studio's JBR 21, the JDK `kiln env` picks.
+  was missing. All runs used Android Studio's JBR 21, the JDK `rusty env` picks.
 - `android describe` is the Android CLI's, version 1.1.17205650. It has no offline switch.
 - **Scope:** two small fixtures. There is no KSP, Hilt, Compose or dynamic-feature module on
   AGP 9 here.
@@ -278,7 +278,7 @@ Setup:
   - `convention` needed no other change. Its Java convention plugin compiles against AGP 9's
     `ApplicationExtension` as it is.
 
-| Fixture | AGP / Gradle | Sync (`kiln sync`) | `android describe` | Debug assemble (`kiln build`) | Trace |
+| Fixture | AGP / Gradle | Sync (`rusty sync`) | `android describe` | Debug assemble (`rusty build`) | Trace |
 |---|---|---|---|---|---|
 | multi | 8.13.0 / 9.0.0 | OK. 5.7 s on an already-running daemon; 2.1 s warm | OK in 4.9 s: `:app`, 4 variants, freeDebug APK listed | OK: `app-free-debug.apk` in 2.5 s; 0.7 s on configuration-cache reuse | 70 tasks, all unique; one KILN-DAEMON line |
 | multi | 9.3.2 / 9.5.0 | OK. 13.7 s with a new daemon; 1.8 s warm | OK in 4.6 s, same output | OK after one online build (below): 1.1 s; 0.7 s on reuse | 65 tasks, all unique; one KILN-DAEMON line |
@@ -296,7 +296,7 @@ Setup:
   - Versions.json: `model_producer` goes from 16 ("AGP 8.13") to 23 (labelled "AGP 9.1" on 9.3.2);
     `minimum_model_consumer` stays at 66.1.
   - Dump sizes for `:app`: AndroidProject 100 KB → 77 KB, BasicAndroidProject 222 KB → 191 KB.
-- **`kiln deps --variant freeDebug` works on both.** That is the reflective
+- **`rusty deps --variant freeDebug` works on both.** That is the reflective
   `kilnDumpDependencies` task with its `ModelBuilderParameter` proxy, Rusty Studio's most fragile Gradle
   code, and it gave no errors. On AGP 9 the tree also shows `kotlin-stdlib` under the Java
   `:core`: AGP 9's built-in Kotlin adds it.
@@ -304,7 +304,7 @@ Setup:
   one. Each has one KILN-DAEMON line and no task path printed twice. That includes the composite
   build on Gradle 9.5.0, where the duplicate bug once lived.
 - **Two artifacts were missing offline on AGP 9.** The owner approved the downloads, so each was
-  fetched by one online `kiln build`, and every offline run after that succeeded:
+  fetched by one online `rusty build`, and every offline run after that succeeded:
   - **Both assembles failed offline at first.** `aapt2:9.3.2-15703166` for macOS was not in the
     cache. So no AGP 9.3.2 assemble had completed against this Gradle cache before, and Gradle
     9.5.0 was not here either. I could not confirm an earlier Rusty Studio run on nowinandroid at 9.3.2:
@@ -343,15 +343,15 @@ warnings that predict AGP 10 and Gradle 10 breakage:
     that would need the Tooling API helper.
 - **From AGP 9 itself, all about the project, not Rusty Studio:**
   - "The option setting 'android.useAndroidX=false' is deprecated … It will be removed in
-    version 10.0 of the Android Gradle plugin". It applies to both fixtures; `kiln new` writes
+    version 10.0 of the Android Gradle plugin". It applies to both fixtures; `rusty new` writes
     `true`.
   - The kotlin-android hard error and the Gradle 9.5.0 minimum, above.
-  - `kiln new`'s templates (AGP 8.13.0, Gradle 9.0.0, kotlin-android applied) need both changes
+  - `rusty new`'s templates (AGP 8.13.0, Gradle 9.0.0, kotlin-android applied) need both changes
     before they can move to AGP 9.
 
 Processes:
 - AGP 8 runs: they reused a Gradle 9.0.0 daemon that was already running before this work, as
-  `kiln build` does. It was not started by this gate and was left alone.
+  `rusty build` does. It was not started by this gate and was left alone.
 - Daemons this gate started, all stopped by pid at the end:
   - Gradle 9.4.0 and 9.5.0-milestone-7 daemons, from the rejected attempts.
   - The Gradle 9.5.0 daemon.
@@ -433,7 +433,7 @@ both paths. Latency is 20 volume-key presses, each timed to the first frame that
 | App, project open, idle, after the Android features (Rusty Studio.app from `060139b`, multi fixture, 40 s) | n/a | 104 MB RSS; footprint 171–172 MB, flat | ≤ 150 MB (RSS; footprint is over) |
 | App, during build, run and logcat streaming | 104–110 MB RSS | 105–107 MB RSS | ≤ 300 MB (20 files, logcat) |
 | Logcat console ring, full | 46.1 MB (200,000 `Entry`) | 17.5 MB footprint, 16 MB live (103k rows) | ≤ 16 MB per device |
-| CLI (`kiln build` or `kiln run`) | 2.8–3.0 MB peak footprint | same | n/a |
+| CLI (`rusty build` or `rusty run`) | 2.8–3.0 MB peak footprint | same | n/a |
 | Gradle daemon Rusty Studio started, idle | stays until Gradle's 3 h default | set to stop after 15 idle minutes (expiry seen only with a 30 s setting) | stopped after 15 min |
 
 - **Idle "before" vs "after".** "Before" is the first release build, which drew no text. "After"
@@ -445,7 +445,7 @@ both paths. Latency is 20 volume-key presses, each timed to the first frame that
   pressure. That explanation rests on a single sample; it is an inference, not a measurement. At
   188 MB the app would be over the 150 MB idle target, so this needs a longer look.
 - **CLI max RSS reads 114–140 MB** under `time -l`. I didn't attribute it: it may count shared
-  libraries or the children `kiln` waits on. The CLI's own sampled footprint is 2.8–3.0 MB.
+  libraries or the children `rusty` waits on. The CLI's own sampled footprint is 2.8–3.0 MB.
 
 ### Process family (warm, after a run)
 
@@ -460,10 +460,10 @@ both paths. Latency is 20 volume-key presses, each timed to the first frame that
 
 | Step | Cold | Warm |
 |---|---|---|
-| Emulator boot, headless, read-only | 23.2 s by hand, 30 s through `kiln emulator start` | n/a |
-| `kiln build` (Gradle time) | 10.8 s: new daemon, configuration cache stored, build cache already warm | 0.59–0.74 s no-op, configuration cache reused |
+| Emulator boot, headless, read-only | 23.2 s by hand, 30 s through `rusty emulator start` | n/a |
+| `rusty build` (Gradle time) | 10.8 s: new daemon, configuration cache stored, build cache already warm | 0.59–0.74 s no-op, configuration cache reused |
 | One-line Kotlin edit (kiln-android engineer) | 3.8 s, Kotlin daemon cold | 1.3–2.0 s |
-| `kiln run` wall time | 4.4 s: build 1.25 s, install, launch | 4.2 s, install skipped |
+| `rusty run` wall time | 4.4 s: build 1.25 s, install, launch | 4.2 s, install skipped |
 | Install | 0.17 s | skipped (hash match) |
 | `am start -W -S` TotalTime | 545–1,438 ms across runs, all COLD starts | same |
 | App: start to `KilnHello: onCreate` in its console | 6 s | n/a |
@@ -584,8 +584,8 @@ about 0.4 ms on the 10k file. No change is needed at this size.
   through the editor's input handler.
 - gpui churn per month.
 
-**G5, the Rust symbol index (`kiln-index`, `kiln index bench|agree`).**
-- **Profile.** Release build of `kiln` (`cargo build --release -p kiln-cli`) in the index
+**G5, the Rust symbol index (`kiln-index`, `rusty index bench|agree`).**
+- **Profile.** Release build of `rusty` (`cargo build --release -p kiln-cli`) in the index
   branch's own target folder. The team rule is debug builds only, so this is a stated deviation:
   debug times are about 5–10× slower and would not say anything about the targets. Apple-silicon
   Mac; other sessions may have been building at the same time, so the times are indicative.
@@ -594,12 +594,12 @@ about 0.4 ms on the 10k file. No change is needed at this size.
     android.jar (android-36, declarations only);
   - a generated 50-module tree of 10,000 Kotlin files (`scripts/bench.py tree <dir> 10000`,
     39 MB). It is Kotlin only; no Java tree was generated;
-  - a synthetic library unit of 1,000,000 symbols (`kiln index bench --synthetic 1000000`).
+  - a synthetic library unit of 1,000,000 symbols (`rusty index bench --synthetic 1000000`).
 - **Runs.** 10k tree and 1M: 3 runs each, ranges shown. Fixtures: one run each.
 
 | Target (spec G5) | Measured | Verdict |
 |---|---|---|
-| About 32 MB resident per 10k files; over 64 MB per project fails | 10k tree with android.jar (258,665 symbols), the `kiln index serve` child (1.2 MB idle before open). Opened warm from the cache: footprint 22.5 MB, RSS 30.5 MB. Opened cold (it parsed the 10k files): footprint 19.9–20.5 MB, RSS about 95 MB. Tables' heap 22.9 MB | pass on footprint and on warm RSS; RSS after a cold index is over the line |
+| About 32 MB resident per 10k files; over 64 MB per project fails | 10k tree with android.jar (258,665 symbols), the `rusty index serve` child (1.2 MB idle before open). Opened warm from the cache: footprint 22.5 MB, RSS 30.5 MB. Opened cold (it parsed the 10k files): footprint 19.9–20.5 MB, RSS about 95 MB. Tables' heap 22.9 MB | pass on footprint and on warm RSS; RSS after a cold index is over the line |
 | Cold index of 10k files ≤ 20 s | 0.46–0.62 s (10k files parsed in 0.41–0.56 s on 10 worker threads, 12 cores) | pass |
 | android.jar ≤ 3 s | 62–71 ms (97,937 symbols) | pass |
 | Completion over 1M symbols, p99 ≤ 30 ms | p99 8.2–8.5 ms, p50 0.89–0.93 ms, max 10–24 ms; 1-character prefixes p99 8.6–9.0 ms | pass |
@@ -624,8 +624,8 @@ Other figures:
 Definition agreement:
 - Setup:
   - a scratch copy of `fixtures/multi`, offline (`gradle.startParameter.isOffline = true`),
-    synced with `kiln sync --offline`, `kiln deps --offline`, and built with
-    `kiln build --offline`;
+    synced with `rusty sync --offline`, `rusty deps --offline`, and built with
+    `rusty build --offline`;
   - kotlin-lsp from `~/Library/Caches/kiln/servers`, started through `kiln-lsp` under a scratch
     ledger;
   - every identifier reference in the sources that is not a declaration name, a keyword, or a
@@ -653,7 +653,7 @@ Definition agreement:
   answer (130 references; locals, inherited members and getter properties were not resolved).
 - kotlin-lsp was ready 19–53 s after start and was shut down by the probe each time. The sync and
   builds used a Gradle daemon that was already running and that this work did not start. The
-  first `kiln build --offline` of the scratch copy started a Kotlin compile daemon. Rusty Studio recorded
+  first `rusty build --offline` of the scratch copy started a Kotlin compile daemon. Rusty Studio recorded
   it in the ledger as KotlinDaemon; it was left for the lead to stop.
 
 What the index does:
@@ -692,14 +692,14 @@ Updated 2026-12-15 against main.
 - **Built:**
   - **M1:** supervisor and ledger; headless build, run and logcat through the CLI and MCP;
     tracing; fake adb and fake gradlew for tests; MCP `open_file` and `show_diff` (20 tools);
-    one Rusty Studio per user (`flock` plus `kiln.sock`, `kiln open <path>`); the click-to-approve card
+    one Rusty Studio per user (`flock` plus `kiln.sock`, `rusty open <path>`); the click-to-approve card
     for side effects not covered by flags.
   - **M2:** the editor (rope buffer, atomic save, tree-sitter highlighting with incremental
     reparse, undo with coalescing, multi-cursor, find and replace, project search), crash
     journal, session restore, `settings.json`, VS Code theme import, draggable docks, the
     integrated terminal.
   - **M3–M6:** the LSP client with kotlin-lsp and jdtls (downloaded on consent, checksummed);
-    the Rust symbol index (`kiln-index`, `kiln index`, G5 measured) wired into the app: a child
+    the Rust symbol index (`kiln-index`, `rusty index`, G5 measured) wired into the app: a child
     per project, completion while no server is ready (badged `index`), definition fallback,
     ⇧⌘O outline and ⌘T symbols pickers, restarted warm after a cold index to drop RSS from about
     95 to 30 MB; Git through the git CLI
@@ -762,16 +762,16 @@ Each of these is recorded in `docs/decisions.md`, with the safer default chosen.
   agent runs were re-run.
 
 Processes this team started were stopped by pid:
-- the Gradle daemon, with `kiln daemons stop`; the Kotlin daemon was already gone right after;
-- before the cold-build measurement, the Gradle daemons then in the ledger, with `kiln daemons
+- the Gradle daemon, with `rusty daemons stop`; the Kotlin daemon was already gone right after;
+- before the cold-build measurement, the Gradle daemons then in the ledger, with `rusty daemons
   stop`, and a Kotlin daemon that a team build had started (per the kiln-android engineer), by pid;
 - the hand-started emulator, with `adb -s <serial> emu kill`, and the Rusty Studio-started one with
-  `kiln emulator stop`;
+  `rusty emulator stop`;
 - the app and its logcat children, which exit with the app.
 
 At the end, `pgrep -fl 'GradleDaemon|KotlinCompileDaemon|qemu-system|kiln-app|logcat -v epoch'`
 printed nothing, the ledger was empty, and no `mcp.json` was left. A broader sweep (emulator
-helpers, `netsimd`, `kiln`, gradle, kotlin and the scratch probes) found none of ours. The adb
+helpers, `netsimd`, `rusty`, gradle, kotlin and the scratch probes) found none of ours. The adb
 server still runs; it was started before this work began and was left alone.
 
 Machine changes: rustup from Homebrew and the stable arm64 toolchain, nothing else installed.

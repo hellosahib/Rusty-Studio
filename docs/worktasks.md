@@ -25,15 +25,15 @@ Each line: what, the merge commit, how it was verified. Android features by ID a
 | Debugger (JDWP), device tools, AVDs, SDK manager, signing, dependencies, MCP Android tools | 9eeaa7c, 0215771, cbdb5ca, 006bb9e, 8350db1, a29b73f | tests; live CLI runs; app seen on screen |
 | App UI for Android (device manager, logcat console, variant picker, SDK panel) | 3dcf291, 5ff4b2b | seen on screen |
 | Editor core: rope buffer, undo, find and replace, project search, multi-cursor | 8ba7a56, 9d592de | tests; seen on screen |
-| New Project (generator, `kiln new`, MCP `create_project`, sheet, recent projects) | d762445, 015d0d4 | tests; seen on screen |
+| New Project (generator, `rusty new`, MCP `create_project`, sheet, recent projects) | d762445, 015d0d4 | tests; seen on screen |
 | Language servers in the app: on-demand kotlin-lsp and jdtls, diagnostics, hover, completion, definition, MCP `open_file`/`show_diff` | ec72fbd, 0dccce9 | tests; seen on screen |
 | Crash journal, session restore, settings.json, VS Code themes, draggable docks | 2fbdf30 | tests; restore and settings seen |
 | Git through the git CLI (status, gutter, Source Control, stage, commit, branch switch; no push) | 64608db, 379971a | tests; seen on screen |
-| Click-to-approve gate, single instance (`kiln.sock`, `kiln open`) | cc3ffdd, 52874c9 | tests; card seen on screen |
+| Click-to-approve gate, single instance (`kiln.sock`, `rusty open`) | cc3ffdd, 52874c9 | tests; card seen on screen |
 | Integrated terminal (PTY, vte grid, login env) | 1835ce8, 2f42126 | tests; seen on screen |
 | G6: AGP 8.13 and 9.3.2 | 66010c3 | passed (report "G6") |
 | G0: editor at scale (incremental reparse, 64 KB line rule, bench) | cd161c0 | measured, not a full pass (report "G0") |
-| Rust symbol index (`kiln-index`, `kiln index serve` child), G5 | b5d7276 | measured, all five targets met on fixtures (report "G5") |
+| Rust symbol index (`kiln-index`, `rusty index serve` child), G5 | b5d7276 | measured, all five targets met on fixtures (report "G5") |
 | Index in the editor: completion before a server is ready, definition fallback, ⇧⌘O, ⌘T, chip | c2db8ab, a10bb1f, eaa49f6 | tests (real child); seen on screen |
 | Running Devices over emulator gRPC (`kiln-emu`), screencap fallback | 7f46edf, 1605d48, 6e9b01c | tests; live emulator test; seen on screen except a real drag |
 | Release workflow: manual run creates the tag and release with the DMG | 0822305 | YAML and scripts checked locally; never run on GitHub (not pushed) |
@@ -107,8 +107,8 @@ G2 not yet run cleanly (early figures in report "G2, early").
 
 - The Rusty Studio-started emulator: qemu pid 41607, `emulator-5554`, gRPC on 8554, headless and
   read-only. It stays up for checks and is stopped by the lead at the very end with
-  `kiln --project <dir> emulator stop emulator-5554`, where `<dir>` is any scratch project
-  (`kiln new` one if none exists; the command only needs a project to find the SDK).
+  `rusty --project <dir> emulator stop emulator-5554`, where `<dir>` is any scratch project
+  (`rusty new` one if none exists; the command only needs a project to find the SDK).
 - Android Studio and its daemons (the visual-check session uses Studio for G2).
 
 **Last good commit** means the newest main commit whose full checks passed (workspace tests,

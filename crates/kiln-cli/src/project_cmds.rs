@@ -199,7 +199,7 @@ fn tree_lines(deps: &[Dep]) -> Vec<String> {
 /// Variants list the source directories they compile that exist on disk, lowest priority first.
 fn print_model(state: &State, model: Option<&Model>, root: &Path) {
     let s = match state {
-        State::NeverSynced => "never synced (run `kiln sync`)".to_string(),
+        State::NeverSynced => "never synced (run `rusty sync`)".to_string(),
         State::Synced => "synced".into(),
         State::Stale => "stale: a build file changed since the last sync".into(),
         State::Failed(e) => format!("failed, last good model kept: {e}"),

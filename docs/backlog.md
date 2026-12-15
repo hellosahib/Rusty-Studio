@@ -18,7 +18,7 @@ holds the open items in detail.
   Rusty Studio.
   First a feasibility check, reported before building: does `android preview` exist in the
   installed CLI and what it needs (a build, AGP or Compose versions); whether it works offline on
-  a `kiln new --template compose` project; cold and warm render time and peak memory of its
+  a `rusty new --template compose` project; cold and warm render time and peak memory of its
   process family; any downloads (anything beyond sample builds goes to the owner first). No
   decompiling, no javap. If it isn't viable, stop and report the options: no hosted layoutlib.
 
@@ -54,7 +54,7 @@ holds the open items in detail.
   default variant's sources are fed.
 - kotlin-lsp's chip flips Indexing → Ready about 20 times in 100 s (periodic `$/progress`);
   hold Ready for a minimum time or settle longer for kotlin-lsp.
-- The CLI's `kiln lsp` keeps a ledger of its own (`lsp_cmds.rs`); move it to the shared ledger
+- The CLI's `rusty lsp` keeps a ledger of its own (`lsp_cmds.rs`); move it to the shared ledger
   as the app did.
 - Index: no Kotlin metadata, so library properties show as `getX`/`setX`, extension receivers
   as a first parameter, and `apply`/`let` rank last as private. No members of Kotlin built-in
@@ -96,7 +96,7 @@ holds the open items in detail.
 - Record the Gradle daemon pid per project root (e.g. `.kiln/daemon.json`) so the app stops
   parsing build logs, and CLI or MCP builds update the chip too.
 - Kotlin compile daemons are not tracked per project (counted under "other").
-- `kiln new` templates are on AGP 8: AGP 9 needs Gradle 9.5.0 or later and no
+- `rusty new` templates are on AGP 8: AGP 9 needs Gradle 9.5.0 or later and no
   `org.jetbrains.kotlin.android` in `:app` (AGP 9 has built-in Kotlin).
 - The init script is not configuration-cache-clean (an execution-time Project through a
   captured reference, `ProjectInternal.services`, reflection on a Gradle internal). The risk is a

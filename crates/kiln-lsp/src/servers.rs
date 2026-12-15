@@ -224,7 +224,7 @@ pub fn spec_with(server: Server, root: &Path, dir: &Path, project_jdk: (&Path, u
     };
     Ok(match server {
         Server::Jdtls => {
-            let jdk = jdk25(dir).context("no JDK 25 to run the server: `kiln lsp install jdk`")?;
+            let jdk = jdk25(dir).context("no JDK 25 to run the server: `rusty lsp install jdk`")?;
             let [launcher, config] = files;
             let data = dir.join("jdtls-data").join(format!("{:016x}", fnv1a(root.as_os_str().as_encoded_bytes())));
             let runtime = format!("JavaSE-{jdk_major}");

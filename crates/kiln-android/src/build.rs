@@ -726,14 +726,14 @@ fn no_wrapper_message(root: &Path, installs: &[(PathBuf, String)]) -> String {
         root.display()
     );
     if installs.is_empty() {
-        m += "  - install Gradle, then run `kiln wrapper --gradle-version <v>`\n";
+        m += "  - install Gradle, then run `rusty wrapper --gradle-version <v>`\n";
     } else {
-        m += "  - write one with a Gradle you pick: `kiln wrapper --gradle-version <v> --gradle <path>`, from:\n";
+        m += "  - write one with a Gradle you pick: `rusty wrapper --gradle-version <v> --gradle <path>`, from:\n";
         for (p, v) in installs {
             m += &format!("      {v:<22} {}\n", p.display());
         }
         m += &format!(
-            "  - or run `kiln wrapper --gradle-version <v>`, which uses {}\n",
+            "  - or run `rusty wrapper --gradle-version <v>`, which uses {}\n",
             installs[0].0.display()
         );
     }
@@ -783,7 +783,7 @@ pub fn gradle_installs(env: &crate::env::Env) -> Vec<(PathBuf, String)> {
 }
 
 /// `<gradle> --no-daemon wrapper --gradle-version <v>` in the project, only on the user's
-/// `kiln wrapper` command. Refuses when a gradlew exists. `--no-daemon`: no daemon of another
+/// `rusty wrapper` command. Refuses when a gradlew exists. `--no-daemon`: no daemon of another
 /// Gradle version is left behind.
 pub fn wrapper(
     ctx: &Ctx,
@@ -1106,7 +1106,7 @@ mod tests {
         );
         assert!(m.contains("never writes a Gradle wrapper"), "{m}");
         assert!(
-            m.contains("kiln wrapper --gradle-version <v> --gradle <path>"),
+            m.contains("rusty wrapper --gradle-version <v> --gradle <path>"),
             "{m}"
         );
         assert!(m.contains("9.0.0") && m.contains("/g/9/bin/gradle"), "{m}");

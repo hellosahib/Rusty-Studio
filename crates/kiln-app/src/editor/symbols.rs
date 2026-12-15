@@ -209,13 +209,13 @@ mod tests {
     use std::sync::Arc;
     use std::time::{Duration, Instant};
 
-    /// `kiln`, built into this target folder (`cargo build -p kiln-cli`).
+    /// `rusty`, built into this target folder (`cargo build -p kiln-cli`).
     fn kiln() -> PathBuf {
         let exe = std::env::current_exe().unwrap();
-        exe.ancestors().map(|d| d.join("kiln")).find(|p| p.is_file()).unwrap_or_default()
+        exe.ancestors().map(|d| d.join("rusty")).find(|p| p.is_file()).unwrap_or_default()
     }
 
-    /// The real `kiln index serve` child on a two-file project, with no language server:
+    /// The real `rusty index serve` child on a two-file project, with no language server:
     /// completion and definition across files come from the index, ⇧⌘O lists the file's
     /// outline, ⌘T the project's symbols; closing the project stops the child (ledger empty).
     #[gpui::test]

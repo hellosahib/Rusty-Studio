@@ -253,7 +253,7 @@ impl InstallFailure {
         match self {
             SignatureMismatch => {
                 "the installed app is signed with a different key: uninstall it and retry \
-                 (this deletes the app's data), e.g. `kiln run --reinstall`"
+                 (this deletes the app's data), e.g. `rusty run --reinstall`"
             }
             VersionDowngrade => {
                 "the device has a newer versionCode: raise versionCode, or uninstall the app \
@@ -605,7 +605,7 @@ fn full_component(app_id: &str, activity: &str) -> String {
 }
 
 /// The package has no launcher activity. `activities` lists what it has, for a picker;
-/// `kiln run --activity <component>` launches one.
+/// `rusty run --activity <component>` launches one.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NoLauncherActivity {
     pub app_id: String,

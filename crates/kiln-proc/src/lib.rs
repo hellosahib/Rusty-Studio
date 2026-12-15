@@ -5,7 +5,7 @@
 //! by `(pid, start_time)`: a pid alone never proves ownership. Processes Kiln did not spawn but
 //! caused (the Gradle and Kotlin daemons) are recorded with [`Supervisor::adopt`].
 //!
-//! The ledger is shared by every Kiln process of this user (the CLI, the app, `kiln mcp`), so
+//! The ledger is shared by every Kiln process of this user (the CLI, the app, `rusty mcp`), so
 //! every read-modify-write holds an `flock` on `ledger.json.lock` and replaces the ledger by an
 //! fsynced rename, so a crash leaves the old or the new ledger, never half of each.
 
@@ -34,7 +34,7 @@ pub enum Kind {
     Adb,
     /// jdtls, kotlin-lsp (kiln-lsp). Stopped with its owner, like every non-persistent kind.
     LanguageServer,
-    /// The symbol index child (`kiln index serve`, kiln-index). Stopped with its owner.
+    /// The symbol index child (`rusty index serve`, kiln-index). Stopped with its owner.
     Indexer,
     /// Also what a kind written by a newer Kiln reads as, so the ledger stays readable.
     #[serde(other)]
@@ -303,7 +303,7 @@ impl Supervisor {
                         .as_secs();
                     let aside = self.sibling(&format!(".corrupt-{ts}"));
                     fs::rename(&self.ledger, &aside)?;
-                    eprintln!("kiln: unreadable ledger ({e}) moved to {}", aside.display());
+                    eprintln!("rusty: unreadable ledger ({e}) moved to {}", aside.display());
                     Vec::new()
                 }
             },

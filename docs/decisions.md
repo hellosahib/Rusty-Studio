@@ -39,7 +39,7 @@ prefix, and `h2` + `prost` add 4 crates where tonic would add hyper, tower and m
 The spec says to keep one crate until compile times force a split. The team brief splits by crate
 (`kiln-proc`, `kiln-android`, `kiln-trace`, `kiln-mcp`, `kiln-cli`, `kiln-app`), so several
 people can work in parallel without touching the same files. The split also keeps gpui out of the
-`kiln` CLI binary.
+`rusty` CLI binary.
 
 ## D4. adb CLI instead of the socket protocol
 
@@ -58,7 +58,7 @@ candidate's `release` file and accepts only the version it asked for.
   before the JDK 17 fallback.
 - Rusty Studio looks in `/Applications` and `~/Applications` for `Android Studio*.app`, stable Studio
   first, then other channels by name, and takes the first JBR whose `release` says 21.
-- `kiln env` names the rung as "Android Studio JBR". On this Mac it picks the Preview's JBR 21.0.10,
+- `rusty env` names the rung as "Android Studio JBR". On this Mac it picks the Preview's JBR 21.0.10,
   and the fixture builds with it.
 
 ## D6. MCP hand-rolled over JSON-RPC
@@ -81,9 +81,9 @@ Rusty Studio passes `-Dorg.gradle.daemon.idletimeout=900000` on every build.
 - This uses Gradle's own idleness, which counts terminal builds too, rather than a Rusty Studio timer that
   could stop a daemon in the middle of someone else's build.
 - Partly verified: whether the Kotlin compile daemon exits with its Gradle daemon. Right after
-  `kiln daemons stop` stopped the Gradle daemon, no Kotlin daemon was running, but when it exited
+  `rusty daemons stop` stopped the Gradle daemon, no Kotlin daemon was running, but when it exited
   wasn't observed. The Kotlin daemon has its own idle shutdown, and Rusty Studio stops ledger daemons by
-  pid with `kiln daemons stop`.
+  pid with `rusty daemons stop`.
 
 ## D8. The Logcat console ring is bounded by memory first
 
@@ -116,14 +116,16 @@ android.jar and every library jar, `kiln-index` reads the class file's declarati
 constant pool, access flags, supertypes, field and method names, descriptors and `Signature`.
 Code attributes (method bodies) are skipped by length and never read, and javap is never run.
 
-## D11. The app is named Rusty Studio; internal names stay kiln
+## D11. The app is named Rusty Studio, the command `rusty`; internal names stay kiln
 
-Decided by the owner on 2026-12-15: "Also change the name of the app to Rusty Studio". Everything
-a user reads says Rusty Studio: the bundle (`Rusty Studio.app`, `CFBundleName` and
-`CFBundleDisplayName`), the DMG (`Rusty-Studio-<version>-arm64.dmg`) and its volume, window and
-menu titles, the start screen, dialogs, messages, MCP tool descriptions, CLI messages and the
-docs. Internal names unchanged; revisit if the owner wants a full rename: the `kiln-*` crates,
-the `kiln` command, the MCP server id `kiln`, the bundle ID `dev.kiln.Kiln` (changing it resets
-macOS permissions), `~/Library/Application Support/Kiln` and `~/Library/Caches/kiln` (moving
-them needs a migration), the ledger and `kiln.sock`, `KILN_*` variables and `TERM_PROGRAM=Kiln`
-in the terminal. Renaming the `kiln` command is a separate question with the owner.
+Decided by the owner on 2026-12-15: "Also change the name of the app to Rusty Studio", then, on
+the command line tool, "Rename to rusty". Everything a user reads says Rusty Studio: the bundle
+(`Rusty Studio.app`, `CFBundleName` and `CFBundleDisplayName`), the DMG
+(`Rusty-Studio-<version>-arm64.dmg`) and its volume, window and menu titles, the start screen,
+dialogs, messages, MCP tool descriptions and the docs. The CLI binary is `rusty`
+(`Rusty Studio.app/Contents/MacOS/rusty`), and so is the MCP server id agents configure (its own
+commit, so it can be reverted alone). Internal names unchanged; revisit if the owner wants a full
+rename: the `kiln-*` crates, the bundle ID `dev.kiln.Kiln` (changing it resets macOS
+permissions), `~/Library/Application Support/Kiln` and `~/Library/Caches/kiln` (moving them needs
+a migration), the ledger and `kiln.sock`, `KILN_*` variables, `.kiln/` project folders and
+`TERM_PROGRAM=Kiln` in the terminal.

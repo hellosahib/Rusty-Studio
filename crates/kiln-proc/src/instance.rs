@@ -17,8 +17,8 @@
 //! an approval card; so forwarding never relaxes a gate. An `error` reply means the request was
 //! not carried out, so the client may run it itself.
 //!
-//! Only the app calls [`Instance::acquire`]; the CLI and `kiln mcp` only ever [`Client::connect`],
-//! so a long-lived `kiln mcp` never holds the lock. The app, at startup:
+//! Only the app calls [`Instance::acquire`]; the CLI and `rusty mcp` only ever [`Client::connect`],
+//! so a long-lived `rusty mcp` never holds the lock. The app, at startup:
 //!
 //! ```ignore
 //! match kiln_proc::instance::Instance::acquire()? {
@@ -76,9 +76,9 @@ pub struct Listener {
 
 /// What the primary does with requests. Errors become `{"error": …}` replies.
 pub trait Handler: Send + Sync {
-    /// `kiln <path>` while the app runs: open that project.
+    /// `rusty <path>` while the app runs: open that project.
     fn open(&self, path: &Path) -> Result<(), String>;
-    /// One JSON-RPC message from `kiln mcp` for the project at `project`, with the client's
+    /// One JSON-RPC message from `rusty mcp` for the project at `project`, with the client's
     /// opt-ins (`allow`, as sent). `Ok(None)` for a notification.
     fn mcp(&self, project: &Path, allow: &Value, msg: &Value) -> Result<Option<Value>, String>;
 }

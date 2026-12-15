@@ -9,7 +9,7 @@ after this file.
 A native Android IDE for macOS on Apple silicon, written in Rust with the gpui UI framework,
 built to use a fraction of Android Studio's memory. It keeps each heavy piece (Gradle, language
 servers, the emulator) in its own child process, starts it on demand and stops it when idle. The
-same operations are a `kiln` CLI and an MCP server for agents. Android Studio stays the companion
+same operations are a `rusty` CLI and an MCP server for agents. Android Studio stays the companion
 for what Rusty Studio defers (profilers, inspectors, full Compose preview).
 
 ## Docs
@@ -35,21 +35,21 @@ for what Rusty Studio defers (profilers, inspectors, full Compose preview).
 - `kiln-debug`: JDWP debugger.
 - `kiln-git`: Git through the git CLI.
 - `kiln-mcp`: MCP server over stdio and loopback HTTP.
-- `kiln-cli`: the `kiln` command, including the `kiln index serve` child.
+- `kiln-cli`: the `rusty` command, including the `rusty index serve` child.
 - `kiln-app`: the desktop app.
 
 ## Standing rules
 
 - **Processes:** stop only processes you started, by pid. Never `gradlew --stop`, never
-  `adb kill-server`, never `pkill` or `killall` by name. `kiln daemons stop` stops every Gradle
+  `adb kill-server`, never `pkill` or `killall` by name. `rusty daemons stop` stops every Gradle
   and Kotlin daemon in Rusty Studio's ledger, other sessions' included, so don't use it either. Leave
   Android Studio and its daemons alone. A process is yours only by a pid you recorded or by
   parentage (its parent chain leads to your process), never by its JBR or flags: Rusty Studio, its probes
-  and Studio can all run Gradle under Studio's JBR (D5). `kiln daemons` lists Rusty Studio's ledger with
+  and Studio can all run Gradle under Studio's JBR (D5). `rusty daemons` lists Rusty Studio's ledger with
   pids. A probe or test that starts processes outside the ledger (a language server's own Gradle
   import, say) writes their pids to `pids.txt` in its worktree. Stop what you started before you
   finish.
-- **Emulator:** only a Rusty Studio-started AVD, booted headless (`kiln emulator start <avd> --headless`
+- **Emulator:** only a Rusty Studio-started AVD, booted headless (`rusty emulator start <avd> --headless`
   adds `-no-window -read-only`). Install only fixture or scratch apps on it.
 - **Git:** never push until the owner says so. No `push --force`, `reset --hard`, rewriting
   shared history, or `--no-verify`.
@@ -57,7 +57,7 @@ for what Rusty Studio defers (profilers, inspectors, full Compose preview).
 - **Downloads:** sample-build dependencies only. Anything else (SDK packages, tools, large
   artifacts) goes to the owner first. Probes with made-up dependencies run Gradle offline.
 - **Installs:** Rust through Homebrew's rustup only; crates from crates.io; nothing else.
-- **Projects:** scratch copies of `fixtures/` or `kiln new` projects, never the user's own.
+- **Projects:** scratch copies of `fixtures/` or `rusty new` projects, never the user's own.
 - **Privacy:** keep the user's AVD names, project names and home paths out of commits and web
   queries. Pass `--no-metrics` to the Android CLI.
 - **Gradle config:** never edit `org.gradle.jvmargs`, in a project or in `~/.gradle`.

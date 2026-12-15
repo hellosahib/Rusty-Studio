@@ -46,7 +46,7 @@ impl Mock {
 pub struct Opened {
     pub ctx: Arc<Ctx>,
     pub mcp: Option<HttpServer>,
-    /// The same window hook and approval card, for calls `kiln mcp` forwards over kiln.sock.
+    /// The same window hook and approval card, for calls `rusty mcp` forwards over kiln.sock.
     pub forward: crate::instance::Forward,
 }
 
@@ -690,7 +690,7 @@ fn summary(b: BuildResult, serial: String, launch: Option<adb::Launch>, debug: O
     }
 }
 
-/// Build the APK for the device, install, then `am start -D` with a JDWP forward (as `kiln run
+/// Build the APK for the device, install, then `am start -D` with a JDWP forward (as `rusty run
 /// --debug` does).
 fn debug_run(ctx: &Ctx, cfg: &Config, serial: Option<&str>, cancel: &AtomicBool, on_line: &mut dyn FnMut(&str, &Line)) -> anyhow::Result<RunSummary> {
     let device = ops::pick_device(ctx, serial)?;

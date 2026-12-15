@@ -1,6 +1,6 @@
-//! `kiln`: the headless toolbelt.
+//! `rusty`: the headless toolbelt.
 //!
-//! kiln [--project <path>] env | devices | build | run [--serial S] |
+//! rusty [--project <path>] env | devices | build | run [--serial S] |
 //!      sync | model | deps | test | lint | wrapper (see project_cmds) |
 //!      logcat [--serial S] [--until <text>] [--timeout <s>] | trace |
 //!      emulator start <avd> [--headless] | emulator stop <serial> |
@@ -30,7 +30,7 @@ mod project_cmds;
 mod sdk_cmds;
 mod ui_cmds;
 
-const USAGE: &str = "usage: kiln [--project <path>] [-v] <command>
+const USAGE: &str = "usage: rusty [--project <path>] [-v] <command>
   env                                   SDK and JDK Rusty Studio will use
   devices [--watch]                     connected devices; --watch prints hotplug changes
   shell <serial> <command>              run a device shell command, print its exit code
@@ -190,7 +190,7 @@ fn parse(mut a: Vec<String>) -> Result<Args, String> {
         ["instance"] => Cmd::Instance,
         ["open", p] => Cmd::Open(PathBuf::from(p)),
         [c] if project_cmds::COMMANDS.contains(c) => Cmd::Project(c.to_string()),
-        // `kiln <path>`, after every command name: a folder called `build` is still the command.
+        // `rusty <path>`, after every command name: a folder called `build` is still the command.
         [p] if p.contains('/') || matches!(*p, "." | "..") || Path::new(p).is_dir() => Cmd::Open(PathBuf::from(p)),
         [] => return Err("missing command".into()),
         _ => return Err(format!("unknown command `{}`", pos.join(" "))),
@@ -251,7 +251,7 @@ fn main() -> ExitCode {
     let args = match parse(raw) {
         Ok(a) => a,
         Err(e) => {
-            eprintln!("kiln: {e}\n{USAGE}");
+            eprintln!("rusty: {e}\n{USAGE}");
             return ExitCode::from(2);
         }
     };
@@ -263,7 +263,7 @@ fn main() -> ExitCode {
         // Ctx::open canonicalizes too; matching it keeps printed paths project-relative.
         Ok(r) => r.canonicalize().unwrap_or(r),
         Err(e) => {
-            eprintln!("kiln: project path: {e}");
+            eprintln!("rusty: project path: {e}");
             return ExitCode::from(2);
         }
     };
@@ -271,7 +271,7 @@ fn main() -> ExitCode {
         Ok(true) => ExitCode::SUCCESS,
         Ok(false) => ExitCode::FAILURE,
         Err(e) => {
-            eprintln!("kiln: {e:#}");
+            eprintln!("rusty: {e:#}");
             ExitCode::FAILURE
         }
     }
@@ -343,7 +343,7 @@ fn run(args: Args, root: &Path) -> anyhow::Result<bool> {
             supervised(|sup| logcat(&ctx(sup)?, serial.as_deref(), until.as_deref(), timeout))
         }
         Cmd::Trace => {
-            let path = kiln_trace::latest(root).ok_or_else(|| anyhow::anyhow!("no trace yet in {}: run `kiln build`", root.display()))?;
+            let path = kiln_trace::latest(root).ok_or_else(|| anyhow::anyhow!("no trace yet in {}: run `rusty build`", root.display()))?;
             let s = kiln_trace::summarize(&path)?;
             println!("{}  total {}", short(&s.path, root), secs(s.total_ms));
             for (name, ms) in &s.slowest {
@@ -446,7 +446,7 @@ fn logcat(ctx: &Ctx, serial: Option<&str>, until: Option<&str>, timeout: Option<
     r?;
     let timed_out = timed_out.load(Ordering::SeqCst);
     if timed_out && !found {
-        eprintln!("kiln: logcat: timed out after {} s", timeout.unwrap_or_default().as_secs_f64());
+        eprintln!("rusty: logcat: timed out after {} s", timeout.unwrap_or_default().as_secs_f64());
     }
     Ok(found || (until.is_none() && !timed_out))
 }

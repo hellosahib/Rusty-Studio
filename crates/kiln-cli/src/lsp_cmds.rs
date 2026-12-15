@@ -1,4 +1,4 @@
-//! `kiln lsp …`: language-server status, installs (dry run unless --yes), a fake-server check
+//! `rusty lsp …`: language-server status, installs (dry run unless --yes), a fake-server check
 //! of the whole client lifecycle, and a latency bench against a real server.
 
 use std::path::{Path, PathBuf};
@@ -50,14 +50,14 @@ pub fn dispatch(raw: &[String]) -> Option<ExitCode> {
         Ok(true) => ExitCode::SUCCESS,
         Ok(false) => ExitCode::FAILURE,
         Err(e) => {
-            eprintln!("kiln: {e:#}");
+            eprintln!("rusty: {e:#}");
             ExitCode::FAILURE
         }
     })
 }
 
 fn usage(e: &str) -> ExitCode {
-    eprintln!("kiln: {e}\n{USAGE}");
+    eprintln!("rusty: {e}\n{USAGE}");
     ExitCode::from(2)
 }
 
@@ -144,7 +144,7 @@ fn status(root: &Path) -> anyhow::Result<bool> {
         let line = match servers::status(s, &dir, project) {
             Status::Installed { path, version } => format!("installed {version}  {}", path.display()),
             Status::NeedsDownload { what, size_hint } => format!(
-                "needs download: {what} ({}); `kiln lsp install <name>`",
+                "needs download: {what} ({}); `rusty lsp install <name>`",
                 size_hint.map_or("size not published".into(), |b| format!("~{}", mb(b)))
             ),
             Status::NoJdk { need } => format!("needs a project JDK {need}"),
@@ -271,7 +271,7 @@ fn bench(name: &str, file: &Path, at: Option<(u32, usize)>, heap: Option<u32>, r
     let file = file.canonicalize().with_context(|| format!("{}", file.display()))?;
     let text = std::fs::read_to_string(&file)?;
     let pos = bench_pos(&text, at).context("no position: pass --at LINE:COL")?;
-    let (jdk, major) = project_jdk(root).context("no project JDK (kiln env)")?;
+    let (jdk, major) = project_jdk(root).context("no project JDK (rusty env)")?;
     let java = (server == Server::Jdtls).then(|| servers::java_project(&java_modules(root)));
     if let Some(j) = &java {
         println!("model feed: {} source root(s), {} jar(s)", j.source_paths.len(), j.libraries.len());

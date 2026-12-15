@@ -1,4 +1,4 @@
-//! `kiln devices --watch`, `kiln shell`, `kiln pid`, and `kiln run` with the device flags
+//! `rusty devices --watch`, `rusty shell`, `rusty pid`, and `rusty run` with the device flags
 //! (--activity, --debug, --reinstall, --session-install).
 
 use std::path::Path;
@@ -37,7 +37,7 @@ pub fn parse_shell(a: &mut Vec<String>) -> Result<Option<Cmd>, String> {
     match &a.split_off(i.min(a.len()))[..] {
         [_, serial, cmd @ ..] if !cmd.is_empty() => Ok(Some(Cmd::Shell { serial: serial.clone(), cmd: cmd.join(" ") })),
         [] => Ok(None),
-        _ => Err("usage: kiln shell <serial> <command>".into()),
+        _ => Err("usage: rusty shell <serial> <command>".into()),
     }
 }
 
@@ -50,7 +50,7 @@ pub fn parse(a: &mut Vec<String>) -> Result<Option<Cmd>, String> {
             let serial = take_opt(a, "--serial")?;
             match &a[..] {
                 [_, id] if !id.starts_with('-') => Cmd::Pid { serial, app_id: id.clone() },
-                _ => return Err("usage: kiln pid <app-id> [--serial S]".into()),
+                _ => return Err("usage: rusty pid <app-id> [--serial S]".into()),
             }
         }
         Some("run") if a.iter().any(|x| RUN_FLAGS.contains(&x.as_str())) => {
@@ -102,7 +102,7 @@ pub fn run(cmd: Cmd, build_opts: &build::Opts, root: &Path, verbose: bool) -> an
                     Ok(true)
                 }
                 None => {
-                    eprintln!("kiln: {app_id} is not running on {serial}");
+                    eprintln!("rusty: {app_id} is not running on {serial}");
                     Ok(false)
                 }
             }

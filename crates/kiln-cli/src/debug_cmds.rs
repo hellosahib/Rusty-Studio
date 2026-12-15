@@ -1,4 +1,4 @@
-//! `kiln debug --port <p> --break File.kt:LINE [--step over|into|out] [--timeout <s>]`:
+//! `rusty debug --port <p> --break File.kt:LINE [--step over|into|out] [--timeout <s>]`:
 //! attach over a forwarded JDWP port, stop at a line, print the thread, its frames and locals,
 //! then resume and detach. `File.kt` may also be a path; a bare name is looked up under the
 //! project for its `package` line.

@@ -1,4 +1,4 @@
-//! `kiln new [--template compose|views|none] --name <n> [--package <p>] [--min-sdk <n>] <dir>`:
+//! `rusty new [--template compose|views|none] --name <n> [--package <p>] [--min-sdk <n>] <dir>`:
 //! a new project from Kiln's embedded templates (`kiln_android::newproject`). Opens no project.
 
 use std::path::PathBuf;
@@ -17,7 +17,7 @@ pub fn dispatch(raw: &[String]) -> Option<ExitCode> {
     let spec = match parse(raw[1..].to_vec()) {
         Ok(s) => s,
         Err(e) => {
-            eprintln!("kiln: {e}\n{USAGE}");
+            eprintln!("rusty: {e}\n{USAGE}");
             return Some(ExitCode::from(2));
         }
     };
@@ -26,11 +26,11 @@ pub fn dispatch(raw: &[String]) -> Option<ExitCode> {
         Ok(files) => {
             println!("created {} ({}, {} files)", spec.dir.display(), spec.template.title(), files.len());
             println!("AGP {} · Gradle {} · Kotlin {}", newproject::AGP, newproject::GRADLE, newproject::KOTLIN);
-            println!("next: kiln --project {} run", spec.dir.display());
+            println!("next: rusty --project {} run", spec.dir.display());
             ExitCode::SUCCESS
         }
         Err(e) => {
-            eprintln!("kiln: new: {e:#}");
+            eprintln!("rusty: new: {e:#}");
             ExitCode::FAILURE
         }
     })

@@ -1,5 +1,5 @@
 //! The Rust symbol index in the app (spec "Language intelligence": the index always runs, for
-//! instant open and as the fallback; its answers are badged). One `kiln index serve` child per
+//! instant open and as the fallback; its answers are badged). One `rusty index serve` child per
 //! open project, started once the environment is in and stopped with the project.
 //!
 //! A worker thread owns the [`Client`]: requests go in order over a channel and each answers on
@@ -70,14 +70,14 @@ pub fn syms(v: &Value) -> Vec<Sym> {
     v["items"].as_array().into_iter().flatten().filter_map(|i| Sym::deserialize(i).ok()).collect()
 }
 
-/// The `kiln` binary: beside this executable (Kiln.app/Contents/MacOS, or a cargo target
+/// The `rusty` binary: beside this executable (Kiln.app/Contents/MacOS, or a cargo target
 /// folder), else on PATH.
 pub fn kiln_exe() -> Option<PathBuf> {
-    let here = std::env::current_exe().ok()?.parent()?.join("kiln");
+    let here = std::env::current_exe().ok()?.parent()?.join("rusty");
     if here.is_file() {
         return Some(here);
     }
-    std::env::split_paths(&std::env::var_os("PATH")?).map(|d| d.join("kiln")).find(|p| p.is_file())
+    std::env::split_paths(&std::env::var_os("PATH")?).map(|d| d.join("rusty")).find(|p| p.is_file())
 }
 
 /// Ask the index rather than the language server: the file's server isn't Ready (not started,

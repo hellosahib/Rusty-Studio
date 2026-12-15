@@ -1,5 +1,5 @@
 //! Project sync: AGP's v2 models dumped by Kiln's init script, read into a small [`Model`] saved
-//! at `<root>/.kiln/model.json`. Opening a project never syncs; a sync runs on `kiln sync`, or on
+//! at `<root>/.kiln/model.json`. Opening a project never syncs; a sync runs on `rusty sync`, or on
 //! Build/Run while the model is never-synced or stale ([`ensure`]).
 
 use std::collections::BTreeMap;
@@ -115,7 +115,7 @@ pub fn require_app_module(
         (Some(_), _) => "no application module in the synced model".to_string(),
         // ensure() carries on after a failed sync; its reason is the useful error here.
         (None, Some(why)) => format!("sync failed: {why}"),
-        (None, None) => "no application module known yet: sync the project (`kiln sync`)".to_string(),
+        (None, None) => "no application module known yet: sync the project (`rusty sync`)".to_string(),
     })
 }
 

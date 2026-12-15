@@ -154,7 +154,7 @@ pub fn server_for(path: &Path, model: Option<&Model>) -> Option<Server> {
     }
 }
 
-/// Each module's default variant and its source roots, for jdtls (`kiln lsp bench` does the same).
+/// Each module's default variant and its source roots, for jdtls (`rusty lsp bench` does the same).
 pub fn java_modules(model: &Model) -> Vec<servers::JavaModule> {
     model
         .modules
@@ -174,7 +174,7 @@ pub fn real_spec(root: PathBuf, jdk: (PathBuf, u32)) -> SpecFn {
         let dir = servers::servers_dir();
         match servers::status(server, &dir, Some((&jdk.0, jdk.1))) {
             Status::Installed { .. } => {}
-            Status::NeedsDownload { .. } => return Err(State::Missing(format!("not installed · kiln lsp install {}", server.name()))),
+            Status::NeedsDownload { .. } => return Err(State::Missing(format!("not installed · rusty lsp install {}", server.name()))),
             Status::NoJdk { need } => return Err(State::Missing(format!("needs a JDK {need}"))),
         }
         let java = (server == Server::Jdtls).then(|| servers::java_project(&model.map(java_modules).unwrap_or_default()));
@@ -1010,11 +1010,11 @@ mod tests {
     fn missing_server_chip() {
         let (tx, _rx) = channel();
         let mut lsp = Lsp::new(tx);
-        lsp.configure(Path::new("/p"), Box::new(|s, _, _, _| Err(State::Missing(format!("not installed · kiln lsp install {}", s.name())))));
+        lsp.configure(Path::new("/p"), Box::new(|s, _, _, _| Err(State::Missing(format!("not installed · rusty lsp install {}", s.name())))));
         let mut b = Buffer::from_str(Path::new("/p/A.kt"), "x");
         lsp.want(Path::new("/p/A.kt"));
         lsp.sync(std::iter::once(&mut b));
-        assert_eq!(lsp.chips(), [("kotlin-lsp not installed · kiln lsp install kotlin-lsp".to_string(), true)]);
+        assert_eq!(lsp.chips(), [("kotlin-lsp not installed · rusty lsp install kotlin-lsp".to_string(), true)]);
         // Edits do not retry a missing server; only an open does.
         b.insert("y");
         lsp.sync(std::iter::once(&mut b));

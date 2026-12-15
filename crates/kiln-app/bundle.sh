@@ -1,5 +1,5 @@
 #!/bin/sh
-# Build kiln-app and the kiln CLI in release, wrap them in "target/Rusty Studio.app" and sign it.
+# Build kiln-app and the rusty CLI in release, wrap them in "target/Rusty Studio.app" and sign it.
 # KILN_SIGN_ID: a "Developer ID Application" identity; default "-" signs ad hoc (this Mac only
 # trusts it without a prompt).
 set -eu
@@ -14,7 +14,7 @@ RUSTFLAGS="--remap-path-prefix=$HOME=~ --remap-path-prefix=$PWD=." \
 APP="target/Rusty Studio.app"
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS"
-cp "$TARGET/release/kiln-app" "$TARGET/release/kiln" "$APP/Contents/MacOS/"
+cp "$TARGET/release/kiln-app" "$TARGET/release/rusty" "$APP/Contents/MacOS/"
 cat > "$APP/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -36,7 +36,7 @@ PLIST
 SIGN_ID="${KILN_SIGN_ID:--}"
 # Notarization needs a secure timestamp; an ad hoc signature can't have one.
 if [ "$SIGN_ID" = "-" ]; then TS=--timestamp=none; else TS=--timestamp; fi
-codesign --force --options runtime $TS -s "$SIGN_ID" "$APP/Contents/MacOS/kiln"
+codesign --force --options runtime $TS -s "$SIGN_ID" "$APP/Contents/MacOS/rusty"
 codesign --force --options runtime $TS -s "$SIGN_ID" "$APP"
 codesign --verify --strict "$APP"
 echo "$APP"

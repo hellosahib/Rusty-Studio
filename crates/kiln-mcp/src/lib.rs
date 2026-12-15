@@ -1,6 +1,6 @@
 //! Kiln's MCP server. JSON-RPC 2.0 over two transports:
 //!
-//! - stdio (`kiln mcp --project <path>`), for `claude mcp add`;
+//! - stdio (`rusty mcp --project <path>`), for `claude mcp add`;
 //! - Streamable HTTP on 127.0.0.1 at a random port, inside the app. Every request must carry
 //!   `Authorization: Bearer <token>`; any request with an `Origin` header, or whose `Host` is not
 //!   `127.0.0.1:<port>`, is rejected (403). The token and port go to
@@ -54,11 +54,11 @@ pub fn handle_with(ctx: &Ctx, allow: Allow, msg: &Value) -> Option<Value> {
     handle_at(&ctx.project.root, &Policy::flags(allow), msg, &|c| exec(ctx, c))
 }
 
-/// Where `kiln mcp` puts its client's `clientInfo.name` in a forwarded tools/call
+/// Where `rusty mcp` puts its client's `clientInfo.name` in a forwarded tools/call
 /// (`params._meta`), so the app's card can say who asks. Display only, like the name itself.
 pub const CLIENT_META: &str = "dev.kiln/client";
 
-/// The primary's side of a message `kiln mcp` forwarded over kiln.sock (`kiln_proc::instance`),
+/// The primary's side of a message `rusty mcp` forwarded over kiln.sock (`kiln_proc::instance`),
 /// handled on `ctx`, with `ui` running the calls that need the window. The client's opt-ins
 /// (`client`, as sent) must allow a call first, and a refusal there stays a refusal; then the
 /// app's own flags (`own`) or, failing them, the user's click on `approver`'s card. So
@@ -99,7 +99,7 @@ fn handle_at(root: &Path, policy: &Policy, msg: &Value, exec: &dyn Fn(Call) -> O
         let (result, record) = call_checked(name, args, exec, &|c| policy.check(name, c, built), policy.client.as_deref())?;
         // A log we cannot write never fails the call; stderr is free in both transports.
         if let Err(e) = append_log(root, record) {
-            eprintln!("kiln mcp: command log: {e}");
+            eprintln!("rusty mcp: command log: {e}");
         }
         Some(result)
     })
@@ -265,7 +265,7 @@ pub fn serve_stdio_with(ctx: Arc<Ctx>, allow: Allow) -> anyhow::Result<()> {
     serve_lines(io::stdin().lock(), &mut io::stdout(), &|m| handle_with(&ctx, allow, m))
 }
 
-/// `kiln mcp` on stdio, sharing a running Kiln app's devices and state. Each message is sent to
+/// `rusty mcp` on stdio, sharing a running Kiln app's devices and state. Each message is sent to
 /// the app over the kiln.sock in `dir` (a connection per message, so an app started later is
 /// picked up) with `allow`, which the app enforces too. A tools/call that `allow` refuses is
 /// answered and logged here, never sent. With no app, or when the app declines (another project),
@@ -318,11 +318,11 @@ fn forward(dir: &Path, root: &Path, allow: Allow, client: Option<&str>, msg: &Va
         Ok(r) if r.get("error").is_some() => match (tool, msg.get("id")) {
             (Some(name), Some(id)) if !tools::read_only(name) => {
                 let why = r["error"].as_str().unwrap_or("Rusty Studio declined the call");
-                let text = format!("{name} was not run: Rusty Studio is running and {why}. Open this project in Rusty Studio (kiln open <path>) to approve it there, or quit Rusty Studio to use the --allow flags alone.");
+                let text = format!("{name} was not run: Rusty Studio is running and {why}. Open this project in Rusty Studio (rusty open <path>) to approve it there, or quit Rusty Studio to use the --allow flags alone.");
                 let args = &msg["params"]["arguments"];
                 let record = json!({"tool": name, "args": args, "command": null, "ok": false, "error": text, "approval": "declined", "client": client});
                 if let Err(e) = append_log(root, record) {
-                    eprintln!("kiln mcp: command log: {e}");
+                    eprintln!("rusty mcp: command log: {e}");
                 }
                 Some(json!({"jsonrpc": "2.0", "id": id, "result": text_error(&text)}))
             }

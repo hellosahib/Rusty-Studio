@@ -1,12 +1,12 @@
 [package]
 name = "kiln-cli"
-description = "The kiln command-line tool"
+description = "The rusty command-line tool"
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
 
 [[bin]]
-name = "kiln"
+name = "rusty"
 path = "src/main.rs"
 
 [dependencies]

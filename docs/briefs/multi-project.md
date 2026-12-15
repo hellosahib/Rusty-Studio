@@ -6,7 +6,7 @@ Owner (relayed, verbatim): "yes, build multi-project support first".
 Spec: docs/spec.md "### Many projects open at once" (line 353) and the Goals line on many projects.
 
 Build in one Rusty Studio process:
-- One window per project (spec allows tabs or windows; windows reuse Workspace as is). `kiln open <path>` /
+- One window per project (spec allows tabs or windows; windows reuse Workspace as is). `rusty open <path>` /
   single-instance hand-off opens a NEW window for a project not open, or brings its window forward if
   already open; it no longer replaces the current project. File > Open / Open Recent / New Project
   open a new window too (unless the current window is the empty start screen — reuse it).
@@ -43,7 +43,7 @@ server holds only the focused project, worth it only if a swap beats a warm rest
 Known: kotlin-lsp 271 advertises workspace.workspaceFolders {supported, changeNotifications}.
 That proves it accepts the list, not shared memory or isolation.
 
-Matrix (scratch copies of the fixtures plus `kiln new` projects, at least one on a different Kotlin
+Matrix (scratch copies of the fixtures plus `rusty new` projects, at least one on a different Kotlin
 or AGP version; Gradle offline; check free memory first; the emulator holds about 5.2 GB; never 5
 servers at once):
 1. Memory: one server with 1, 2 and 5 folders, versus 2 separate servers once. Footprint and RSS.

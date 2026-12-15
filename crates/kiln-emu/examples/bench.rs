@@ -89,7 +89,7 @@ impl Meter {
         let avg = |v: &[u64]| v.iter().sum::<u64>() / v.len().max(1) as u64;
         let max = |v: &[u64]| v.iter().copied().max().unwrap_or(0);
         println!(
-            "{name}: {frames} frames in {s:.1} s = {:.2} fps | kiln cpu {:.1}% footprint avg {:.0} MB max {:.0} MB | emulator cpu {:.1}% footprint avg {:.0} MB | adb server cpu {:.1}%",
+            "{name}: {frames} frames in {s:.1} s = {:.2} fps | rusty cpu {:.1}% footprint avg {:.0} MB max {:.0} MB | emulator cpu {:.1}% footprint avg {:.0} MB | adb server cpu {:.1}%",
             frames as f64 / s,
             pct(own_cpu() - self.own),
             mb(&self.foot, avg),

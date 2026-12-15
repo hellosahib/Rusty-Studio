@@ -3,9 +3,9 @@
 //! refused with "not approved in Kiln" on Deny, on a timeout, or when the card goes away.
 //!
 //! Who decides, per transport:
-//! - headless `kiln mcp`: the `--allow-*` flags only; a refusal names the flag.
+//! - headless `rusty mcp`: the `--allow-*` flags only; a refusal names the flag.
 //! - the app's HTTP server: the app's flags, else the user's click.
-//! - a call `kiln mcp` forwarded to the app: the client's flags first (a refusal there stays a
+//! - a call `rusty mcp` forwarded to the app: the client's flags first (a refusal there stays a
 //!   refusal and nobody is asked), then the app's flags, else the user's click. So forwarding
 //!   never relaxes a gate: it needs the client's flags AND (the app's flags OR a click).
 //!

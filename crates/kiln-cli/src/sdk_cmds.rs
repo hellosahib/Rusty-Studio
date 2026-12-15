@@ -1,4 +1,4 @@
-//! `kiln sdk …`, `kiln avd …` and `kiln signing init`. Anything that changes an SDK or an AVD
+//! `rusty sdk …`, `rusty avd …` and `rusty signing init`. Anything that changes an SDK or an AVD
 //! prints what it would run and does it only with `--yes`; `signing init` shows the diff and
 //! asks. SDK licences are always shown and answered by the user in the terminal.
 
@@ -40,7 +40,7 @@ pub fn dispatch(raw: &[String]) -> Option<ExitCode> {
     let args = match parse(raw.to_vec()) {
         Ok(a) => a,
         Err(e) => {
-            eprintln!("kiln: {e}\n{USAGE}");
+            eprintln!("rusty: {e}\n{USAGE}");
             return Some(ExitCode::from(2));
         }
     };
@@ -48,7 +48,7 @@ pub fn dispatch(raw: &[String]) -> Option<ExitCode> {
         Ok(true) => ExitCode::SUCCESS,
         Ok(false) => ExitCode::FAILURE,
         Err(e) => {
-            eprintln!("kiln: {e:#}");
+            eprintln!("rusty: {e:#}");
             ExitCode::FAILURE
         }
     })
@@ -58,7 +58,7 @@ fn parse(mut a: Vec<String>) -> Result<Args, String> {
     let project = take_opt(&mut a, "--project")?.map(PathBuf::from);
     let sdk_root = take_opt(&mut a, "--sdk-root")?.map(PathBuf::from);
     let yes = take_flag(&mut a, "--yes");
-    // Accepted like every kiln command; these print the same either way.
+    // Accepted like every rusty command; these print the same either way.
     let _ = take_flag(&mut a, "-v") | take_flag(&mut a, "--verbose");
     let rust = take_flag(&mut a, "--rust");
     let opt = |a: &mut Vec<String>, n: &str| take_opt(a, n);
@@ -248,7 +248,7 @@ fn run(args: Args) -> anyhow::Result<bool> {
 fn signing_init(root: &Path, module: Option<&str>, keystore: &Path, alias: &str, dname: &str) -> anyhow::Result<bool> {
     let p = project::open(root)?;
     // Default: the app module of the last sync, else the build files' hint. No sync here: name
-    // the module or run `kiln sync` when neither knows it.
+    // the module or run `rusty sync` when neither knows it.
     let module = match module {
         Some(m) => m.to_string(),
         None => sync::require_app_module(&p, sync::load(root).and_then(|s| s.model).as_ref()).map_err(|e| anyhow::anyhow!("{e}, or pass --module"))?,

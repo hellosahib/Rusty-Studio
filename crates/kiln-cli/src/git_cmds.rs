@@ -1,4 +1,4 @@
-//! `kiln git …`: status, gutter hunks, stage, unstage, commit, branches and switch through the
+//! `rusty git …`: status, gutter hunks, stage, unstage, commit, branches and switch through the
 //! git CLI (kiln-git). No fetch, pull or push.
 
 use std::path::PathBuf;
@@ -29,14 +29,14 @@ pub fn dispatch(raw: &[String]) -> Option<ExitCode> {
     let (project, cmd) = match take_opt(&mut a, "--project").and_then(|p| Ok((p, parse(a)?))) {
         Ok(v) => v,
         Err(e) => {
-            eprintln!("kiln: {e}\n{USAGE}");
+            eprintln!("rusty: {e}\n{USAGE}");
             return Some(ExitCode::from(2));
         }
     };
     Some(match run(cmd, project.map(PathBuf::from)) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
-            eprintln!("kiln: {e}");
+            eprintln!("rusty: {e}");
             ExitCode::FAILURE
         }
     })

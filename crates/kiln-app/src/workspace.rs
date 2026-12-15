@@ -781,7 +781,7 @@ impl Workspace {
         }
         match crate::index::kiln_exe() {
             Some(exe) => ed.update(cx, |ed, _| ed.index = Some(crate::index::Index::start(ctx.sup.clone(), exe, &ctx.project.root, None))),
-            None => eprintln!("kiln-app: no `kiln` beside the app or on PATH: no symbol index"),
+            None => eprintln!("kiln-app: no `rusty` beside the app or on PATH: no symbol index"),
         }
     }
 
@@ -876,7 +876,7 @@ impl Workspace {
         if let Some(m) = self.mcp.take() {
             m.stop();
         }
-        // Forwarded calls now run in `kiln mcp` itself; waiting ones are refused.
+        // Forwarded calls now run in `rusty mcp` itself; waiting ones are refused.
         *crate::instance::FORWARD.lock().unwrap_or_else(|e| e.into_inner()) = None;
         self.drop_approvals();
         // Its Drop hangs up the shell (SIGHUP, then SIGKILL after 3 s).
@@ -900,7 +900,7 @@ impl Workspace {
         }
     }
 
-    /// `kiln <path>` or a second launch: open that project here and come to the front.
+    /// `rusty <path>` or a second launch: open that project here and come to the front.
     pub(super) fn open_request(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
         eprintln!("kiln-app: asked to open {}", path.display());
         cx.activate(true);

@@ -1,4 +1,4 @@
-//! `kiln index …`: the symbol index (kiln-index) on a project: build, stats, completion,
+//! `rusty index …`: the symbol index (kiln-index) on a project: build, stats, completion,
 //! definition, the child's stdio protocol (`serve`), and the G5 bench.
 
 use std::path::{Path, PathBuf};
@@ -32,7 +32,7 @@ pub fn dispatch(raw: &[String]) -> Option<ExitCode> {
     let (project, cmd) = match take_opt(&mut a, "--project").and_then(|p| Ok((p, parse(a)?))) {
         Ok(v) => v,
         Err(e) => {
-            eprintln!("kiln: {e}\n{USAGE}");
+            eprintln!("rusty: {e}\n{USAGE}");
             return Some(ExitCode::from(2));
         }
     };
@@ -46,14 +46,14 @@ pub fn dispatch(raw: &[String]) -> Option<ExitCode> {
     let root = match project.map_or_else(std::env::current_dir, |p| std::path::absolute(PathBuf::from(p))) {
         Ok(r) => r.canonicalize().unwrap_or(r),
         Err(e) => {
-            eprintln!("kiln: project path: {e}");
+            eprintln!("rusty: project path: {e}");
             return Some(ExitCode::from(2));
         }
     };
     Some(match run(cmd, &root) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
-            eprintln!("kiln: {e:#}");
+            eprintln!("rusty: {e:#}");
             ExitCode::FAILURE
         }
     })
@@ -426,7 +426,7 @@ fn lsp_target(uri: &str, name: &str) -> String {
 }
 
 /// G5 accuracy: every reference in the project's Kotlin and Java files, kotlin-lsp's definition
-/// against the index's. kotlin-lsp must be installed (`kiln lsp install kotlin-lsp`); its Gradle
+/// against the index's. kotlin-lsp must be installed (`rusty lsp install kotlin-lsp`); its Gradle
 /// import may start a Gradle daemon (its pid is printed, not stopped).
 fn agree(root: &Path, log: Option<&Path>) -> anyhow::Result<()> {
     use kiln_lsp::servers::{self, Server};

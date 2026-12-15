@@ -203,7 +203,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&base);
     }
 
-    /// `kiln <path>` (kiln.sock's open) goes through the unsaved-changes dialog like Open Recent.
+    /// `rusty <path>` (kiln.sock's open) goes through the unsaved-changes dialog like Open Recent.
     #[gpui::test]
     fn open_request_asks_about_unsaved_files(cx: &mut gpui::TestAppContext) {
         let base = std::env::temp_dir().join(format!("kiln-app-openreq-{}", std::process::id()));

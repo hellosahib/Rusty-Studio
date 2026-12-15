@@ -29,7 +29,7 @@ pub struct Settings {
     pub terminal_scrollback: usize,
     /// ⌥ sends ESC + the key in the terminal (Meta), instead of the character macOS composes.
     pub terminal_option_as_meta: bool,
-    /// Run the symbol index (`kiln index serve`) for the open project.
+    /// Run the symbol index (`rusty index serve`) for the open project.
     pub index_enabled: bool,
     /// Running Devices: "auto" (emulator gRPC when Kiln started the emulator, else screencap),
     /// "grpc" or "screencap".

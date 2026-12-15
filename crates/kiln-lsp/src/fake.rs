@@ -1,4 +1,4 @@
-//! A scripted LSP server (spec M1 "scripted LSP") for tests and `kiln lsp check --fake`.
+//! A scripted LSP server (spec M1 "scripted LSP") for tests and `rusty lsp check --fake`.
 //!
 //! Script (JSON):
 //! ```json
@@ -127,7 +127,7 @@ pub fn serve(script: &Value, input: impl Read, mut output: impl Write) -> i32 {
     code.unwrap_or(0)
 }
 
-/// The script `kiln lsp check --fake` and the tests run: every feature the client uses.
+/// The script `rusty lsp check --fake` and the tests run: every feature the client uses.
 pub fn demo_script() -> Value {
     let range = json!({"start": {"line": 0, "character": 4}, "end": {"line": 0, "character": 9}});
     json!({"echo": true, "steps": [

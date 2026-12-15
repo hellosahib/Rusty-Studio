@@ -7,7 +7,7 @@ logcat. It is also usable by agents through an MCP server.
 
 This repository holds a working vertical slice of v1:
 
-- **`kiln`**, the command-line tool. It detects the environment, builds with Gradle, installs and
+- **`rusty`**, the command-line tool. It detects the environment, builds with Gradle, installs and
   launches the app, streams logcat, writes a trace of each run, and serves MCP.
 - **`kiln-app`**, the desktop app (gpui, Apple style). It has a file tree, a Kotlin editor with
   syntax highlighting, Run and Stop, a Logcat / Build / Problems console, and a memory chip for
@@ -46,35 +46,35 @@ Run these from an Android project's root, or pass `--project <path>`. `fixtures/
 one-activity sample app that logs `KilnHello: onCreate`.
 
 ```sh
-kiln env                       # SDK and JDK Rusty Studio will use, and why
-kiln devices                   # online devices with API level and ABI
-kiln emulator start <avd> --headless
-kiln build                     # assembleDebug; prints tasks, problems, APK and trace path
-kiln run                       # build, install (skipped when unchanged), launch, TotalTime
-kiln git status|diff <f>|stage <f>|unstage <f>|commit -m <msg>|branches|switch <b>   # never pushes
-kiln new --name Demo --template compose|views|none --package dev.demo --min-sdk 24 ~/dev/Demo
-kiln logcat --until onCreate --timeout 30
-kiln trace                     # the ten slowest steps of the newest run
-kiln daemons                   # Gradle and Kotlin daemons Rusty Studio started, with memory
-kiln daemons stop              # stop them by pid (never `gradlew --stop`)
+rusty env                       # SDK and JDK Rusty Studio will use, and why
+rusty devices                   # online devices with API level and ABI
+rusty emulator start <avd> --headless
+rusty build                     # assembleDebug; prints tasks, problems, APK and trace path
+rusty run                       # build, install (skipped when unchanged), launch, TotalTime
+rusty git status|diff <f>|stage <f>|unstage <f>|commit -m <msg>|branches|switch <b>   # never pushes
+rusty new --name Demo --template compose|views|none --package dev.demo --min-sdk 24 ~/dev/Demo
+rusty logcat --until onCreate --timeout 30
+rusty trace                     # the ten slowest steps of the newest run
+rusty daemons                   # Gradle and Kotlin daemons Rusty Studio started, with memory
+rusty daemons stop              # stop them by pid (never `gradlew --stop`)
 ```
 
-Android work beyond the basic loop (`kiln --help` lists every flag):
+Android work beyond the basic loop (`rusty --help` lists every flag):
 
 ```sh
-kiln sync && kiln model        # read modules, variants and source sets from Gradle
-kiln deps --variant freeDebug  # dependency tree; `a -> b` marks a version conflict
-kiln build --offline           # build, run, sync, deps, test, lint: Gradle uses only local caches
-kiln build --variant freeDebug --aab
-kiln run --variant freeDebug   # also --debug, --session-install, --delta, --reinstall
-kiln test --module :core       # unit tests (--connected for instrumented)
-kiln lint --variant freeDebug
-kiln debug --port <p> --break MainActivity.kt:20   # after `kiln run --debug`
-kiln screenshot | kiln ui | kiln tap 720 1560 | kiln type "hi"
-kiln logcat --filter "package:mine level:W"        # Studio-style query; --binary for logcat -B
-kiln avds | kiln avd create <name> --image <path>  # dry run unless --yes
-kiln sdk list | kiln sdk install <path>            # licences shown one by one; dry run unless --yes
-kiln signing init --keystore release.p12 --alias release
+rusty sync && rusty model        # read modules, variants and source sets from Gradle
+rusty deps --variant freeDebug  # dependency tree; `a -> b` marks a version conflict
+rusty build --offline           # build, run, sync, deps, test, lint: Gradle uses only local caches
+rusty build --variant freeDebug --aab
+rusty run --variant freeDebug   # also --debug, --session-install, --delta, --reinstall
+rusty test --module :core       # unit tests (--connected for instrumented)
+rusty lint --variant freeDebug
+rusty debug --port <p> --break MainActivity.kt:20   # after `rusty run --debug`
+rusty screenshot | rusty ui | rusty tap 720 1560 | rusty type "hi"
+rusty logcat --filter "package:mine level:W"        # Studio-style query; --binary for logcat -B
+rusty avds | rusty avd create <name> --image <path>  # dry run unless --yes
+rusty sdk list | rusty sdk install <path>            # licences shown one by one; dry run unless --yes
+rusty signing init --keystore release.p12 --alias release
 ```
 
 ### What each command does
@@ -165,7 +165,7 @@ Headless checks: `--settings-path`, `--settings <file>`, `--import-theme <file>`
 ## Install on other Macs (DMG)
 
 ```sh
-scripts/dmg.sh        # target/Rusty-Studio-<version>-arm64.dmg, with Rusty Studio.app and the kiln CLI inside
+scripts/dmg.sh        # target/Rusty-Studio-<version>-arm64.dmg, with Rusty Studio.app and the rusty CLI inside
 ```
 
 Testers drag Rusty Studio.app to Applications. It needs an Apple-silicon Mac on macOS 11 or later, the
@@ -209,20 +209,20 @@ certificate exported as .p12), `MACOS_CERT_PASSWORD`, and for notarization `APPL
 ## Agents (MCP)
 
 ```sh
-claude mcp add --scope local kiln -- kiln mcp --project /path/to/project
+claude mcp add --scope local rusty -- rusty mcp --project /path/to/project
 ```
 
 - **Tools:** `list_devices`, `build`, `install_and_run`, `logcat` (at most 200 lines; needs a
   package, tag or query), `diagnostics`, `get_trace`, `start_emulator`, `stop_emulator`,
   `screenshot`, `ui_tree`, `tap`, `swipe`, `type_text`, `sync_project`, `run_tests`, `lint`,
   `run_gradle_task` and `create_project`.
-- **Opt-ins:** device input needs `kiln mcp --allow-device-input`, arbitrary Gradle tasks need
+- **Opt-ins:** device input needs `rusty mcp --allow-device-input`, arbitrary Gradle tasks need
   `--allow-gradle-tasks`, creating a project needs `--allow-create-project`, and a project Rusty Studio
   has never built needs `--allow-first-build`. Every
   call is logged in `.kiln/command-log.jsonl`.
 - **Transports:**
-  - `kiln mcp` serves MCP on stdio.
-  - `kiln mcp --http` and the app serve it on `127.0.0.1`. Every request needs the bearer token
+  - `rusty mcp` serves MCP on stdio.
+  - `rusty mcp --http` and the app serve it on `127.0.0.1`. Every request needs the bearer token
     from `~/Library/Application Support/Kiln/mcp.json` (mode 0600). A request carrying any
     `Origin` header, or a `Host` other than `127.0.0.1:<port>`, is refused.
 
@@ -235,5 +235,5 @@ claude mcp add --scope local kiln -- kiln mcp --project /path/to/project
 | `kiln-android` | SDK and JDK detection, project sync, build, tests, lint, adb, logcat, emulator and AVDs, device input, SDK manager, signing, resources |
 | `kiln-debug` | JDWP debugger client |
 | `kiln-mcp` | MCP server over stdio and loopback HTTP |
-| `kiln-cli` | The `kiln` binary |
+| `kiln-cli` | The `rusty` binary |
 | `kiln-app` | The `kiln-app` desktop binary |

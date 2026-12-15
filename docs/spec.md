@@ -393,8 +393,8 @@ Rusty Studio is agent-ready in v1 in two ways. It serves every IDE capability as
 ### Rusty Studio's MCP server (v1)
 
 - **Protocol.** MCP, spec revision 2026-07-28 ([spec](https://modelcontextprotocol.io/specification/latest)), with the Rust SDK `rmcp` 3.14.0, Apache-2.0 ([crate](https://crates.io/crates/rmcp)). Whether rmcp implements 2026-07-28 is unverified. Rusty Studio speaks the revision Claude Code negotiates.
-- **Transport.** The server runs inside the Rusty Studio process, so it adds no child. Streamable HTTP on `127.0.0.1` at a random port, with a per-session token in a header. `kiln mcp --project <path>` is a stdio mode of the same binary that forwards to the running Rusty Studio, reading the token from a 0600 file in `~/Library/Application Support/Kiln/`.
-- **Registration.** When the user turns on agent tools for a project, Rusty Studio runs `claude mcp add --scope local kiln -- kiln mcp --project <path>`, which writes nothing into the repository. A team that wants the server shared can confirm writing `.mcp.json` (`{"mcpServers":{"kiln":{"command":"kiln","args":["mcp","--project","."]}}}`); Claude Code asks each user to approve project servers ([Claude Code MCP](https://code.claude.com/docs/en/mcp.md)).
+- **Transport.** The server runs inside the Rusty Studio process, so it adds no child. Streamable HTTP on `127.0.0.1` at a random port, with a per-session token in a header. `rusty mcp --project <path>` is a stdio mode of the same binary that forwards to the running Rusty Studio, reading the token from a 0600 file in `~/Library/Application Support/Kiln/`.
+- **Registration.** When the user turns on agent tools for a project, Rusty Studio runs `claude mcp add --scope local rusty -- rusty mcp --project <path>`, which writes nothing into the repository. A team that wants the server shared can confirm writing `.mcp.json` (`{"mcpServers":{"kiln":{"command":"kiln","args":["mcp","--project","."]}}}`); Claude Code asks each user to approve project servers ([Claude Code MCP](https://code.claude.com/docs/en/mcp.md)).
 - **Results.** Tools return parsed results and file paths, never raw logs, to keep agent tokens low. Screenshots are downscaled to 1,280 px on the long side, and logcat is bounded by line count.
 
 | Tool | What it does | Backed by (observed timing) |
@@ -415,7 +415,7 @@ Rusty Studio is agent-ready in v1 in two ways. It serves every IDE capability as
 
 **Safety.** Each tool is marked read-only or side-effecting in its MCP annotations. Every agent call lands in Rusty Studio's command log next to the user's own, with the exact command it ran. Destructive steps (uninstall or clear app data, delete an AVD, arbitrary Gradle tasks) need a click in Rusty Studio, whatever the agent's own permission mode.
 
-**Transport hardening.** The MCP transport spec, revision 2025-06-18 (the 2026-07-28 text was not checked), says servers must validate the Origin header ([source](https://modelcontextprotocol.io/specification/2025-06-18/basic/transports)). Rusty Studio listens on 127.0.0.1 only and rejects any request that carries an Origin header or whose Host is not `127.0.0.1:<port>`. The token is 32 random bytes in `~/Library/Application Support/Kiln/mcp.json` `{port, token, pid, start_time}`, mode 0600, deleted on exit and ignored when that pid is not alive with that start time; `kiln mcp` re-reads it on reconnect. One Rusty Studio instance per user, enforced with `flock` on `Application Support/Kiln/lock`.
+**Transport hardening.** The MCP transport spec, revision 2025-06-18 (the 2026-07-28 text was not checked), says servers must validate the Origin header ([source](https://modelcontextprotocol.io/specification/2025-06-18/basic/transports)). Rusty Studio listens on 127.0.0.1 only and rejects any request that carries an Origin header or whose Host is not `127.0.0.1:<port>`. The token is 32 random bytes in `~/Library/Application Support/Kiln/mcp.json` `{port, token, pid, start_time}`, mode 0600, deleted on exit and ignored when that pid is not alive with that start time; `rusty mcp` re-reads it on reconnect. One Rusty Studio instance per user, enforced with `flock` on `Application Support/Kiln/lock`.
 
 **Default output caps.** logcat returns at most 200 lines and requires a package or tag filter; diagnostics at most 50, errors first; the UI tree only clickable or text nodes `{id, text, bounds}`, at most 300; screenshots as JPEG quality 70 at 1,280 px on the long side. Tool descriptions say that device and app text is untrusted. A side-effecting call on a project Rusty Studio has never built needs a click, because a build runs the project's own build-script code.
 
@@ -636,7 +636,7 @@ The Flutter IntelliJ plugin also passes `--start-paused` ([FlutterSdk.java](http
 - **Hot reload on save:** `app.restart` {appId, fullRestart:false, reason:"save"}. **Hot restart:** `fullRestart:true`. A reply `code` of 0 means success. Stop is `app.stop`, detach is `app.detach`.
 - Rusty Studio accepts only stdout lines that start with `[{` and end with `}]`, and keeps the last 100 stderr lines for error reports (as the plugin does).
 
-**Analysis.** `dart language-server --client-id=kiln --client-version=<v>` with initializationOptions `onlyAnalyzeProjectsWithOpenFiles: true` (bounds memory), `flutterOutline: true`. Rusty Studio renders `dart/textDocument/publishClosingLabels` and the Flutter outline.
+**Analysis.** `dart language-server --client-id=rusty --client-version=<v>` with initializationOptions `onlyAnalyzeProjectsWithOpenFiles: true` (bounds memory), `flutterOutline: true`. Rusty Studio renders `dart/textDocument/publishClosingLabels` and the Flutter outline.
 
 **Debug (v3).** `flutter debug_adapter` speaks DAP. Launch args are `program`, `cwd`, `toolArgs`; the custom requests are `hotReload` and `hotRestart`. How to pick the device (`toolArgs: ["-d", <id>]`) is unverified.
 
@@ -923,7 +923,7 @@ Where gpui 0.3.0 already pins a crate (parking\_lot, async-channel, schemars), R
 - **App.** `~/Library/Application Support/Kiln/`: settings, keymap, themes, ledger, crash journal, `kiln.sock`.
 - **Settings.** JSONC layered default, user, project; schema from schemars; unknown keys warn; a version field drives migrations; writes go to a temp file then a rename.
 - **Crash journal.** One second after the last edit, each dirty buffer is written to `backups/<project>/<buffer>.json` `{path, encoding, eol, base_xxh3, text}`. Rusty Studio builds with panic=abort, because a caught panic could leave shared state half-changed; the journal is what protects the user's work, and the indexer runs as a separate child. After an unclean exit, recovered buffers reopen dirty with a diff against disk.
-- **Session restore.** Windows, splits, tabs and cursors come back; only visible tabs load their text. `kiln <path>` hands the path to a running instance over `kiln.sock`.
+- **Session restore.** Windows, splits, tabs and cursors come back; only visible tabs load their text. `rusty <path>` hands the path to a running instance over `kiln.sock`.
 
 ### Git write safety
 
@@ -937,7 +937,7 @@ Where gpui 0.3.0 already pins a crate (parking\_lot, async-channel, schemars), R
 - **Terminal.** alacritty\_terminal, one repaint per frame, `$SHELL -l`, 10k lines of scrollback; `path:line:col` opens in the editor.
 - **Diagnostics.** No telemetry. Daily log files kept for 7 days, a panic file per crash, and "Export diagnostics" builds a local zip of logs, versions, the ledger and frame histograms with tokens redacted and no environment.
 - **Testing.** gpui's TestAppContext for UI; golden captures per tool version in `tests/captures/<tool>/<version>/` with insta snapshots; a fake adb server selected through `ANDROID_ADB_SERVER_PORT`; a scripted LSP that stalls, crashes mid-request and sends applyEdit; a fake gradlew that honours SIGINT; proptest for undo and UTF-16 offsets; cargo-fuzz for binary XML, arsc, class files, metadata and adb; lifecycle tests that SIGKILL Rusty Studio and check the reap on relaunch. A nightly macOS arm64 job runs the pinned real tools against every command-contract row.
-- **Packaging.** `Rusty Studio.app` holds `kiln` (UI plus `mcp` and `open` modes) and `kiln-git-helper`. Sign inside out with `codesign --options runtime --timestamp` (never `--deep`), notarise with `xcrun notarytool submit --wait`, staple, and keep every dSYM. Updates through Sparkle 2.11.0 (MIT) with an EdDSA-signed appcast and a daily check the user can turn off.
+- **Packaging.** `Rusty Studio.app` holds `rusty` (UI plus `mcp` and `open` modes) and `kiln-git-helper`. Sign inside out with `codesign --options runtime --timestamp` (never `--deep`), notarise with `xcrun notarytool submit --wait`, staple, and keep every dSYM. Updates through Sparkle 2.11.0 (MIT) with an EdDSA-signed appcast and a daily check the user can turn off.
 
 ### Failure modes
 
@@ -1021,7 +1021,7 @@ Three reviewers argued the risks in two rounds: a senior Android developer (woul
 | SDK and AVDs | Rust lists packages and AVDs from files; `sdkmanager` installs and `avdmanager` creates. Rust writers wait for v2 | none |
 | Java | Tree-sitter plus the index in v1; jdtls in v1.5 if G4 passes | G4 |
 | Agents | v1: Claude Code in the terminal plus Rusty Studio's MCP server. v2: the ACP panel | none |
-| First release | M1 ships a headless `kiln` CLI plus MCP (sync, build and parse, run, logcat, emulator, screenshot) to design partners only. It is also the fallback product if G0 fails | Fewer than 5 of 10 partners' agents use it weekly: drop the fallback claim |
+| First release | M1 ships a headless `rusty` CLI plus MCP (sync, build and parse, run, logcat, emulator, screenshot) to design partners only. It is also the fallback product if G0 fails | Fewer than 5 of 10 partners' agents use it weekly: drop the fallback claim |
 
 **Two gates added to M0.** G0, the editor spike above. G6, the sync init script and `android describe` on AGP N and N−1 (8.x and 9.x); if both break on AGP 9, a Tooling API helper of about 6 engineer-weeks is built, or the project stops.
 

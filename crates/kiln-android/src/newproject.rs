@@ -1,5 +1,5 @@
 //! New project from an embedded template (Kotlin, Kotlin DSL, a version catalog). The app's
-//! sheet, `kiln new` and MCP `create_project` all go through [`create`].
+//! sheet, `rusty new` and MCP `create_project` all go through [`create`].
 //!
 //! Versions are the ones fixtures/multi builds with, and the libraries are versions already in
 //! the local Gradle cache, so a new project syncs and builds without downloads.

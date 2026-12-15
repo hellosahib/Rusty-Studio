@@ -89,14 +89,14 @@ pub fn main(args: &[String]) -> Option<ExitCode> {
         Ok(None) => return None,
         Ok(Some(u)) => u,
         Err(e) => {
-            eprintln!("kiln: {e}\n{}", crate::USAGE);
+            eprintln!("rusty: {e}\n{}", crate::USAGE);
             return Some(ExitCode::from(2));
         }
     };
     let root = match u.project.clone().map_or_else(std::env::current_dir, std::path::absolute) {
         Ok(r) => r.canonicalize().unwrap_or(r),
         Err(e) => {
-            eprintln!("kiln: project path: {e}");
+            eprintln!("rusty: project path: {e}");
             return Some(ExitCode::from(2));
         }
     };
@@ -104,7 +104,7 @@ pub fn main(args: &[String]) -> Option<ExitCode> {
         Ok(true) => ExitCode::SUCCESS,
         Ok(false) => ExitCode::FAILURE,
         Err(e) => {
-            eprintln!("kiln: {e:#}");
+            eprintln!("rusty: {e:#}");
             ExitCode::FAILURE
         }
     })
@@ -256,7 +256,7 @@ fn logcat(ctx: &Ctx, u: &Ui) -> anyhow::Result<bool> {
     r?;
     let timed_out = timed_out.load(Ordering::SeqCst);
     if timed_out && !found {
-        eprintln!("kiln: logcat: timed out after {} s", timeout.unwrap_or_default().as_secs_f64());
+        eprintln!("rusty: logcat: timed out after {} s", timeout.unwrap_or_default().as_secs_f64());
     }
     Ok(found || (until.is_none() && !timed_out))
 }

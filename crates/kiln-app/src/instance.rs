@@ -1,5 +1,5 @@
 //! One Kiln per user (`kiln_proc::instance`): the first plain launch serves kiln.sock, later
-//! launches and `kiln <path>` hand it a folder to open, and `kiln mcp` forwards its tool calls.
+//! launches and `rusty <path>` hand it a folder to open, and `rusty mcp` forwards its tool calls.
 //! The socket threads reach the window through two process-wide slots, because the window's
 //! state (and its channel) is rebuilt whenever a project closes.
 
@@ -11,7 +11,7 @@ use kiln_mcp::{Allow, Approver, Ui};
 use kiln_proc::instance::{Handler, Instance};
 use serde_json::Value;
 
-/// Folders `kiln <path>` asked to open; the window takes them on its next pump.
+/// Folders `rusty <path>` asked to open; the window takes them on its next pump.
 pub static OPEN: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
 /// The open project's MCP side, for forwarded calls; None when no project is open.
 pub static FORWARD: Mutex<Option<Forward>> = Mutex::new(None);
@@ -119,7 +119,7 @@ mod tests {
     }
 
     /// The primary serves ping, open (Gradle projects only, queued for the window) and mcp
-    /// (refused until a project is open, so `kiln mcp` runs the call itself).
+    /// (refused until a project is open, so `rusty mcp` runs the call itself).
     #[test]
     fn primary_serves_open_ping_and_mcp() {
         let d = dir("serve");

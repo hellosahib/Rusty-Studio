@@ -1,4 +1,4 @@
-//! `kiln index serve` as Kiln runs it: spawned through the supervisor (ledger kind Indexer),
+//! `rusty index serve` as Kiln runs it: spawned through the supervisor (ledger kind Indexer),
 //! fed a malformed jar, still answering, and gone from the ledger after shutdown.
 
 use std::fs;
@@ -18,7 +18,7 @@ fn child_survives_a_malformed_jar_and_is_in_the_ledger() {
     fs::write(dir.join("bad.aar"), [0u8; 64]).unwrap();
 
     let sup = Supervisor::open(dir.join("ledger.json")).unwrap();
-    let mut c = Client::spawn(&sup, env!("CARGO_BIN_EXE_kiln").as_ref()).unwrap();
+    let mut c = Client::spawn(&sup, env!("CARGO_BIN_EXE_rusty").as_ref()).unwrap();
     let pid = c.pid();
     assert!(sup.entries().iter().any(|e| e.pid == pid && e.kind == Kind::Indexer));
 

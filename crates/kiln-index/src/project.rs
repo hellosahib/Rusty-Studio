@@ -1,7 +1,7 @@
 //! What to index for a Gradle project. With a synced model (`.kiln/model.json`): every source set's
 //! roots, plus from the AGP dumps Kiln's sync writes to `<module>/build/kiln/` the boot classpath
 //! (android.jar of compileSdk), the default variant's generated sources and its class-folder jars
-//! (R.jar), plus every library artifact of a `.kiln/deps-*.json` that `kiln deps` left. Gradle is
+//! (R.jar), plus every library artifact of a `.kiln/deps-*.json` that `rusty deps` left. Gradle is
 //! never run from here. Before a sync: `src/<set>/java|kotlin` under the project by convention, and
 //! the SDK's android.jar for the highest `compileSdk` the build files name (else the newest
 //! platform installed).
@@ -71,7 +71,7 @@ pub fn options(root: &Path) -> (Options, Vec<String>) {
             }
         }
         if deps.is_empty() {
-            notes.push("no library jars: run `kiln deps` once to record the classpath".into());
+            notes.push("no library jars: run `rusty deps` once to record the classpath".into());
         }
     } else {
         notes.push("not synced: sources by convention, android.jar only".into());

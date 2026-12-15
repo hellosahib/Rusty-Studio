@@ -19,10 +19,10 @@ kiln-lsp      LSP client over stdio, fake server, jdtls/kotlin-lsp hosting,
 kiln-mcp      MCP over stdio and loopback HTTP                            -> android, proc, trace
 kiln-git      Git through the git CLI: status, hunks, stage, commit, switch (no Rusty Studio deps)
 kiln-index    symbol index: tree-sitter Kotlin/Java, class-file reader, on-disk cache,
-              completion, definition, outline; the `kiln index serve` child   -> android, proc
+              completion, definition, outline; the `rusty index serve` child   -> android, proc
 kiln-emu      emulator gRPC: streamScreenshot frames, sendMouse/sendKey; the only tokio user
                                                                           (no Rusty Studio deps)
-kiln-cli      the `kiln` binary                                           -> android, debug, git, index, lsp, mcp, proc, trace
+kiln-cli      the `rusty` binary                                           -> android, debug, git, index, lsp, mcp, proc, trace
 kiln-app      the `kiln-app` binary (gpui)                                -> android, emu, mcp, proc
 ```
 
@@ -38,7 +38,7 @@ runtime on one thread per Running Devices stream, behind std types (D2 exception
   ledger entry before returning.
 - Ledger: `~/Library/Application Support/Kiln/ledger.json`, a JSON array of `Entry {kind, pid,
   start_time, exe, argv, cwd, owner}`. `start_time` comes from `proc_pidinfo(PROC_PIDTBSDINFO)`.
-  Every read-modify-write holds `flock` on the file, because the CLI, the app and `kiln mcp` share
+  Every read-modify-write holds `flock` on the file, because the CLI, the app and `rusty mcp` share
   it.
 - On `open`, entries that still match a live `(pid, start_time)` and whose owner is dead are
   reaped: persistent kinds (GradleDaemon, KotlinDaemon, Emulator) are adopted by the new owner,
@@ -50,7 +50,7 @@ runtime on one thread per Running Devices stream, behind std types (D2 exception
   `~/Library/Application Support/Kiln/lock` for its lifetime and serves `kiln.sock` (0600, peers
   of another uid dropped). Requests are one JSON line each: `{ping}`, `{open: path}`,
   `{mcp: msg, project, allow}`. Only the lock holder replaces a stale socket, and only after a
-  connect to it fails. `kiln mcp` forwards tool calls to the running app when it has the same
+  connect to it fails. `rusty mcp` forwards tool calls to the running app when it has the same
   project open; the client's `--allow-*` flags must allow a call first (a refusal there stays a
   refusal, nobody is asked), then the app's own gate: its flags or the user's click. So
   forwarding never relaxes a gate. With no app the call runs in-process under the flags alone.
@@ -58,7 +58,7 @@ runtime on one thread per Running Devices stream, behind std types (D2 exception
   effect is refused ("open this project in Rusty Studio, or quit Rusty Studio"), so nothing acts without a click
   while Rusty Studio is on screen. The app (`kiln-app/src/instance.rs`) acquires on a plain launch (only
   `--project`, `--nav`, `--appearance`); a second plain launch hands over its `--project` (or
-  pings) and exits 0, and `kiln <path>` / `kiln open <path>` do the same from the CLI ("no Rusty Studio
+  pings) and exits 0, and `rusty <path>` / `rusty open <path>` do the same from the CLI ("no Rusty Studio
   running", exit 1, without an app). The window opens the folder through the unsaved-changes
   dialog and comes to the front. Scripted runs (any other flag) stay out of it, so checks can run
   beside a user's Rusty Studio.
@@ -67,7 +67,7 @@ runtime on one thread per Running Devices stream, behind std types (D2 exception
   is adopted when a `KotlinCompileDaemon` pid appears during a build that was not there before it.
   Rusty Studio stops daemons only by ledger pid, never with `gradlew --stop`.
 - Memory: `footprint(pid)` (phys_footprint via `proc_pid_rusage`) and `rss(pid)`.
-- `Kind::Indexer` is the symbol index child (`kiln index serve`). It is not persistent: it is
+- `Kind::Indexer` is the symbol index child (`rusty index serve`). It is not persistent: it is
   stopped with its owner, and it exits on its own when stdin closes.
 
 ## Symbol index (`kiln-index`)
@@ -92,9 +92,9 @@ runtime on one thread per Running Devices stream, behind std types (D2 exception
 - Queries: completion by prefix and camel humps, definition by name from a file (imports, the
   file, its package, star imports, default imports) or at a position (adds locals and parameters,
   inherited members, `super.`), outline, workspace symbols. Every answer has `source: "index"`.
-- Child: `kiln index serve`, line-delimited JSON on stdio (`serve.rs`). `serve::Client::spawn`
-  starts it through the Supervisor as `Kind::Indexer`. The child is a subcommand of `kiln`, not
-  a separate binary, because the bundle already ships and signs `kiln`.
+- Child: `rusty index serve`, line-delimited JSON on stdio (`serve.rs`). `serve::Client::spawn`
+  starts it through the Supervisor as `Kind::Indexer`. The child is a subcommand of `rusty`, not
+  a separate binary, because the bundle already ships and signs `rusty`.
 
 ## Environment (`kiln-android::env`)
 
@@ -171,12 +171,12 @@ runtime on one thread per Running Devices stream, behind std types (D2 exception
   (ledger emulators only), `screenshot` (image content), `ui_tree` (≤300 nodes), `tap`, `swipe`,
   `type_text`, `sync_project`, `run_tests` (≤20 failures), `lint` (≤50 problems),
   `run_gradle_task`, `create_project {dir, name, template, package, min_sdk}`, `open_file {path, line, column}` and
-  `show_diff {path, new_text}` (both read-only; they need the app and answer so from `kiln mcp`).
+  `show_diff {path, new_text}` (both read-only; they need the app and answer so from `rusty mcp`).
   Each carries readOnly / destructive / idempotent / openWorld hints, and
   descriptions say device and app text is untrusted.
 - Opt-ins: `--allow-device-input` (tap, swipe, type_text), `--allow-gradle-tasks`
   (run_gradle_task), `--allow-create-project` (create_project), `--allow-first-build` (any
-  side-effecting tool on a project with no `.kiln/last-build.json`). Headless `kiln mcp` refuses
+  side-effecting tool on a project with no `.kiln/last-build.json`). Headless `rusty mcp` refuses
   what its flags don't cover, naming the flag. In the app (HTTP, and forwarded calls the client's
   flags allow) such a call shows a non-modal approval card instead (`kiln_mcp::Approver`,
   `workspace/approve.rs`): the tool, what it does in plain words ("tap at 720, 1560 on Pixel 9
@@ -188,13 +188,13 @@ runtime on one thread per Running Devices stream, behind std types (D2 exception
 - Every call, refusals included, is appended to `<root>/.kiln/command-log.jsonl` with the command
   it ran (never image bytes); an approval decision adds `approval` (once, session, denied,
   timeout) and `client`.
-- Transports: stdio for `kiln mcp`; HTTP POST on `127.0.0.1:<random>` inside the app. Any
+- Transports: stdio for `rusty mcp`; HTTP POST on `127.0.0.1:<random>` inside the app. Any
   `Origin` header → 403, `Host` ≠ `127.0.0.1:<port>` → 403, wrong or missing bearer token → 401.
   The token is 32 random bytes from `/dev/urandom`, hex, in `mcp.json` (0600).
 
 ## CLI (`kiln-cli`)
 
-`kiln --help` is the full list. Groups: project (`sync`, `model`, `deps`, `build`, `run`, `test`,
+`rusty --help` is the full list. Groups: project (`sync`, `model`, `deps`, `build`, `run`, `test`,
 `lint`, `wrapper`), device (`devices`, `shell`, `pid`, `screenshot`, `ui`, `tap`, `swipe`,
 `type`, `key`, `logcat [--filter]`), emulator and SDK (`avds`, `emulator`, `avd`, `sdk`),
 `signing init`, `debug`, `trace`, `daemons`, `mcp`, `index` (`build`, `stats`, `query`, `def`,
@@ -227,7 +227,7 @@ a line containing the text arrives, so scripts and tests terminate.
     the tooltip), the emulator, logcat, the language servers and the index ("Indexing…" while
     its first open runs, then "index · N MB", its footprint).
 - Symbol index in the app (`index.rs`, `editor/intel.rs`, `editor/symbols.rs`): one
-  `kiln index serve` child per open project (`kiln` beside `kiln-app`, else on PATH), started
+  `rusty index serve` child per open project (`rusty` beside `kiln-app`, else on PATH), started
   once the environment is in (`Ev::Opened`) and only while settings.json `index_enabled` (default
   true). A worker thread owns `serve::Client`; each request answers on its own channel that the
   editor polls on its tick, so the UI never waits. It is fed `changed` on save and for every
@@ -293,7 +293,7 @@ a line containing the text arrives, so scripts and tests terminate.
 - New Project sheet: Compose, Views or No Activity template; name, package (follows the name
   until edited), save location (native picker), minimum SDK (23 to 36, default 24; only compileSdk 36 must be installed),
   Kotlin. Create writes the project, opens it and syncs. The generator is
-  `kiln_android::newproject::create`, shared with `kiln new` and MCP `create_project`; the
+  `kiln_android::newproject::create`, shared with `rusty new` and MCP `create_project`; the
   templates and the Gradle wrapper (Apache-2.0, `crates/kiln-android/wrapper/NOTICE`) are built
   in, pinned to AGP 8.13.0, Gradle 9.0.0, Kotlin 2.2.20 and compileSdk 36, so creating needs no
   network. It writes with `create_new` into a missing or empty folder only.

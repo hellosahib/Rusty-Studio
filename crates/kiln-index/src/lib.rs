@@ -6,7 +6,7 @@
 //! one table cached under `<cache>/<hash of roots>/`, reused per file while its mtime and size
 //! are unchanged. Answers carry `source: "index"`: they are name-based, not type-checked.
 //!
-//! The index runs as its own child process (`kiln index serve`, [`serve`]), so a jar that breaks
+//! The index runs as its own child process (`rusty index serve`, [`serve`]), so a jar that breaks
 //! the reader takes down only the indexer.
 
 use std::collections::{HashMap, HashSet};

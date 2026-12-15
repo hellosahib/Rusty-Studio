@@ -1,5 +1,5 @@
 //! The New Project sheet on the start screen: template, name, package, save location, minimum
-//! SDK. Create writes the project with `kiln_android::newproject::create` (the code `kiln new`
+//! SDK. Create writes the project with `kiln_android::newproject::create` (the code `rusty new`
 //! and MCP `create_project` run), then opens and syncs it.
 
 use std::path::{Path, PathBuf};

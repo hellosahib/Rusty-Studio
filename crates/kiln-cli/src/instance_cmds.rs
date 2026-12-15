@@ -1,4 +1,4 @@
-//! `kiln instance`, `kiln open <path>` and the stdio `kiln mcp`, which forwards to a running Kiln app over kiln.sock.
+//! `rusty instance`, `rusty open <path>` and the stdio `rusty mcp`, which forwards to a running Kiln app over kiln.sock.
 //! Neither ever takes the instance lock: only the app does (`kiln_proc::instance`).
 
 use std::path::Path;
@@ -20,7 +20,7 @@ pub fn status() -> anyhow::Result<bool> {
     Ok(true)
 }
 
-/// `kiln <path>` / `kiln open <path>`: the running app opens the folder (asking about unsaved
+/// `rusty <path>` / `rusty open <path>`: the running app opens the folder (asking about unsaved
 /// files first) and comes to the front. False (exit 1) when no Kiln app runs.
 pub fn open(path: &Path) -> anyhow::Result<bool> {
     let abs = std::path::absolute(path)?;
