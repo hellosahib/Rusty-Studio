@@ -112,7 +112,9 @@ pub fn item(s: &Sym) -> Item {
         _ => 0,
     };
     // `fun greet(name: String): String` → `(name: String): String`; a class keeps its header.
-    let tail = s.sig.split_once(s.name.as_str()).map(|(_, t)| t.trim()).filter(|t| t.starts_with('(') || t.starts_with(':'));
+    // The name right before `(` first: a receiver may contain it (`fun TextScope.Text(…)`).
+    let call = s.sig.find(&format!("{}(", s.name)).map(|i| &s.sig[i + s.name.len()..]);
+    let tail = call.or_else(|| s.sig.split_once(s.name.as_str()).map(|(_, t)| t.trim())).filter(|t| t.starts_with('(') || t.starts_with(':'));
     let at = if s.container.is_empty() { &s.fqn } else { &s.container };
     let detail = match tail {
         Some(t) => format!("{t}  {at}"),
@@ -345,6 +347,8 @@ mod tests {
                 ("RED".into(), "  Color".into(), "c"),
             ]
         );
+        let ext = Sym { name: "Text".into(), sig: "fun TextScope.Text(text: String, color: Color = ...): Unit".into(), container: "a".into(), ..Default::default() };
+        assert_eq!(item(&ext).detail, "(text: String, color: Color = ...): Unit  a");
         let kinds = ["class", "interface", "enum", "object", "annotation", "typealias", "function", "constructor", "property", "field", "enum_entry", "local"];
         let marks: Vec<&str> = kinds.iter().map(|k| item(&Sym { kind: k.to_string(), ..Default::default() }).kind).collect();
         assert_eq!(marks, ["C", "C", "C", "C", "C", "C", "f", "f", "v", "v", "c", "v"]);

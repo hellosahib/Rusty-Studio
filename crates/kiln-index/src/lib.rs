@@ -19,6 +19,7 @@ use std::time::{Instant, UNIX_EPOCH};
 use serde::Serialize;
 
 pub mod classfile;
+mod kmeta;
 pub mod project;
 pub mod serve;
 mod source;

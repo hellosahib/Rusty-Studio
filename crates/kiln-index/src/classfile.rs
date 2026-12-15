@@ -1,8 +1,9 @@
 //! Library declarations from jars and AARs. A zip's central directory is read by hand (stored and
 //! deflate entries; an AAR's `classes.jar` and `libs/*.jar` are read the same way from memory),
 //! and each class file only for its declarations: the constant pool, access flags, this, super,
-//! interfaces, fields and methods with their descriptors, and the `Signature` attribute. Every
-//! other attribute, `Code` (method bodies) included, is skipped by its length and never decoded.
+//! interfaces, fields and methods with their descriptors, the `Signature` attribute, and the
+//! class's `@kotlin.Metadata` (its functions' source signatures, [`crate::kmeta`]). Every other
+//! attribute, `Code` (method bodies) included, is skipped by its length and never decoded.
 //! Every read is bounds-checked: a malformed jar is an error, never a panic.
 
 use crate::table::{Decl, Kind, Vis};
@@ -173,6 +174,7 @@ pub fn class(b: &[u8]) -> Res<Option<ClassDecls>> {
     // Utf8 constants by index, and Class constants' name index.
     let mut utf8: Vec<Option<&[u8]>> = vec![None; n];
     let mut class_name: Vec<u16> = vec![0; n];
+    let mut ints: Vec<Option<i32>> = vec![None; n];
     let mut i = 1;
     while i < n {
         let tag = c.u8()?;
@@ -188,7 +190,11 @@ pub fn class(b: &[u8]) -> Res<Option<ClassDecls>> {
             15 => {
                 c.take(3)?;
             }
-            3 | 4 | 9 | 10 | 11 | 12 | 17 | 18 => {
+            3 => {
+                let s = c.take(4)?;
+                ints[i] = Some(i32::from_be_bytes([s[0], s[1], s[2], s[3]]));
+            }
+            4 | 9 | 10 | 11 | 12 | 17 | 18 => {
                 c.take(4)?;
             }
             // Long and Double take two slots.
@@ -230,12 +236,21 @@ pub fn class(b: &[u8]) -> Res<Option<ClassDecls>> {
     };
     let fields = members(&mut c)?;
     let methods = members(&mut c)?;
-    let signature = attributes(&mut c, &utf)?;
-    Ok(decls(access, &this, sup.as_deref(), &ifaces, signature.as_deref(), &fields, &methods))
+    let mut annotations = None;
+    let signature = attributes_with(&mut c, &utf, &mut annotations)?;
+    // Metadata that doesn't decode leaves the descriptors' signatures: never an error.
+    let raw = |i: u16| utf8.get(i as usize).copied().flatten();
+    let meta = annotations.and_then(|a| kotlin_metadata(a, &raw, &|i| ints.get(i as usize).copied().flatten()));
+    Ok(decls(access, &this, sup.as_deref(), &ifaces, signature.as_deref(), &fields, &methods, meta.as_ref()))
 }
 
 /// Skips every attribute by its length, keeping only `Signature`'s value.
 fn attributes(c: &mut Cur, utf: &dyn Fn(u16) -> Res<String>) -> Res<Option<String>> {
+    attributes_with(c, utf, &mut None)
+}
+
+/// [`attributes`], also keeping `RuntimeVisibleAnnotations`' body.
+fn attributes_with<'a>(c: &mut Cur<'a>, utf: &dyn Fn(u16) -> Res<String>, annotations: &mut Option<&'a [u8]>) -> Res<Option<String>> {
     let n = c.u16()?;
     let mut sig = None;
     for _ in 0..n {
@@ -244,9 +259,89 @@ fn attributes(c: &mut Cur, utf: &dyn Fn(u16) -> Res<String>) -> Res<Option<Strin
         let body = c.take(len)?;
         if len == 2 && utf(name).is_ok_and(|n| n == "Signature") {
             sig = Some(utf(u16::from_be_bytes([body[0], body[1]]))?);
+        } else if utf(name).is_ok_and(|n| n == "RuntimeVisibleAnnotations") {
+            *annotations = Some(body);
         }
     }
     Ok(sig)
+}
+
+/// Modified UTF-8 (JVMS 4.4.7) as UTF-16 units: NUL is `C0 80`, which `d1`'s bytes need.
+fn mutf8(b: &[u8]) -> Vec<u16> {
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        let x = b[i] as u16;
+        let at = |k: usize| b.get(i + k).map_or(0, |&y| (y & 0x3f) as u16);
+        if x & 0x80 == 0 {
+            out.push(x);
+            i += 1;
+        } else if x & 0xE0 == 0xC0 {
+            out.push(((x & 0x1f) << 6) | at(1));
+            i += 2;
+        } else {
+            out.push(((x & 0x0f) << 12) | (at(1) << 6) | at(2));
+            i += 3;
+        }
+    }
+    out
+}
+
+/// The function signatures of `@kotlin.Metadata(k, d1, d2)` among a class's annotations.
+fn kotlin_metadata<'a>(b: &[u8], raw: &dyn Fn(u16) -> Option<&'a [u8]>, int: &dyn Fn(u16) -> Option<i32>) -> Option<crate::kmeta::Sigs> {
+    let mut c = Cur { b, i: 0 };
+    let n = c.u16().ok()?;
+    for _ in 0..n {
+        let ty = raw(c.u16().ok()?)?;
+        let pairs = c.u16().ok()?;
+        let (mut k, mut d1, mut d2) = (None, Vec::new(), Vec::new());
+        for _ in 0..pairs {
+            let name = raw(c.u16().ok()?)?;
+            let tag = c.u8().ok()?;
+            match (name, tag) {
+                (b"k", b'I') => k = int(c.u16().ok()?),
+                (b"d1" | b"d2", b'[') => {
+                    let m = c.u16().ok()?;
+                    for _ in 0..m {
+                        if c.u8().ok()? != b's' {
+                            return None;
+                        }
+                        let s = mutf8(raw(c.u16().ok()?)?);
+                        if name == b"d1" { d1.push(s) } else { d2.push(String::from_utf16_lossy(&s)) }
+                    }
+                }
+                _ => skip_element(&mut c, tag)?,
+            }
+        }
+        if ty == b"Lkotlin/Metadata;" {
+            return crate::kmeta::sigs(k?, &d1, &d2);
+        }
+    }
+    None
+}
+
+/// Past one annotation element_value (JVMS 4.7.16.1) whose tag was read.
+fn skip_element(c: &mut Cur, tag: u8) -> Option<()> {
+    match tag {
+        b'B' | b'C' | b'D' | b'F' | b'I' | b'J' | b'S' | b'Z' | b's' | b'c' => drop(c.take(2).ok()?),
+        b'e' => drop(c.take(4).ok()?),
+        b'@' => {
+            c.take(2).ok()?;
+            for _ in 0..c.u16().ok()? {
+                c.take(2).ok()?;
+                let t = c.u8().ok()?;
+                skip_element(c, t)?;
+            }
+        }
+        b'[' => {
+            for _ in 0..c.u16().ok()? {
+                let t = c.u8().ok()?;
+                skip_element(c, t)?;
+            }
+        }
+        _ => return None,
+    }
+    Some(())
 }
 
 fn vis(access: u16) -> Vis {
@@ -261,7 +356,8 @@ fn vis(access: u16) -> Vis {
     }
 }
 
-fn decls(access: u16, this: &str, sup: Option<&str>, ifaces: &[String], sig: Option<&str>, fields: &[Member], methods: &[Member]) -> Option<ClassDecls> {
+#[allow(clippy::too_many_arguments)]
+fn decls(access: u16, this: &str, sup: Option<&str>, ifaces: &[String], sig: Option<&str>, fields: &[Member], methods: &[Member], meta: Option<&crate::kmeta::Sigs>) -> Option<ClassDecls> {
     if access & ACC_SYNTHETIC != 0 {
         return None;
     }
@@ -342,8 +438,17 @@ fn decls(access: u16, this: &str, sup: Option<&str>, ifaces: &[String], sig: Opt
             None => m.name.as_str(),
         };
         let (kind, mname) = if m.name == "<init>" { (Kind::Constructor, name.clone()) } else { (Kind::Function, src.to_string()) };
-        let s = method_sig(m.signature.as_deref(), &m.desc, &mname, kind == Kind::Constructor).unwrap_or_else(|| format!("{mname}{}", m.desc));
-        out.push(mk(mname, kind, vis(m.access), member_container.clone(), cap(format!("{}{s}", mods(m.access)))));
+        // Kotlin's own signature when the metadata names this method (by JVM name and descriptor,
+        // else by name when it gave no JVM signature).
+        let kotlin = meta.and_then(|k| k.get(&(m.name.clone(), Some(m.desc.clone()))).or_else(|| k.get(&(m.name.clone(), None))));
+        let s = match kotlin {
+            Some(k) if kind == Kind::Function => k.clone(),
+            _ => {
+                let s = method_sig(m.signature.as_deref(), &m.desc, &mname, kind == Kind::Constructor).unwrap_or_else(|| format!("{mname}{}", m.desc));
+                format!("{}{s}", mods(m.access))
+            }
+        };
+        out.push(mk(mname, kind, vis(m.access), member_container.clone(), cap(s)));
     }
     Some(ClassDecls { pkg: pkg.replace('/', "."), decls: out })
 }
@@ -802,5 +907,28 @@ pub(crate) mod tests {
             let _ = archive(&b, &mut Vec::new());
         }
         assert!(archive(b"not a zip at all", &mut errs).is_err());
+    }
+}
+
+#[cfg(test)]
+mod kotlin_metadata_tests {
+    /// Classes kotlinc compiled from crates/kiln-index/tests/data/kmeta/Meta.kt: the source's own
+    /// signatures, not the descriptors' (`Px` is a value class, a `long` on the JVM).
+    #[test]
+    fn functions_read_as_written() {
+        let sigs = |f: &str| -> Vec<String> {
+            let b = std::fs::read(format!("{}/tests/data/kmeta/{f}.class", env!("CARGO_MANIFEST_DIR"))).unwrap();
+            super::class(&b).unwrap().unwrap().decls.into_iter().filter(|d| d.kind == super::Kind::Function).map(|d| d.sig).collect()
+        };
+        assert_eq!(
+            sigs("MetaKt"),
+            [
+                "fun paint(text: String, size: Px = ..., tint: Px? = ..., vararg tags: String): Unit",
+                "fun <T> List<T>.top(n: Int = ...): Map<String, List<T>>",
+                "suspend fun load(block: suspend (Int) -> String?): Pair<Int, *>?",
+            ]
+        );
+        // A property's getter has no function metadata: its descriptor's signature stays.
+        assert_eq!(sigs("Box"), ["T getItem()", "fun <R> map(f: (T) -> R, label: String? = ...): Box<R>"]);
     }
 }

@@ -82,10 +82,11 @@ holds the open items in detail.
   through those bursts (Lsp::answers); seen on screen (673c28b), members after `.` too. The
   server's own order put `Context.TEXT_*` constants above Compose `Text`; the popup now ranks
   names the file imports, then the typed case's prefix, first; seen on screen (e5428e6).
-- kotlin-lsp offers JDK-internal classes (`Text` in `jdk.javadoc.internal.doclets…`) beside
-  real ones; the popup could drop `*.internal.*` packages.
-- Index completion shows JVM parameter types for Kotlin functions (`long` for `Color`), from the
-  class-file descriptor.
+- Unseen on screen: completion hides `jdk.*`, `sun.*`, `com.sun.*` and the `internal` packages
+  of androidx, android, kotlin and kotlinx, in the index and in kotlin-lsp's list (c119f07); index
+  suggestions show Kotlin source signatures from `@kotlin.Metadata`, e.g. `Text(text: String,
+  modifier: Modifier = ..., color: Color = ...)`, not the descriptor's `long`. Property getters,
+  enum `values()` and annotation members keep the descriptor form (no function metadata).
 - The "kotlin-lsp never settles" loop seen with a trace was the trace itself: a `KILN_LSP_TRACE`
   file inside the project, or beside it in its parent folder, is a write per message, which
   kotlin-lsp re-indexes (inside: 10,067 Indexing runs in 4 minutes; beside: 2,252 in 2 minutes;
