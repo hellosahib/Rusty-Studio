@@ -238,6 +238,7 @@ impl Workspace {
             let serial = serial.clone();
             div()
                 .id("screen")
+                .debug_selector(|| "screen-image".into())
                 .relative()
                 .flex_none() // never squeezed: taps map against this box's size
                 .w(px(VIEW_W))
@@ -246,11 +247,14 @@ impl Workspace {
                 .overflow_hidden()
                 .cursor_pointer()
                 .child(img(ImageSource::Render(image.clone())).size_full())
-                .child(canvas(move |b, _, _| bounds.set(b), |_, _, _, _| {}).absolute().size_full())
+                // Pinned to the box: an unplaced absolute child sits after the image, a screen lower.
+                .child(canvas(move |b, _, _| bounds.set(b), |_, _, _, _| {}).absolute().inset_0())
                 .on_mouse_down(MouseButton::Left, {
                     let serial = serial.clone();
                     cx.listener(move |w, e: &MouseDownEvent, _, _| {
-                        if let Some((x, y)) = to_device(e.position, w.screen_bounds.get(), dev) {
+                        let at = to_device(e.position, w.screen_bounds.get(), dev);
+                        eprintln!("kiln-app: screen down at {:?} in {:?} → device {at:?}", e.position, w.screen_bounds.get());
+                        if let Some((x, y)) = at {
                             w.services.pointer(serial.clone(), Pointer::Down, x, y);
                         }
                     })
@@ -268,7 +272,9 @@ impl Workspace {
                 .on_mouse_up(MouseButton::Left, {
                     let serial = serial.clone();
                     cx.listener(move |w, e: &MouseUpEvent, _, _| {
-                        if let Some((x, y)) = to_device(e.position, w.screen_bounds.get(), dev) {
+                        let at = to_device(e.position, w.screen_bounds.get(), dev);
+                        eprintln!("kiln-app: screen up at {:?} → device {at:?}", e.position);
+                        if let Some((x, y)) = at {
                             w.services.pointer(serial.clone(), Pointer::Up, x, y);
                         }
                     })

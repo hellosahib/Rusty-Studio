@@ -176,7 +176,14 @@ pub fn open(port: u16, token: &str, width: u32) -> anyhow::Result<Stream> {
                 let lcd = c.lcd().await?;
                 // Both sides, or the emulator sends full size; it keeps the aspect ratio inside the box.
                 let height = (width as u64 * lcd.1 as u64 / lcd.0.max(1) as u64) as u32;
-                let body = c.call("streamScreenshot", &ImageFormat { format: RGBA8888, width, height }).await?;
+                let fmt = ImageFormat { format: RGBA8888, width, height };
+                // The stream sends a frame only when the screen changes, so a still screen would
+                // show nothing for seconds: take one picture first.
+                let first: Image = c.unary("getScreenshot", &fmt).await?;
+                if let Some(f) = image_frame(first)? {
+                    s.put(Ok(f));
+                }
+                let body = c.call("streamScreenshot", &fmt).await?;
                 anyhow::Ok((c, lcd, body))
             };
             let mut c = match started.await {
@@ -224,7 +231,10 @@ async fn frames(mut body: h2::RecvStream, slot: Arc<Slot>) {
 
 /// An `Image` as a frame; None for the empty image the emulator sends while the display is off.
 fn decode_frame(m: Bytes) -> anyhow::Result<Option<Frame>> {
-    let img = Image::decode(m)?;
+    image_frame(Image::decode(m)?)
+}
+
+fn image_frame(img: Image) -> anyhow::Result<Option<Frame>> {
     if img.image.is_empty() {
         return Ok(None);
     }

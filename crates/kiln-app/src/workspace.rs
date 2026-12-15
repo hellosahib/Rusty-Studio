@@ -2683,6 +2683,35 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    /// A click on the middle of the Running Devices frame reaches the device as a press and a
+    /// release at the middle of its screen, in device pixels.
+    #[gpui::test]
+    fn screen_click_reaches_the_device(cx: &mut gpui::TestAppContext) {
+        let root = std::env::temp_dir().join(format!("kiln-app-screen-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("settings.gradle.kts"), "rootProject.name = \"r\"\n").unwrap();
+        cx.update(|cx| cx.set_global(Theme(Palette::light())));
+        let (w, vcx) = cx.add_window_view(|window, cx| Workspace::new(Some(root.clone()), Auto::default(), Some(Mock::Ok), None, window, cx));
+        vcx.run_until_parked();
+        w.update(vcx, |w, cx| {
+            w.devices = vec![Device { serial: "emulator-5554".into(), state: "device".into(), model: None, api: None, abi: None, avd: None }];
+            let img = image::RgbaImage::new(48, 104);
+            w.screen = Some((Arc::new(gpui::RenderImage::new(vec![image::Frame::new(img)])), 1440, 3120));
+            w.right_open = true;
+            cx.notify();
+        });
+        vcx.run_until_parked();
+        let b = w.read_with(vcx, |w, _| w.screen_bounds.get());
+        assert!(f32::from(b.size.width) > 0., "the frame was not laid out");
+        // The frame's own box: the bounds the click maps against are where the image is drawn.
+        let shown = vcx.debug_bounds("screen-image").expect("the frame is drawn");
+        assert_eq!(b, shown, "taps map against a box other than the image");
+        vcx.simulate_click(b.center(), gpui::Modifiers::default());
+        let got = w.read_with(vcx, |w, _| w.services.pointed.lock().unwrap().clone());
+        assert_eq!(got, vec![(crate::services::Pointer::Down, 720, 1560), (crate::services::Pointer::Up, 720, 1560)]);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     #[gpui::test]
     fn editor_typing_and_save(cx: &mut gpui::TestAppContext) {
         let dir = std::env::temp_dir().join(format!("kiln-app-ui-{}", std::process::id()));

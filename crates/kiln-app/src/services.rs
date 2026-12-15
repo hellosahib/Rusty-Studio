@@ -156,6 +156,8 @@ pub struct Services {
     pub frame_pending: Arc<AtomicBool>,
     /// Where the pointer went down on the screen (device pixels), until it comes up.
     press: Mutex<Option<(i32, i32)>>,
+    /// `--mock`: screen presses recorded instead of sent (tests).
+    pub pointed: Mutex<Vec<(Pointer, i32, i32)>>,
 }
 
 impl Services {
@@ -170,6 +172,7 @@ impl Services {
             grpc: Arc::default(),
             frame_pending: Arc::default(),
             press: Mutex::default(),
+            pointed: Mutex::default(),
         }
     }
 
@@ -451,6 +454,9 @@ impl Services {
     /// A pointer on the Running Devices screen, in device pixels. Over gRPC the finger follows
     /// the mouse; over adb the press becomes one `input tap` or `input swipe` on release.
     pub fn pointer(&self, serial: String, phase: Pointer, x: i32, y: i32) {
+        if self.mock.is_some() {
+            return self.pointed.lock().unwrap().push((phase, x, y));
+        }
         let Some(ctx) = self.ctx.clone().filter(|_| self.mock.is_none()) else { return };
         let mut press = self.press.lock().unwrap();
         let from = match phase {
@@ -462,9 +468,13 @@ impl Services {
             return; // a move or release with no press on the screen
         }
         if let Some(s) = self.grpc_for(&serial) {
+            if phase != Pointer::Move {
+                eprintln!("kiln-app: sendMouse {x},{y} {phase:?} (gRPC)");
+            }
             return s.send(kiln_emu::Input::Mouse { x, y, down: phase != Pointer::Up });
         }
         let (Pointer::Up, Some(from)) = (phase, from) else { return };
+        eprintln!("kiln-app: input {from:?} → ({x}, {y}) (adb)");
         let tx = self.tx.clone();
         thread::spawn(move || {
             let r = match is_tap(from, (x, y)) {
