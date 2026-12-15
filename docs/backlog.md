@@ -73,12 +73,15 @@ holds the open items in detail.
 
 - While a string's closing quote is not typed yet, the parser may not see a string, so
   completion can open there (a864746 skips strings and comments; both seen on screen).
-- Completion before kotlin-lsp is ready comes from the index: it is asked only when the file is
-  attached and the server Ready (settled for a moment after its last `$/progress`), so the first
-  ~20 s after a start, and after a 2-minute background stop, are the index's. Since 32f1c0c a
-  good sync records the classpath, so the index has the library jars (76 on the Compose
-  template) and Compose `Text` first when imported (ec69a49). Before the first sync it has
-  android.jar only. Not seen on screen yet.
+- Completion before kotlin-lsp is first ready comes from the index (about 20 s after a start,
+  and after a 2-minute background stop). Since 32f1c0c a good sync records the classpath, so
+  the index has the library jars (76 on the Compose template) and Compose `Text` first when
+  imported (ec69a49); seen on screen, accept inserts plain `Text`. Before the first sync it has
+  android.jar only. kotlin-lsp reports a burst of Indexing after every edit, so typed completion
+  never reached it while it was Ready-only; now a server that has been ready once answers
+  through those bursts (Lsp::answers). Not seen on screen yet.
+- Index completion shows JVM parameter types for Kotlin functions (`long` for `Color`), from the
+  class-file descriptor.
 - The "kotlin-lsp never settles" loop seen with a trace was the trace itself: a `KILN_LSP_TRACE`
   file inside the project, or beside it in its parent folder, is a write per message, which
   kotlin-lsp re-indexes (inside: 10,067 Indexing runs in 4 minutes; beside: 2,252 in 2 minutes;

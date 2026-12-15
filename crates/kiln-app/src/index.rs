@@ -80,10 +80,11 @@ pub fn kiln_exe() -> Option<PathBuf> {
     std::env::split_paths(&std::env::var_os("PATH")?).map(|d| d.join("rusty")).find(|p| p.is_file())
 }
 
-/// Ask the index rather than the language server: the file's server isn't Ready (not started,
-/// starting, indexing, failed, missing) or doesn't have this buffer yet.
-pub fn use_index(server: Option<&crate::lsp::State>, attached: bool) -> bool {
-    !(attached && server == Some(&crate::lsp::State::Ready))
+/// Ask the index rather than the language server: the file's server doesn't answer yet
+/// ([`crate::lsp::Lsp::answers`]: not started, starting, first indexing, failed, missing) or
+/// doesn't have this buffer yet.
+pub fn use_index(answers: bool, attached: bool) -> bool {
+    !(attached && answers)
 }
 
 /// Restart the child after this `project` when it is over the RSS line, unless it is a fresh
@@ -302,16 +303,13 @@ fn work(sup: Arc<Supervisor>, exe: PathBuf, project: Value, rx: Receiver<Cmd>, s
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::lsp::State as Ls;
 
     #[test]
     fn index_or_server() {
-        assert!(use_index(None, false), "no server");
-        for s in [Ls::Starting, Ls::Indexing, Ls::Idle, Ls::Failed("x".into()), Ls::Missing("x".into())] {
-            assert!(use_index(Some(&s), true), "{s:?}");
-        }
-        assert!(!use_index(Some(&Ls::Ready), true));
-        assert!(use_index(Some(&Ls::Ready), false), "ready, but this buffer isn't open in it yet");
+        assert!(use_index(false, false), "no server");
+        assert!(use_index(false, true), "not answering yet");
+        assert!(!use_index(true, true));
+        assert!(use_index(true, false), "answering, but this buffer isn't open in it yet");
     }
 
     #[test]

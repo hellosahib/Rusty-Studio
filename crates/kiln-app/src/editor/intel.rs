@@ -266,8 +266,8 @@ impl Editor {
     fn index_first(&self) -> bool {
         let Some(t) = self.tabs.get(self.active) else { return true };
         let Some(lsp) = &self.lsp else { return true };
-        let state = crate::lsp::server_for(&t.buf.path, lsp.model.as_ref()).and_then(|s| lsp.state(s));
-        crate::index::use_index(state, lsp.attached(&t.buf.path))
+        let answers = crate::lsp::server_for(&t.buf.path, lsp.model.as_ref()).is_some_and(|s| lsp.answers(s));
+        crate::index::use_index(answers, lsp.attached(&t.buf.path))
     }
 
     /// An explicit request (⌃Space, F12, ⌘-click): attach the buffer's server, starting it if

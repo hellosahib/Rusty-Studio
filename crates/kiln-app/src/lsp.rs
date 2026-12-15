@@ -125,6 +125,9 @@ struct Slot {
     footprint: Option<u64>,
     /// When it started, until its first diagnostics are logged.
     started: Option<Instant>,
+    /// Ready at least once since it came up: the short Indexing that follows each edit doesn't
+    /// stop it answering.
+    ready_once: bool,
 }
 
 pub struct Lsp {
@@ -274,6 +277,18 @@ impl Lsp {
     }
 
     /// `path` is open in its server (didOpen sent).
+    /// `s` answers requests: Ready, or re-indexing after an edit once it has been Ready
+    /// (kotlin-lsp reports Indexing after every keystroke burst; typed completion would never
+    /// reach it).
+    pub fn answers(&self, s: Server) -> bool {
+        let slot = &self.slots[ix(s)];
+        match slot.state {
+            Some(State::Ready) => true,
+            Some(State::Indexing) => slot.ready_once,
+            _ => false,
+        }
+    }
+
     pub fn attached(&self, path: &Path) -> bool {
         self.docs.contains_key(path)
     }
@@ -442,7 +457,7 @@ impl Lsp {
                 let slot = &mut self.slots[ix(server)];
                 (slot.pid, slot.full) = (Some(pid), full);
                 // Servers start indexing at once; tick says Ready once progress settles.
-                (slot.state, slot.progress_at) = (Some(State::Indexing), Some(Instant::now()));
+                (slot.state, slot.progress_at, slot.ready_once) = (Some(State::Indexing), Some(Instant::now()), false);
             }
             LspEv::Event { server, ev, .. } => match ev {
                 Event::Diagnostics { uri, diagnostics, .. } => {
@@ -494,7 +509,7 @@ impl Lsp {
         for s in Server::ALL {
             let slot = &mut self.slots[ix(s)];
             if slot.state == Some(State::Indexing) && slot.progress.is_empty() && slot.progress_at.is_some_and(|t| now.saturating_duration_since(t) >= SETTLE) {
-                slot.state = Some(State::Ready);
+                (slot.state, slot.ready_once) = (Some(State::Ready), true);
                 changed = true;
             }
             if slot.tx.is_some() && slot.used.is_some_and(|u| now.saturating_duration_since(u) >= idle) {
@@ -1057,9 +1072,14 @@ mod tests {
         assert!(lsp.tick(Instant::now() + SETTLE));
         assert_eq!(lsp.state(Server::Jdtls), Some(&State::Ready));
         // Work still running never settles.
+        assert!(lsp.answers(Server::Jdtls));
         lsp.on_event(ev("begin"));
         lsp.tick(Instant::now() + SETTLE * 4);
         assert_eq!(lsp.state(Server::Jdtls), Some(&State::Indexing));
+        assert!(lsp.answers(Server::Jdtls), "re-indexing after an edit: it was ready, it still answers");
+        // A restart is indexing from scratch: the index answers until it is ready again.
+        lsp.on_event(LspEv::Up { server: Server::Jdtls, epoch: 7, pid: 2, full: false });
+        assert!(!lsp.answers(Server::Jdtls));
     }
 
     /// settings.json reaches the hub: kotlin-lsp's heap at its start (jdtls keeps Kiln's cap),
