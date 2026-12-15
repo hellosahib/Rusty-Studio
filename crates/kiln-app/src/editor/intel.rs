@@ -103,11 +103,64 @@ pub fn md_lines(text: &str) -> Vec<(String, Vec<Range<usize>>)> {
 
 fn md_inline(line: &str) -> (String, Vec<Range<usize>>) {
     let c: Vec<char> = line.chars().collect();
-    let (mut s, mut code) = (String::new(), Vec::new());
     let find = |from: usize, ch: char| (from..c.len()).find(|&j| c[j] == ch);
+    // A link's end: `[text](url)` at i.
+    let link = |i: usize| {
+        let close = find(i + 1, ']')?;
+        (c.get(close + 1) == Some(&'(')).then_some(())?;
+        Some((close, find(close + 2, ')')?))
+    };
+    // Emphasis runs (`*`, `**`, `_`) that pair with a later run of the same kind; unpaired ones
+    // (`Array<*>`, `_binding`) are text. Code spans and link targets are skipped.
+    let mut strip = vec![false; c.len()];
+    let mut open: Vec<(char, usize, usize)> = Vec::new();
     let mut i = 0;
     while i < c.len() {
         let ch = c[i];
+        if ch == '`'
+            && let Some(j) = find(i + 1, '`')
+        {
+            i = j + 1;
+            continue;
+        }
+        // A link's target never holds emphasis.
+        if ch == '(' && i > 0 && c[i - 1] == ']' {
+            i = find(i, ')').map_or(c.len(), |j| j + 1);
+            continue;
+        }
+        if ch == '\\' {
+            i += 2;
+            continue;
+        }
+        if ch == '*' || ch == '_' {
+            let n = c[i..].iter().take_while(|&&x| x == ch).count();
+            let word = |k: Option<&char>| k.is_some_and(|x| x.is_alphanumeric());
+            let (before, after) = (i.checked_sub(1).and_then(|k| c.get(k)), c.get(i + n));
+            let inside_word = ch == '_' && word(before) && word(after);
+            let spaced = before.is_none_or(|x| x.is_whitespace()) && after.is_none_or(|x| x.is_whitespace());
+            if !inside_word && !spaced {
+                match open.iter().rposition(|&(oc, on, _)| oc == ch && on == n) {
+                    Some(k) => {
+                        let (_, _, at) = open.remove(k);
+                        strip[at..at + n].fill(true);
+                        strip[i..i + n].fill(true);
+                    }
+                    None => open.push((ch, n, i)),
+                }
+            }
+            i += n;
+            continue;
+        }
+        i += 1;
+    }
+    let (mut s, mut code) = (String::new(), Vec::new());
+    let mut i = 0;
+    while i < c.len() {
+        let ch = c[i];
+        if strip[i] {
+            i += 1;
+            continue;
+        }
         if ch == '`'
             && let Some(j) = find(i + 1, '`')
         {
@@ -118,9 +171,7 @@ fn md_inline(line: &str) -> (String, Vec<Range<usize>>) {
             continue;
         }
         if ch == '['
-            && let Some(close) = find(i + 1, ']')
-            && c.get(close + 1) == Some(&'(')
-            && let Some(end) = find(close + 2, ')')
+            && let Some((close, end)) = link(i)
         {
             let (text, inner) = md_inline(&c[i + 1..close].iter().collect::<String>());
             let start = s.len();
@@ -134,21 +185,22 @@ fn md_inline(line: &str) -> (String, Vec<Range<usize>>) {
             i += 2;
             continue;
         }
-        // Emphasis: a marker touching a word on one side (snake_case keeps its `_`).
-        if ch == '*' || ch == '_' {
-            let word = |k: Option<&char>| k.is_some_and(|ch| ch.is_alphanumeric());
-            let (before, after) = (i.checked_sub(1).and_then(|k| c.get(k)), c.get(i + 1));
-            let inside_word = ch == '_' && word(before) && word(after);
-            let touches = after.is_some_and(|ch| !ch.is_whitespace()) || before.is_some_and(|ch| !ch.is_whitespace());
-            if !inside_word && touches {
-                i += 1;
-                continue;
-            }
-        }
         s.push(ch);
         i += 1;
     }
     (s, code)
+}
+
+/// Plain text for the markdown pass (diagnostic messages): its marks are escaped.
+pub fn md_escape(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for ch in text.chars() {
+        if "\\`*_[#".contains(ch) {
+            out.push('\\');
+        }
+        out.push(ch);
+    }
+    out
 }
 
 /// A popup for the line it is drawn in, `x` from the text's left: below the line, or above it
@@ -192,7 +244,7 @@ impl Editor {
     /// After an edit: narrow the open LSP popup to the new prefix and ask again after the
     /// debounce; anything but an identifier character or `.` closes it.
     pub(super) fn lsp_typed(&mut self) {
-        (self.hover, self.rest) = (None, None);
+        self.forget_hover();
         if !self.lsp_lang() {
             return;
         }
@@ -222,9 +274,17 @@ impl Editor {
 
     /// Pointer left, scroll, focus elsewhere: no hover, and none asked for.
     pub(super) fn drop_hover(&mut self, cx: &mut Context<Self>) {
-        self.rest = None;
-        if self.hover.take().is_some() {
+        if self.hover.is_some() {
             cx.notify();
+        }
+        self.forget_hover();
+    }
+
+    /// No hover shown, none waiting for the mouse to rest, and a reply in flight is dropped.
+    fn forget_hover(&mut self) {
+        (self.hover, self.rest) = (None, None);
+        if let Some(l) = &mut self.lsp {
+            l.cancel(Ask::Hover);
         }
     }
 
@@ -309,7 +369,7 @@ impl Editor {
             };
             match req.ask {
                 Ask::Hover if current => {
-                    let diags: Vec<String> = self.diags_at(&req.path, req.at).into_iter().map(|d| d.message.clone()).collect();
+                    let diags: Vec<String> = self.diags_at(&req.path, req.at).into_iter().map(|d| md_escape(&d.message)).collect();
                     let text: Vec<String> = diags.into_iter().chain(kiln_lsp::hover_text(&v)).collect();
                     self.hover = (!text.is_empty()).then(|| (req.path.clone(), req.at.0, req.at.1, text.join("\n\n")));
                 }
@@ -475,6 +535,18 @@ mod tests {
         };
         show(cx);
         assert!(cx.debug_bounds("hover-popup").is_some());
+        let inside = cx.debug_bounds("cursor-line").unwrap().center();
+        // The pointer leaves the code (for the tab bar).
+        cx.simulate_mouse_move(inside, None, gpui::Modifiers::default());
+        show(cx);
+        cx.simulate_mouse_move(point(px(5.), px(5.)), None, gpui::Modifiers::default());
+        assert!(ed.read_with(cx, |ed, _| ed.hover.is_none() && ed.rest.is_none()), "pointer left");
+        // A scroll over the code.
+        cx.simulate_mouse_move(inside, None, gpui::Modifiers::default());
+        show(cx);
+        cx.simulate_event(gpui::ScrollEvent { position: inside, delta: gpui::ScrollDelta::Pixels(point(px(0.), px(-20.))), ..Default::default() });
+        assert!(ed.read_with(cx, |ed, _| ed.hover.is_none()), "scroll");
+        show(cx);
         cx.simulate_input("x");
         assert!(ed.read_with(cx, |ed, _| ed.hover.is_none()), "typing");
         show(cx);
@@ -510,6 +582,11 @@ mod tests {
         let (t, code) = &lines[4];
         assert_eq!(&t[code[0].clone()], "snake_case");
         assert_eq!(md_lines("a \\* b [x `y`](u)").first().unwrap(), &("a * b x y".to_string(), std::iter::once(8..9).collect()));
+        // Unpaired marks are text: Kotlin's star projection, a leading underscore.
+        assert_eq!(md_lines("Array<*> and _binding, a_b")[0].0, "Array<*> and _binding, a_b");
+        assert_eq!(md_lines("see *[a_b](file:///x_y*z)*")[0].0, "see a_b");
+        let diag = md_escape("Type mismatch: inferred type is `String` but *Int* was expected [x]");
+        assert_eq!(md_lines(&diag)[0].0, "Type mismatch: inferred type is `String` but *Int* was expected [x]");
     }
 
     #[test]
@@ -532,5 +609,10 @@ mod tests {
         assert_eq!(squiggle(&d((0, 1), (2, 1)), 1, "middle"), Some((0, 6)), "a middle line is underlined whole");
         assert_eq!(squiggle(&d((0, 4), (0, 4)), 0, "abcdef"), Some((4, 5)), "an empty range is one column");
         assert_eq!(squiggle(&d((3, 0), (3, 1)), 0, "x"), None);
+        // On an ASCII line UTF-16 columns are char columns: a squiggle under `=` (17:17) is
+        // where the server's range starts, not a mapping slip.
+        let line = "val broken: Int = \"text\"";
+        assert_eq!(squiggle(&d((16, 16), (16, 17)), 16, line), Some((16, 17)));
+        assert_eq!(line.chars().nth(16), Some('='));
     }
 }

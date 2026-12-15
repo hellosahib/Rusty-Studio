@@ -391,3 +391,41 @@ fn parse_pos(s: &str) -> Option<(PathBuf, usize, usize)> {
     let (file, line) = rest.rsplit_once(':')?;
     Some((PathBuf::from(file), line.parse().ok()?, col.parse().ok()?))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// File has New Project… and Open Recent; recent entries show `~`, missing ones greyed.
+    #[test]
+    fn file_menu() {
+        let home = recent::home();
+        let (here, gone) = (std::env::current_dir().unwrap(), home.join("kiln-no-such-project"));
+        let bar = menus(&[here.clone(), gone]);
+        let file = bar.iter().find(|m| m.name == "File").unwrap();
+        let names: Vec<String> = file
+            .items
+            .iter()
+            .map(|i| match i {
+                MenuItem::Action { name, .. } => name.to_string(),
+                MenuItem::Submenu(m) => format!("{} ›", m.name),
+                _ => "-".into(),
+            })
+            .collect();
+        assert_eq!(names[..3], ["New Project…", "Open…", "Open Recent ›"]);
+        let Some(MenuItem::Submenu(recent_menu)) = file.items.get(2) else { panic!() };
+        let rows: Vec<(String, bool)> = recent_menu
+            .items
+            .iter()
+            .map(|i| match i {
+                MenuItem::Action { name, disabled, .. } => (name.to_string(), *disabled),
+                _ => panic!(),
+            })
+            .collect();
+        assert_eq!(rows, [(recent::short(&here, &home, 60), false), ("~/kiln-no-such-project".into(), true)]);
+        assert!(!recent_menu.disabled);
+        let empty = menus(&[]);
+        let Some(MenuItem::Submenu(m)) = empty.iter().find(|m| m.name == "File").unwrap().items.get(2) else { panic!() };
+        assert!(m.disabled && m.items.is_empty());
+    }
+}

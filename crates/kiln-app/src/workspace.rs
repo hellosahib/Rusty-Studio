@@ -227,6 +227,8 @@ pub struct Workspace {
     not_gradle: Option<PathBuf>,
     /// The SDK the New Project sheet found when no project was open, so it looks only once.
     found_sdk: Option<PathBuf>,
+    /// The visible tab of a restored session, for the language servers once they are set up.
+    restored_tab: Option<PathBuf>,
     prefs: Option<crate::settings::Store>,
     /// The selected theme couldn't be loaded.
     theme_error: Option<String>,
@@ -400,6 +402,7 @@ impl Workspace {
             recent: crate::recent::load(&crate::recent::path()),
             not_gradle: None,
             found_sdk: None,
+            restored_tab: None,
             prefs: None,
             theme_error: None,
             dark_appearance: palette_for(window).dark,
@@ -479,9 +482,10 @@ impl Workspace {
         self.editor = Some(editor.clone());
         self.root = Some(root.clone());
         self.apply_prefs(cx);
-        if !self.restore(&root, window, cx)
-            && let Some(first) = tree::first_source(&root)
-        {
+        self.restored_tab = None;
+        if self.restore(&root, window, cx) {
+            self.restored_tab = editor.read(cx).active_path().map(Path::to_path_buf);
+        } else if let Some(first) = tree::first_source(&root) {
             editor.update(cx, |ed, cx| ed.open(&first, None, window, cx));
         }
         if let (Some(node), Some(path)) = (self.tree.as_mut(), editor.read(cx).active_path()) {
@@ -791,12 +795,10 @@ impl Workspace {
                         lsp.configure(&root, crate::lsp::real_spec(root.clone(), (o.ctx.env.java_home.clone(), o.ctx.env.java_version)));
                         lsp.model = self.model.clone();
                         lsp.apply_settings(cx.global::<crate::settings::Settings>());
-                        e.update(cx, |ed, _| {
-                            if let Some(p) = ed.active_path() {
-                                lsp.restored(p);
-                            }
-                            ed.lsp = Some(lsp)
-                        });
+                        if let Some(p) = self.restored_tab.take() {
+                            lsp.restored(&p);
+                        }
+                        e.update(cx, |ed, _| ed.lsp = Some(lsp));
                     }
                     self.services.ctx = Some(o.ctx);
                     self.mcp = o.mcp;
@@ -2094,8 +2096,9 @@ impl Workspace {
                     .overflow_hidden()
                     .whitespace_nowrap()
                     .child(div().text_size(px(13.)).child(newproject::folder_name(path)))
-                    .child(div().text_size(px(11.)).text_color(p.muted).child({
-                        let shown = crate::recent::short(path, &crate::recent::home(), 40);
+                    // gpui cuts the middle to the row's width; the folder name stays readable.
+                    .child(div().text_size(px(11.)).text_color(p.muted).text_ellipsis_middle().child({
+                        let shown = crate::recent::short(path, &crate::recent::home(), usize::MAX);
                         if missing { format!("Missing · {shown}") } else { shown }
                     })),
             )

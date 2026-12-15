@@ -1,6 +1,7 @@
 //! Language servers for the editor (spec "Language intelligence", "LSP client"). kotlin-lsp
 //! serves .kt and jdtls serves .java inside a synced source set. Each starts at the first open
-//! (or edit) of such a file, never at project open, and is stopped by pid after settings.json's
+//! (or edit) of such a file, never at project open (a restored session's visible tab counts as
+//! opened once a synced model exists), and is stopped by pid after settings.json's
 //! `lsp_idle_minutes` without use; the next open or edit starts it again and re-sends every open
 //! buffer. `kotlin_lsp_heap_mb` is kotlin-lsp's -Xmx from its next start.
 //!
@@ -362,6 +363,11 @@ impl Lsp {
         self.send(server, Cmd::Request { method, params, timeout, reply });
         self.pending.push(Req { ask, path: b.path.clone(), at, version: b.version, rx });
         true
+    }
+
+    /// Drop the reply to an ask of this kind still in flight.
+    pub fn cancel(&mut self, ask: Ask) {
+        self.pending.retain(|r| r.ask != ask);
     }
 
     /// Replies that have arrived.

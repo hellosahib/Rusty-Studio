@@ -40,6 +40,10 @@ impl Workspace {
                     0 => {
                         if let Some(ed) = &w.editor {
                             ed.update(cx, |ed, cx| ed.save_all(cx));
+                            // A save failed (shown in the editor): keep everything open.
+                            if !ed.read(cx).dirty().is_empty() {
+                                return;
+                            }
                         }
                     }
                     1 => w.quit_armed = true,
@@ -126,6 +130,77 @@ mod tests {
         // The start screen's ⌘W closes the window (and with it the app).
         assert!(w.update_in(vcx, |w, window, cx| w.close_window(window, cx)));
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// The red button takes the same path: a project goes back to the start screen and the
+    /// window stays; on the start screen it closes.
+    #[gpui::test]
+    fn close_button(cx: &mut gpui::TestAppContext) {
+        let root = std::env::temp_dir().join(format!("kiln-app-closebtn-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("settings.gradle.kts"), "rootProject.name = \"r\"\n").unwrap();
+        cx.update(|cx| cx.set_global(Theme(Palette::light())));
+        let (w, vcx) = cx.add_window_view(|window, cx| Workspace::new(Some(root.clone()), Auto::default(), Some(Mock::Ok), None, window, cx));
+        vcx.run_until_parked();
+        assert!(!vcx.simulate_close(), "a project's window stays open");
+        assert!(w.read_with(vcx, |w, _| w.root.is_none()));
+        // Twice: the re-registered handler still answers.
+        assert!(vcx.simulate_close(), "the start screen's window closes");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A save that fails keeps the project open (the journal and the text with it).
+    #[gpui::test]
+    fn failed_save_keeps_the_project(cx: &mut gpui::TestAppContext) {
+        let root = std::env::temp_dir().join(format!("kiln-app-rosave-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("ro")).unwrap();
+        std::fs::write(root.join("settings.gradle.kts"), "rootProject.name = \"r\"\n").unwrap();
+        let file = root.join("ro/A.kt");
+        std::fs::write(&file, "// A\n").unwrap();
+        cx.update(|cx| cx.set_global(Theme(Palette::light())));
+        let (w, vcx) = cx.add_window_view(|window, cx| Workspace::new(Some(root.clone()), Auto::default(), Some(Mock::Ok), None, window, cx));
+        vcx.run_until_parked();
+        let ed = w.read_with(vcx, |w, _| w.editor.clone().unwrap());
+        ed.update_in(vcx, |ed, window, cx| ed.open(&file, Some((0, 0)), window, cx));
+        vcx.simulate_input("x");
+        // Saves write a temp file beside it and rename: a read-only folder refuses both.
+        let ro = |mode| {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(root.join("ro"), std::fs::Permissions::from_mode(mode)).unwrap();
+        };
+        ro(0o555);
+        vcx.dispatch_action(CloseWindow);
+        vcx.simulate_prompt_answer("Save");
+        vcx.run_until_parked();
+        ro(0o755);
+        assert!(w.read_with(vcx, |w, _| w.root.is_some()), "still open");
+        assert!(!ed.read_with(vcx, |ed, _| ed.dirty().is_empty()), "still unsaved");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// File › New Project… and Open Recent with a project open.
+    #[gpui::test]
+    fn new_project_and_open_recent_over_a_project(cx: &mut gpui::TestAppContext) {
+        let base = std::env::temp_dir().join(format!("kiln-app-switch-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        for p in ["one", "two"] {
+            std::fs::create_dir_all(base.join(p)).unwrap();
+            std::fs::write(base.join(p).join("settings.gradle.kts"), "rootProject.name = \"r\"\n").unwrap();
+        }
+        let base = base.canonicalize().unwrap();
+        cx.update(|cx| cx.set_global(Theme(Palette::light())));
+        let (w, vcx) = cx.add_window_view(|window, cx| Workspace::new(Some(base.join("one")), Auto::default(), Some(Mock::Ok), None, window, cx));
+        vcx.run_until_parked();
+        vcx.dispatch_action(NewProject);
+        vcx.run_until_parked();
+        assert!(vcx.debug_bounds("new-project-sheet").is_some(), "the sheet shows over the project");
+        w.update_in(vcx, |w, window, cx| w.close_sheet(window, cx));
+        vcx.dispatch_action(OpenRecent(base.join("two")));
+        vcx.run_until_parked();
+        assert_eq!(w.read_with(vcx, |w, _| w.root.clone()), Some(base.join("two")));
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     /// Don't Save discards: the next check passes without asking again.

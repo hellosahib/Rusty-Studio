@@ -244,7 +244,7 @@ impl Workspace {
     }
 
     /// Cancel or Escape: the keyboard goes back to the editor, if a project is open.
-    fn close_sheet(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn close_sheet(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.new_sheet = None;
         if let Some(ed) = &self.editor {
             window.focus(&ed.focus_handle(cx), cx);
