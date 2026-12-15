@@ -218,7 +218,7 @@ pub struct Workspace {
     branch: Option<String>,
     git: git::GitUi,
     nav_open: bool,
-    /// When this window was last focused: D11's live cap keeps the most recent windows' servers.
+    /// When this window was last focused: D12's live cap keeps the most recent windows' servers.
     focused_at: Instant,
     /// Holds focus when no editor or field does, so menu actions still reach the workspace.
     focus: gpui::FocusHandle,

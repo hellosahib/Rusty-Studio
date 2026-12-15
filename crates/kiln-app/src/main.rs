@@ -346,7 +346,7 @@ pub fn open_window(project: Option<PathBuf>, auto: Auto, mock: Option<Mock>, exp
     let step = px(26. * cx.windows().len() as f32);
     let mut bounds = Bounds::centered(None, size(px(1440.), px(880.)), cx);
     bounds.origin = point(bounds.origin.x + step, bounds.origin.y + step);
-    let title = project.as_deref().and_then(|p| p.file_name()).map_or("Kiln".to_string(), |n| n.to_string_lossy().into_owned());
+    let title = project.as_deref().and_then(|p| p.file_name()).map_or("Rusty Studio".to_string(), |n| n.to_string_lossy().into_owned());
     cx.open_window(
         WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),

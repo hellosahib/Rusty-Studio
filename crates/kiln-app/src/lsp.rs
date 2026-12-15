@@ -32,12 +32,12 @@ const SETTLE: Duration = Duration::from_millis(500);
 const HOVER_TIMEOUT: Duration = Duration::from_secs(5);
 const COMPLETION_TIMEOUT: Duration = Duration::from_secs(2);
 const DEFINITION_TIMEOUT: Duration = Duration::from_secs(5);
-/// A background window's servers stop after this long unused (D11), not `lsp_idle_minutes`.
+/// A background window's servers stop after this long unused (D12), not `lsp_idle_minutes`.
 pub const BACKGROUND_IDLE: Duration = Duration::from_secs(120);
-/// Windows whose servers may run at once: the focused one and one more (D11).
+/// Windows whose servers may run at once: the focused one and one more (D12).
 pub const LIVE_CAP: usize = 2;
 
-/// D11's live cap: of the other windows with servers running, by when each was last focused,
+/// D12's live cap: of the other windows with servers running, by when each was last focused,
 /// those past the most recent `LIVE_CAP - 1` (the focused window takes a place).
 pub fn evict<T>(mut others: Vec<(T, Instant)>) -> Vec<T> {
     others.sort_by_key(|(_, t)| std::cmp::Reverse(*t));
@@ -501,7 +501,7 @@ impl Lsp {
         Server::ALL.into_iter().any(|s| self.running(s))
     }
 
-    /// Stop every server (D11's cap evicted this window); the next open or edit restarts them.
+    /// Stop every server (D12's cap evicted this window); the next open or edit restarts them.
     pub fn stop_all(&mut self) {
         for s in Server::ALL {
             if !self.running(s) {

@@ -98,7 +98,7 @@ impl Workspace {
         let mock = self.services.mock;
         *self = Workspace::new(None, auto, mock, None, window, cx);
         self.found_sdk = sdk;
-        window.set_window_title("Kiln");
+        window.set_window_title("Rusty Studio");
         cx.notify();
         false
     }
@@ -132,7 +132,7 @@ impl Workspace {
     }
 
     /// The window gained or lost focus. Focused: its servers are foreground again (the visible
-    /// tab restarts a server the cap stopped) and other windows' servers past D11's live cap
+    /// tab restarts a server the cap stopped) and other windows' servers past D12's live cap
     /// stop. In the background they stop after `lsp::BACKGROUND_IDLE` unused.
     pub(super) fn lsp_focus(&mut self, active: bool, window: &Window, cx: &mut Context<Self>) {
         if let Some(ed) = &self.editor {
@@ -383,7 +383,7 @@ mod tests {
     }
 
     /// Three windows, each with its own (fake) language server in one ledger. Focusing the third
-    /// stops the least recently focused window's server (D11's cap: focused plus one more);
+    /// stops the least recently focused window's server (D12's cap: focused plus one more);
     /// closing the second stops only its server, and the third's runs on.
     #[gpui::test]
     fn windows_own_their_servers(cx: &mut gpui::TestAppContext) {
