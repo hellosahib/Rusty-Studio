@@ -27,8 +27,12 @@ holds the open items in detail.
   multi-image preview other than a light/dark pair (`@PreviewFontScale`, several devices) shows
   its first image only.
 - Light/Dark toggle: built from `@PreviewLightDark`'s `_Light_`/`_Dark_` previewIds (verified by
-  the review session). Not checked: two plain `@Preview`s with different `uiMode` on one function
-  (their previewIds may not say Light/Dark). A window with nothing in memory restores the newest
+  the review session). A render's previewId is `<fqn>_<name>_<hash>`, so the toggle shows for
+  any pair named Light and Dark. Two `@Preview`s with different `uiMode` (named "Day"/"Night",
+  or unnamed) get no toggle: `render` never reports `uiMode`. `preview list --format=json` does
+  (`previewParams.uiMode`; night is `uiMode & 0x30 == 0x20`), so covering them means one more CLI
+  run per file, matched to the render results by name (unnamed: by order or hash, unverified).
+  A window with nothing in memory restores the newest
   PNG from disk, which for a light/dark pair may be the dark one until the next render.
 - Any version's preview pack counts as the renderer being present; renders have no timeout.
 - Speed (owner: "updating preview is taking quite a time"): 9.5 s in the app after an edit
