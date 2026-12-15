@@ -175,7 +175,9 @@ a line containing the text arrives, so scripts and tests terminate.
 - The right panel stays closed (reserved for previews).
 - States from the design: building (progress in the capsule, Stop active), failed (Problems
   badge), no device, and welcome.
-- Git (`kiln-git`, `workspace/git.rs`, `editor/git.rs`): `git` on PATH (else /usr/bin/git), one
+- Git (`kiln-git`, `workspace/git.rs`, `editor/git.rs`): in the app, git and its hooks run with the
+  login-shell environment kiln-android captures for Gradle (one owner; gpg, node or ktlint from
+  Homebrew work in hooks), and `git` is found on that PATH (else /usr/bin/git); one
   short process per call with `LC_ALL=C`, `GIT_TERMINAL_PROMPT=0`, no pager or prompts; reads use
   `--no-optional-locks`. Status (`--porcelain=v2 -z --branch`) every 3 s while the window is
   active and on focus, save and tab change; names in the tree carry M/A/D/U/? marks with folder

@@ -775,6 +775,7 @@ impl Workspace {
             match ev {
                 Ev::Opened(Ok(o)) => {
                     eprintln!("kiln-app: services ready (sdk {}, jdk {})", o.ctx.env.sdk.display(), o.ctx.env.java_version);
+                    self.git.set_env(o.ctx.env.vars.clone());
                     if let Err(e) = crate::recent::push(&crate::recent::path(), &o.ctx.project.root) {
                         eprintln!("kiln-app: recent.json: {e}");
                     }

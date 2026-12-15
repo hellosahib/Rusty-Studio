@@ -132,6 +132,9 @@ pub struct GitUi {
     output: Option<(bool, String)>,
     tx: Sender<Msg>,
     rx: Receiver<Msg>,
+    /// The user's login environment once the project's services have captured it; git and its
+    /// hooks run with it (gpg, node or ktlint from Homebrew), as Gradle does.
+    env: Option<kiln_git::Env>,
     _sub: Subscription,
 }
 
@@ -161,8 +164,15 @@ impl GitUi {
             output: None,
             tx,
             rx,
+            env: None,
             _sub,
         }
+    }
+
+    /// The login environment arrived: reopen the repository with it at the next poll.
+    pub fn set_env(&mut self, vars: Vec<(String, String)>) {
+        self.env = Some(std::sync::Arc::new(vars));
+        (self.repo, self.due) = (None, true);
     }
 
     /// A project opened: forget the last one's repository. A fresh channel, so a poll or write
@@ -192,9 +202,9 @@ impl Workspace {
         let stale = g.repo.is_some() && active && g.last.is_none_or(|t| t.elapsed() >= POLL);
         if (g.due || stale || g.last.is_none()) && !g.polling && g.working.is_none() {
             (g.polling, g.due, g.last, g.hunks_for) = (true, false, Some(Instant::now()), active_file.clone());
-            let (repo, tx) = (g.repo.clone(), g.tx.clone());
+            let (repo, tx, env) = (g.repo.clone(), g.tx.clone(), g.env.clone());
             std::thread::spawn(move || {
-                let r = poll(repo, &root, active_file).map_err(|e| e.to_string());
+                let r = poll(repo, env, &root, active_file).map_err(|e| e.to_string());
                 let _ = tx.send(Msg::Polled(r));
             });
         }
@@ -533,10 +543,10 @@ impl Workspace {
     }
 }
 
-fn poll(repo: Option<Repo>, root: &Path, active: Option<PathBuf>) -> io::Result<Polled> {
+fn poll(repo: Option<Repo>, env: Option<kiln_git::Env>, root: &Path, active: Option<PathBuf>) -> io::Result<Polled> {
     let repo = match repo {
         Some(r) => r,
-        None => Repo::open(root)?,
+        None => Repo::open_with_env(root, env)?,
     };
     let status = repo.status()?;
     // Markers only for a tracked file with changes; the others have none to show.

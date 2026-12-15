@@ -31,7 +31,13 @@ pub struct Repo {
     /// The working tree's top level, as `git rev-parse --show-toplevel` prints it.
     pub top: PathBuf,
     git: PathBuf,
+    /// The environment git and its hooks run with: the user's login environment when the caller
+    /// has one (gpg, node or ktlint from Homebrew for hooks), else this process's own.
+    env: Option<Env>,
 }
+
+/// A captured environment, shared by every git call of a repository.
+pub type Env = std::sync::Arc<Vec<(String, String)>>;
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Status {
@@ -101,9 +107,15 @@ pub struct Branch {
 impl Repo {
     /// The repository `dir` is in (any folder of its working tree).
     pub fn open(dir: &Path) -> io::Result<Repo> {
-        let probe = Repo { top: dir.to_path_buf(), git: exe() };
+        Repo::open_with_env(dir, None)
+    }
+
+    /// As `open`, running git with `env` (git itself is looked up on that env's PATH).
+    pub fn open_with_env(dir: &Path, env: Option<Env>) -> io::Result<Repo> {
+        let path = env.as_ref().and_then(|v| v.iter().find(|(k, _)| k == "PATH").map(|(_, p)| p.clone()));
+        let probe = Repo { top: dir.to_path_buf(), git: exe(path.map(Into::into)), env };
         let top = probe.read(probe.cmd(false).args(["rev-parse", "--show-toplevel"]))?;
-        Ok(Repo { top: PathBuf::from(top.trim_end_matches('\n')), git: probe.git })
+        Ok(Repo { top: PathBuf::from(top.trim_end_matches('\n')), ..probe })
     }
 
     /// `path` relative to the top level. Relative paths are taken as already top-relative. An
@@ -237,6 +249,9 @@ impl Repo {
 
     fn cmd(&self, write: bool) -> Command {
         let mut c = Command::new(&self.git);
+        if let Some(env) = &self.env {
+            c.env_clear().envs(env.iter().map(|(k, v)| (k, v)));
+        }
         c.arg("-C").arg(&self.top).args(["--no-pager", "-c", "core.quotepath=false", "-c", "log.showSignature=false"]);
         if !write {
             c.arg("--no-optional-locks").env("GIT_OPTIONAL_LOCKS", "0");
@@ -295,8 +310,9 @@ fn joined(o: &Output) -> String {
 }
 
 /// `git` on PATH, else /usr/bin/git (the Command Line Tools shim).
-fn exe() -> PathBuf {
-    std::env::var_os("PATH")
+/// `git` on `path` (default: this process's PATH), else /usr/bin/git.
+fn exe(path: Option<std::ffi::OsString>) -> PathBuf {
+    path.or_else(|| std::env::var_os("PATH"))
         .and_then(|p| std::env::split_paths(&p).map(|d| d.join("git")).find(|f| f.is_file()))
         .unwrap_or_else(|| "/usr/bin/git".into())
 }
@@ -456,7 +472,7 @@ mod tests {
         }
 
         fn git(&self, args: &[&str]) -> String {
-            let o = Command::new(exe()).arg("-C").arg(&self.0).args(args).env_remove("GIT_DIR").env_remove("GIT_INDEX_FILE").env("LC_ALL", "C").output().unwrap();
+            let o = Command::new(exe(None)).arg("-C").arg(&self.0).args(args).env_remove("GIT_DIR").env_remove("GIT_INDEX_FILE").env("LC_ALL", "C").output().unwrap();
             assert!(o.status.success() || args[0] == "merge", "git {args:?}: {}", joined(&o));
             String::from_utf8_lossy(&o.stdout).into_owned()
         }
@@ -532,6 +548,26 @@ mod tests {
         fs::set_permissions(&hook, perm).unwrap();
         assert!(r.commit("blocked").unwrap_err().to_string().contains("lint says no"));
         assert_eq!(r.status().unwrap().oid, None);
+    }
+
+    /// Hooks see the environment the repo was opened with (the user's login env in the app),
+    /// not this process's.
+    #[test]
+    fn hooks_run_with_the_given_env() {
+        let (t, r) = Temp::new("hookenv");
+        t.write("f.txt", "a\n");
+        r.stage(&["f.txt".into()]).unwrap();
+        let hook = t.0.join(".git/hooks/pre-commit");
+        fs::write(&hook, "#!/bin/sh\n[ \"$KILN_LOGIN_MARK\" = yes ] || { echo 'no login env' >&2; exit 1; }\n").unwrap();
+        let mut perm = fs::metadata(&hook).unwrap().permissions();
+        std::os::unix::fs::PermissionsExt::set_mode(&mut perm, 0o755);
+        fs::set_permissions(&hook, perm).unwrap();
+        assert!(r.commit("plain").unwrap_err().to_string().contains("no login env"));
+        let mut vars: Vec<(String, String)> = std::env::vars().filter(|(k, _)| !k.starts_with("GIT_")).collect();
+        vars.push(("KILN_LOGIN_MARK".into(), "yes".into()));
+        let with = Repo::open_with_env(&t.0, Some(std::sync::Arc::new(vars))).unwrap();
+        with.commit("with env").unwrap();
+        assert!(with.status().unwrap().oid.is_some());
     }
 
     #[test]
