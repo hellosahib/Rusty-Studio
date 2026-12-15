@@ -1,0 +1,19 @@
+[package]
+name = "kiln-lsp"
+description = "LSP client over a supervised child's stdio, server hosting (jdtls, kotlin-lsp), and a scripted fake server"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "kiln-fake-lsp"
+path = "src/bin/kiln-fake-lsp.rs"
+test = false
+
+[dependencies]
+kiln-proc.workspace = true
+anyhow.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true

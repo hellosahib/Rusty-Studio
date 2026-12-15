@@ -2679,6 +2679,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "kiln-lsp"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "kiln-proc",
+ "serde_json",
+]
+
+[[package]]
 name = "kiln-mcp"
 version = "0.1.0"
 dependencies = [
