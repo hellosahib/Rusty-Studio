@@ -301,10 +301,11 @@ Read with care:
 - RSS gives a much smaller saving at 5 projects (6%). The JVMs' RSS moves with GC and memory
   compression (Studio's family RSS fell from 4,085 to 3,314 MB between 1 and 2 projects while
   its footprint rose), which is why footprint was chosen as the headline beforehand.
-- Per extra project Studio adds about 190 MB footprint, almost all in its one JVM; Rusty Studio
-  added about 230 MB per project from 2 to 5 (app window state, the shared import daemon, and
-  both live servers growing), so the gap narrows as projects are added. The cap bounds the
-  servers' count, not their size.
+- From 2 to 5 projects (both sides past their fixed costs; Rusty Studio's second server arrives
+  at 2) each extra project costs both IDEs about 220 MB footprint: Studio 216 (almost all in its
+  one JVM), Rusty Studio 230 (window state, the shared import daemon, and the two live servers
+  growing). Rusty Studio stays about 1.4 GB lower across that range (1,415 MB at 2, 1,372 at
+  5). The cap bounds the servers' count, not their size.
 - One sample per row. A later one-project run of Rusty Studio (5c8101b) measured 1,115 MB
   against 1,446 here, so single samples move by a few hundred MB.
 - Both sides count one Gradle daemon while running. The difference after quitting: Studio's
