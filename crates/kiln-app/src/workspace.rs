@@ -39,7 +39,7 @@ use crate::theme::{MONO_FONT, Palette, Theme, UI_FONT};
 use crate::debugger;
 use crate::tree;
 
-actions!(kiln, [Run, Stop, Quit, Build, Debug, Test, Lint, Sync, Resume, StepOver, StepInto, StepOut, ToggleBreakpoint, SdkManager]);
+actions!(kiln, [Run, Stop, Quit, Build, BuildApk, BuildAab, Debug, Test, Lint, Sync, Resume, StepOver, StepInto, StepOut, ToggleBreakpoint, SdkManager]);
 
 /// What `main` asks for on the command line: a job to start once the project opens (Build,
 /// Test, Lint and Sync then quit with 0 or 1), the run configuration, and `--complete`.
@@ -1867,6 +1867,17 @@ impl Render for Workspace {
             .key_context("Workspace")
             .on_action(cx.listener(|w, _: &Run, _, cx| w.start(Job::Run, cx)))
             .on_action(cx.listener(|w, _: &Build, _, cx| w.start(Job::Build, cx)))
+            .on_action(cx.listener(|w, _: &BuildApk, _, cx| {
+                w.kind = OutputKind::Apk;
+                w.start(Job::Build, cx)
+            }))
+            .on_action(cx.listener(|w, _: &BuildAab, _, cx| {
+                // Only application modules bundle; the picker greys AAB out otherwise.
+                if w.aab_available() {
+                    w.kind = OutputKind::Aab;
+                    w.start(Job::Build, cx)
+                }
+            }))
             .on_action(cx.listener(|w, _: &Debug, _, cx| w.start(Job::Debug, cx)))
             .on_action(cx.listener(|w, _: &Test, _, cx| w.start(Job::Test, cx)))
             .on_action(cx.listener(|w, _: &Lint, _, cx| w.start(Job::Lint, cx)))

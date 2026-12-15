@@ -20,7 +20,7 @@ use gpui::{App, Bounds, KeyBinding, Menu, MenuItem, TitlebarOptions, WindowBound
 use crate::services::{Job, Mock};
 use crate::theme::Theme;
 use crate::workspace::{
-    Auto, Build, Debug, Lint, Quit, Resume, Run, SdkManager, StepInto, StepOut, StepOver, Stop, Sync, Test, ToggleBreakpoint, Workspace, palette_for,
+    Auto, Build, BuildAab, BuildApk, Debug, Lint, Quit, Resume, Run, SdkManager, StepInto, StepOut, StepOver, Stop, Sync, Test, ToggleBreakpoint, Workspace, palette_for,
 };
 use kiln_android::sdk::Op;
 use kiln_debug::StepKind;
@@ -151,6 +151,8 @@ fn main() {
                 MenuItem::action("Run", Run),
                 MenuItem::action("Run with Debugger Port", Debug),
                 MenuItem::action("Build", Build),
+                MenuItem::action("Build APK", BuildApk),
+                MenuItem::action("Build App Bundle (AAB)", BuildAab),
                 MenuItem::action("Run Unit Tests", Test),
                 MenuItem::action("Run Lint", Lint),
                 MenuItem::action("Stop", Stop),
