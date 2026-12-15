@@ -2139,6 +2139,10 @@ impl Workspace {
         let errors = self.all_problems(cx).iter().filter(|p| p.severity == Severity::Error).count();
         let mut lsp = self.editor.as_ref().and_then(|e| e.read(cx).lsp.as_ref().map(|l| l.chips())).unwrap_or_default();
         lsp.extend(self.editor.as_ref().and_then(|e| e.read(cx).index.as_ref().map(|i| i.chip())));
+        // This window's own children: its servers and index (above) and its Gradle daemon. Emulators
+        // and logcat streams are the machine's, the same in every window, so marked shared.
+        // ponytail: logcat is per window but the ledger can't tell whose; a project tag on ledger
+        // entries (kiln-proc) would split it.
         let mut mem: Vec<(&str, &'static str, u64)> = Vec::new();
         for (kind, label, ic) in [(Kind::Emulator, "Emulator", "phone"), (Kind::Logcat, "logcat", "")] {
             let sum: u64 = self.mem.iter().filter(|(k, _)| *k == kind).map(|(_, b)| b).sum();
@@ -2186,7 +2190,7 @@ impl Workspace {
             .children(lsp.into_iter().enumerate().map(|(i, (text, bad))| chip("", truncate(&text, 60), if bad { p.err } else { p.muted }).id(("lsp-chip", i)).tooltip(mem_tip)))
             .when_some(self.launch_ms, |d, ms| d.child(chip("", format!("Launched in {ms} ms"), p.muted)))
             .children(gradle)
-            .children(mem.into_iter().enumerate().map(|(i, (label, ic, bytes))| chip(ic, format!("{label} {}", human(bytes)), p.muted).id(("mem", i)).tooltip(mem_tip)))
+            .children(mem.into_iter().enumerate().map(|(i, (label, ic, bytes))| chip(ic, format!("{label} {} · shared", human(bytes)), p.muted).id(("mem", i)).tooltip(mem_tip)))
     }
 
     // ---------------------------------------------------------------- welcome
