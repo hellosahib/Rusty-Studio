@@ -82,22 +82,26 @@ holds the open items in detail.
   through those bursts (Lsp::answers); seen on screen (673c28b), members after `.` too. Since
   then "has been ready" means it has published diagnostics, not a settled gap: kotlin-lsp settles
   between its first Indexing runs, then imports Gradle and cancels completions for ~15 s, which
-  left no popup at all. Checked from the trace (e0dfb78): typing during the import sends no
-  completion to kotlin-lsp, and after first diagnostics it answers. Still unseen: the index
-  popup's Kotlin types on screen, and the index list for a completion the server cancels or
-  times out on (no cancel happened in that run). The
+  left no popup at all. Since e0dfb78 typing during the import gets the index's list (seen on
+  screen), and after first diagnostics kotlin-lsp answers. Still unseen: the index list for a
+  completion the server cancels or times out on (no cancel happened). The
   server's own order put `Context.TEXT_*` constants above Compose `Text`; the popup now ranks
   names the file imports, then the typed case's prefix, first; seen on screen (e5428e6).
-- Unseen on screen: completion hides `jdk.*`, `sun.*`, `com.sun.*` and any `internal` package
-  (library classes in the index; in kotlin-lsp's list all but the open file's own root, e.g.
-  `com.example`), c119f07 and 9c18a79, seen on screen in kotlin-lsp's list; on Android projects
-  kotlin-lsp's `java.awt` and `javax.swing` too (its own JDK's desktop UI; unseen); index
-  suggestions show Kotlin source signatures from `@kotlin.Metadata`, e.g. `Text(text: String,
-  modifier: Modifier = ..., color: Color = ...)`, not the descriptor's `long`. Property getters
-  and setters (a value-class setter still reads `long`), enum `values()` and annotation members
-  keep the descriptor form (no function metadata), and so do overloads the metadata names without
-  a descriptor (`println(Int)`, `maxOf(Int, Int)`): mapping Kotlin types to the default descriptor
-  (kotlinc's ClassMapperLite) would label those too.
+- Completion hides `jdk.*`, `sun.*`, `com.sun.*` and any `internal` package (library classes in
+  the index; in kotlin-lsp's list all but the open file's own root, e.g. `com.example`), and on
+  Android projects kotlin-lsp's `java.awt` and `javax.swing`; index suggestions show Kotlin
+  source signatures from `@kotlin.Metadata` (`Text (text: String, modifier: Modifier = ...,
+  color: Color = ..., …)`). All seen on screen at d169264. Left, the owner's call: other
+  desktop-JDK packages kotlin-lsp offers (`javax.security.auth.callback`, `javax.print`,
+  `com.jetbrains.desktop.image` from its JBR). Property getters and setters (a value-class
+  setter still reads `long`), enum `values()` and annotation members keep the descriptor form (no
+  function metadata), and so do overloads the metadata names without a descriptor
+  (`println(Int)`, `maxOf(Int, Int)`): mapping Kotlin types to the default descriptor (kotlinc's
+  ClassMapperLite) would label those too.
+- False "Build files changed since the last sync" banner, seen at d169264: every build file had
+  its saved hash, but three mtimes had moved by tens of ns (something rewrote them through float
+  seconds; kotlin-lsp's Gradle import or Gradle, not pinned down). `sync::state` calls any mtime
+  change Stale, and its test says a touch alone is stale. Fix: an mtime change compares the hash.
 - Flaky: kiln-app `find_in_project` failed once in 4 full runs at d169264 (project_search.rs
   `assert_eq!(at, …)`: opening a result didn't land on `sub/B.kt` 1:8); it passes alone and in
   the next runs. Probably the walk's real threads against the test clock under load.
