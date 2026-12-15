@@ -11,8 +11,12 @@ holds the open items in detail.
 
 ## Compose previews (D13)
 
-- Not seen on screen yet: the Preview tab, the picker, the banner, a stale image with its error,
-  the "Download renderer" button.
+- Seen on screen (review session): tabs, render on opening, picker (one `--fqn`), banner above
+  the old image during an update (e2309f1), the cached image with no render on switching back
+  to an unchanged file, a stale image with the compiler error, "No previews in this file",
+  close stopping every child, no command text. Not seen: the "Download renderer" button,
+  Running Devices frames under the new tabs (no device), and the renderer kept and released
+  (62077d1).
 - A later render can start a second Gradle daemon instead of reusing the first; only the first
   becomes the project's daemon, the second stays in the ledger to Gradle's 3-hour idle stop.
 - A Kotlin daemon started by a reused Gradle daemon is not the CLI's descendant, so it is not
