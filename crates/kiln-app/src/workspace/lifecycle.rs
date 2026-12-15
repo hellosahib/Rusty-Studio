@@ -134,20 +134,31 @@ impl Workspace {
     /// The window gained or lost focus. Focused: its servers are foreground again (the visible
     /// tab restarts a server the cap stopped) and other windows' servers past D12's live cap
     /// stop. In the background they stop after `lsp::BACKGROUND_IDLE` unused.
+    ///
+    /// Losing focus changes nothing by itself: when the whole app goes to the background (the
+    /// user switched to another app), the last focused window keeps its servers. A window
+    /// becomes background only when another of ours is focused.
     pub(super) fn lsp_focus(&mut self, active: bool, window: &Window, cx: &mut Context<Self>) {
+        if !active {
+            return;
+        }
         if let Some(ed) = &self.editor {
             ed.update(cx, |ed, _| {
                 let tab = ed.active_path().map(Path::to_path_buf);
                 if let Some(l) = &mut ed.lsp {
-                    l.background = !active;
-                    if active && let Some(p) = tab.filter(|_| !l.live()) {
+                    l.background = false;
+                    if let Some(p) = tab.filter(|_| !l.live()) {
                         l.want(&p);
                     }
                 }
             });
         }
-        if !active {
-            return;
+        for h in other_windows(window, cx) {
+            let _ = h.update(cx, |w, _, cx| {
+                if let Some(ed) = &w.editor {
+                    ed.update(cx, |ed, _| ed.lsp.as_mut().map(|l| l.background = true));
+                }
+            });
         }
         self.focused_at = std::time::Instant::now();
         let live: Vec<_> = other_windows(window, cx)
@@ -453,6 +464,15 @@ mod tests {
         let gone = |p: u32| kiln_proc::start_time(p).is_none();
         wait(cx, &|_| gone(pids[0]));
         assert!(!gone(pids[1]) && !gone(pids[2]), "focused plus one more keep theirs");
+
+        // The whole app loses focus (the user switched to another app): three stays foreground,
+        // so its server is not idle-stopped; two, behind it, is background.
+        ws[2].update(cx, |w, window, cx| w.lsp_focus(false, window, cx)).unwrap();
+        let background = |cx: &mut gpui::TestAppContext, h: &WindowHandle<Workspace>| {
+            h.read_with(cx, |w, cx| w.editor.as_ref().and_then(|e| Some(e.read(cx).lsp.as_ref()?.background))).unwrap()
+        };
+        assert_eq!(background(cx, &ws[2]), Some(false), "the last focused window keeps its servers");
+        assert_eq!(background(cx, &ws[1]), Some(true));
 
         // ⌘W on two: its server stops, three's runs on.
         assert!(ws[1].update(cx, |w, window, cx| w.close_window(window, cx)).unwrap());
