@@ -82,8 +82,10 @@ holds the open items in detail.
   through those bursts (Lsp::answers); seen on screen (673c28b), members after `.` too. Since
   then "has been ready" means it has published diagnostics, not a settled gap: kotlin-lsp settles
   between its first Indexing runs, then imports Gradle and cancels completions for ~15 s, which
-  left no popup at all; a completion the server cancels or times out on now shows the index's
-  list (unseen on screen). The
+  left no popup at all. Checked from the trace (e0dfb78): typing during the import sends no
+  completion to kotlin-lsp, and after first diagnostics it answers. Still unseen: the index
+  popup's Kotlin types on screen, and the index list for a completion the server cancels or
+  times out on (no cancel happened in that run). The
   server's own order put `Context.TEXT_*` constants above Compose `Text`; the popup now ranks
   names the file imports, then the typed case's prefix, first; seen on screen (e5428e6).
 - Unseen on screen: completion hides `jdk.*`, `sun.*`, `com.sun.*` and any `internal` package
