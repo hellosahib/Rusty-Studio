@@ -55,6 +55,7 @@ const USAGE: &str = "usage: kiln [--project <path>] [-v] <command>
   emulator start <avd> [--headless] | emulator stop <serial>
   daemons [stop]                        Kiln-managed processes and their memory
   instance                              whether the Kiln app is running (pid, ping); exit 1 if not
+  open <path> | <path>                  open the folder in the running Kiln app; exit 1 if none runs
   mcp [--http]                          MCP server on stdio (through the running Kiln app if one
                                         is up), or on 127.0.0.1
       [--allow-device-input] [--allow-gradle-tasks] [--allow-first-build] [--allow-create-project]
@@ -100,6 +101,7 @@ enum Cmd {
     EmulatorStop { serial: String },
     Daemons { stop: bool },
     Instance,
+    Open(PathBuf),
     Mcp { http: bool, allow: kiln_mcp::Allow },
     Device(device_cmds::Cmd),
     Debug(Vec<String>),
@@ -178,7 +180,10 @@ fn parse(mut a: Vec<String>) -> Result<Args, String> {
         ["daemons", "stop"] => Cmd::Daemons { stop: true },
         ["mcp"] => Cmd::Mcp { http, allow },
         ["instance"] => Cmd::Instance,
+        ["open", p] => Cmd::Open(PathBuf::from(p)),
         [c] if project_cmds::COMMANDS.contains(c) => Cmd::Project(c.to_string()),
+        // `kiln <path>`, after every command name: a folder called `build` is still the command.
+        [p] if p.contains('/') || matches!(*p, "." | "..") || Path::new(p).is_dir() => Cmd::Open(PathBuf::from(p)),
         [] => return Err("missing command".into()),
         _ => return Err(format!("unknown command `{}`", pos.join(" "))),
     };
@@ -372,6 +377,7 @@ fn run(args: Args, root: &Path) -> anyhow::Result<bool> {
             project_cmds::run(&c, &flags, root, verbose, &INTERRUPTED)
         }
         Cmd::Instance => instance_cmds::status(),
+        Cmd::Open(p) => instance_cmds::open(&p),
         Cmd::Mcp { http: false, allow } => supervised(|sup| instance_cmds::mcp(root, allow, &|| ctx(sup))),
         Cmd::Mcp { http: true, allow } => {
             catch_signals();
@@ -570,6 +576,9 @@ mod tests {
         assert_eq!(cmd("emulator stop emulator-5556"), Cmd::EmulatorStop { serial: "emulator-5556".into() });
         assert_eq!(cmd("daemons stop"), Cmd::Daemons { stop: true });
         assert_eq!(cmd("instance"), Cmd::Instance);
+        assert_eq!(cmd("open some/where"), Cmd::Open("some/where".into()));
+        assert_eq!(cmd("./proj"), Cmd::Open("./proj".into()));
+        assert_eq!(cmd("."), Cmd::Open(".".into()));
         assert_eq!(cmd("mcp --http"), Cmd::Mcp { http: true, allow: Default::default() });
         assert_eq!(cmd("--help"), Cmd::Help);
         let a = p("build --project /tmp/x -v").unwrap();

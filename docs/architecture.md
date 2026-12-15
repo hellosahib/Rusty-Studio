@@ -46,9 +46,15 @@ this slice needs (see `docs/decisions.md`).
   of another uid dropped). Requests are one JSON line each: `{ping}`, `{open: path}`,
   `{mcp: msg, project, allow}`. Only the lock holder replaces a stale socket, and only after a
   connect to it fails. `kiln mcp` forwards tool calls to the running app when it has the same
-  project open; the app applies the client's `--allow-*` flags ANDed with its own, so forwarding
-  never relaxes a gate. With no app, or another project open, the call runs in-process. The
-  app hookup is pending (call documented in `instance.rs`).
+  project open; the client's `--allow-*` flags must allow a call first (a refusal there stays a
+  refusal, nobody is asked), then the app's own gate: its flags or the user's click. So
+  forwarding never relaxes a gate. With no app, or another project open, the call runs
+  in-process. The app (`kiln-app/src/instance.rs`) acquires on a plain launch (only
+  `--project`, `--nav`, `--appearance`); a second plain launch hands over its `--project` (or
+  pings) and exits 0, and `kiln <path>` / `kiln open <path>` do the same from the CLI ("no Kiln
+  running", exit 1, without an app). The window opens the folder through the unsaved-changes
+  dialog and comes to the front. Scripted runs (any other flag) stay out of it, so checks can run
+  beside a user's Kiln.
 - Gradle daemons leave gradlew's process group. The init script prints `KILN-DAEMON <pid>`; when
   the same build printed "Starting a Gradle Daemon", Kiln adopts that pid. A Kotlin compile daemon
   is adopted when a `KotlinCompileDaemon` pid appears during a build that was not there before it.
@@ -132,12 +138,20 @@ this slice needs (see `docs/decisions.md`).
   `show_diff {path, new_text}` (both read-only; they need the app and answer so from `kiln mcp`).
   Each carries readOnly / destructive / idempotent / openWorld hints, and
   descriptions say device and app text is untrusted.
-- Opt-ins until the app has a confirm click: `--allow-device-input` (tap, swipe, type_text),
-  `--allow-gradle-tasks` (run_gradle_task), `--allow-create-project` (create_project),
-  `--allow-first-build` (any side-effecting tool on a
-  project with no `.kiln/last-build.json`). A refusal names the flag.
+- Opt-ins: `--allow-device-input` (tap, swipe, type_text), `--allow-gradle-tasks`
+  (run_gradle_task), `--allow-create-project` (create_project), `--allow-first-build` (any
+  side-effecting tool on a project with no `.kiln/last-build.json`). Headless `kiln mcp` refuses
+  what its flags don't cover, naming the flag. In the app (HTTP, and forwarded calls the client's
+  flags allow) such a call shows a non-modal approval card instead (`kiln_mcp::Approver`,
+  `workspace/approve.rs`): the tool, what it does in plain words ("tap at 720, 1560 on Pixel 9
+  (emulator-5554)", "run Gradle task :app:clean"), why a first build matters, and the client's
+  self-reported name when known. Deny has the focus (Return and Escape deny); Allow Once; Allow
+  for This Session only for device input, until the project closes. The call waits at most 60 s,
+  then is refused ("not approved in Kiln"), as on Deny or when the project closes. Nothing in a
+  call's arguments or in device text approves it.
 - Every call, refusals included, is appended to `<root>/.kiln/command-log.jsonl` with the command
-  it ran (never image bytes).
+  it ran (never image bytes); an approval decision adds `approval` (once, session, denied,
+  timeout) and `client`.
 - Transports: stdio for `kiln mcp`; HTTP POST on `127.0.0.1:<random>` inside the app. Any
   `Origin` header → 403, `Host` ≠ `127.0.0.1:<port>` → 403, wrong or missing bearer token → 401.
   The token is 32 random bytes from `/dev/urandom`, hex, in `mcp.json` (0600).
@@ -231,7 +245,7 @@ a line containing the text arrives, so scripts and tests terminate.
   paths for scripted checks. `--settings-path`, `--settings <file>`, `--import-theme <file>`,
   `--journal-check <project>` and `--session <project>` check settings, themes, the journal and
   the session without a window. The app also starts the MCP
-  HTTP server.
+  HTTP server, and its language servers share the project's ledger (the shared one).
 - Settings: `~/Library/Application Support/Kiln/settings.json` (`settings.rs`; font size, tab
   width, theme, LSP idle minutes, kotlin-lsp heap, autosave), written with defaults on first run,
   reread on save from the editor and on window activation; an invalid file keeps the last good

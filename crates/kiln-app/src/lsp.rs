@@ -214,6 +214,11 @@ impl Lsp {
         self.kotlin_heap_mb = s.kotlin_lsp_heap_mb;
     }
 
+    /// Record the servers in this ledger (the project's) instead of the hub's own.
+    pub fn use_supervisor(&mut self, sup: Arc<Supervisor>) {
+        self.sup = Some(sup);
+    }
+
     /// The project and how to launch servers for it. Until this is called nothing starts.
     pub fn configure(&mut self, root: &Path, spec: SpecFn) {
         self.root = root.to_path_buf();
@@ -539,8 +544,9 @@ impl Drop for Lsp {
     }
 }
 
-/// ponytail: a ledger of its own, like `kiln lsp`: binaries built before Kind::LanguageServer
-/// set the shared ledger aside as corrupt when it holds one. Share it once all are rebuilt.
+/// Only without a project's supervisor (tests, `--lsp-check`): the window hands its servers the
+/// shared ledger with [`Lsp::use_supervisor`], now that every Kiln binary reads
+/// Kind::LanguageServer (older ones set a ledger holding one aside as corrupt).
 fn ledger() -> PathBuf {
     std::env::temp_dir().join("kiln-lsp/app-ledger.json")
 }

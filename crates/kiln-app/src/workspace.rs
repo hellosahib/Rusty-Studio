@@ -1,6 +1,7 @@
 //! The main window: toolbar, navigator, editor, console and footer (reference/design/Main.dc.html),
 //! plus the welcome screen when no project is open.
 
+mod approve;
 mod debug;
 mod devices;
 mod dock;
@@ -17,6 +18,7 @@ pub use debug::dot as breakpoint_dot;
 pub use sdk::{print_sdk, sdk_view};
 pub use lifecycle::{NewProject, OpenRecent};
 pub use newproject::bindings as sheet_bindings;
+pub use approve::bindings as approval_bindings;
 
 use std::cell::Cell;
 use std::collections::VecDeque;
@@ -247,6 +249,8 @@ pub struct Workspace {
     drag: Option<(crate::session::Split, f32, f32)>,
     session_saved: Option<crate::session::Session>,
     persist_ticks: u32,
+    /// MCP calls waiting for the user's click.
+    approvals: approve::Approvals,
     _tasks: Vec<Task<()>>,
     _subs: Vec<Subscription>,
 }
@@ -418,6 +422,7 @@ impl Workspace {
             drag: None,
             session_saved: None,
             persist_ticks: 0,
+            approvals: approve::Approvals::new(cx.focus_handle()),
             expect,
             _tasks: tasks.into_iter().chain([pump]).collect(),
             _subs: subs,
@@ -754,6 +759,19 @@ impl Workspace {
         if let Some(m) = self.mcp.take() {
             m.stop();
         }
+        // Forwarded calls now run in `kiln mcp` itself; waiting ones are refused.
+        *crate::instance::FORWARD.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        self.drop_approvals();
+    }
+
+    /// `kiln <path>` or a second launch: open that project here and come to the front.
+    pub(super) fn open_request(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
+        eprintln!("kiln-app: asked to open {}", path.display());
+        cx.activate(true);
+        window.activate_window();
+        if self.root.as_deref() != Some(path) {
+            self.open_project(path, window, cx);
+        }
     }
 
     fn shutdown(&mut self) {
@@ -800,6 +818,8 @@ impl Workspace {
                     self.app_id = o.ctx.project.application_id.clone();
                     if let Some(e) = &self.editor {
                         let mut lsp = crate::lsp::Lsp::new(self.services.tx.clone());
+                        // The shared ledger: a crashed Kiln's servers are reaped by the next Kiln.
+                        lsp.use_supervisor(o.ctx.sup.clone());
                         let root = o.ctx.project.root.clone();
                         lsp.configure(&root, crate::lsp::real_spec(root.clone(), (o.ctx.env.java_home.clone(), o.ctx.env.java_version)));
                         lsp.model = self.model.clone();
@@ -809,6 +829,7 @@ impl Workspace {
                         }
                         e.update(cx, |ed, _| ed.lsp = Some(lsp));
                     }
+                    *crate::instance::FORWARD.lock().unwrap_or_else(|e| e.into_inner()) = Some(o.forward);
                     self.services.ctx = Some(o.ctx);
                     self.mcp = o.mcp;
                     self.status = Status::Ready;
@@ -950,6 +971,7 @@ impl Workspace {
                 }
                 Ev::SdkLicence { id, text, reply } => self.on_sdk_licence(id, text, reply, window, cx),
                 Ev::SdkDone(res) => self.on_sdk_done(res, cx),
+                Ev::Approve(ask, reply) => self.on_approve(ask, reply, window, cx),
                 Ev::Mcp(m) => {
                     if let Some(ed) = &self.editor {
                         ed.update(cx, |ed, cx| match m {
@@ -969,6 +991,14 @@ impl Workspace {
                     }
                 }
             }
+        }
+        let asked: Vec<PathBuf> = std::mem::take(&mut *crate::instance::OPEN.lock().unwrap_or_else(|e| e.into_inner()));
+        if let Some(last) = asked.last() {
+            // Several at once: the newest wins, as each would replace the one before.
+            self.open_request(last, window, cx);
+        }
+        if !self.approvals_empty() {
+            self.expire_approvals(window, cx);
         }
         if let Some(ed) = &self.editor {
             ed.update(cx, |ed, cx| ed.lsp_tick(window, cx));
@@ -2247,6 +2277,7 @@ impl Render for Workspace {
                     .when(self.right_open, |d| d.child(self.splitter(Split::Right, cx)).child(self.right_panel(&p, cx))),
             )
             .child(self.footer(&p, cx))
+            .children(self.approval_card(&p, cx))
             .children(self.licence_dialog(&p, cx))
             .children(self.new_project_sheet(&p, cx))
     }
