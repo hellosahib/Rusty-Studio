@@ -1,6 +1,6 @@
 //! The app's click-to-approve gate. A side-effecting call its opt-in flags don't cover is shown
 //! to the user as a card; the call waits for the answer, at most [`Approver`]'s timeout, and is
-//! refused with "not approved in Kiln" on Deny, on a timeout, or when the card goes away.
+//! refused with "not approved in Rusty Studio" on Deny, on a timeout, or when the card goes away.
 //!
 //! Who decides, per transport:
 //! - headless `rusty mcp`: the `--allow-*` flags only; a refusal names the flag.

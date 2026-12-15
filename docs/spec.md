@@ -394,7 +394,7 @@ Rusty Studio is agent-ready in v1 in two ways. It serves every IDE capability as
 
 - **Protocol.** MCP, spec revision 2026-07-28 ([spec](https://modelcontextprotocol.io/specification/latest)), with the Rust SDK `rmcp` 3.14.0, Apache-2.0 ([crate](https://crates.io/crates/rmcp)). Whether rmcp implements 2026-07-28 is unverified. Rusty Studio speaks the revision Claude Code negotiates.
 - **Transport.** The server runs inside the Rusty Studio process, so it adds no child. Streamable HTTP on `127.0.0.1` at a random port, with a per-session token in a header. `rusty mcp --project <path>` is a stdio mode of the same binary that forwards to the running Rusty Studio, reading the token from a 0600 file in `~/Library/Application Support/Kiln/`.
-- **Registration.** When the user turns on agent tools for a project, Rusty Studio runs `claude mcp add --scope local rusty -- rusty mcp --project <path>`, which writes nothing into the repository. A team that wants the server shared can confirm writing `.mcp.json` (`{"mcpServers":{"kiln":{"command":"kiln","args":["mcp","--project","."]}}}`); Claude Code asks each user to approve project servers ([Claude Code MCP](https://code.claude.com/docs/en/mcp.md)).
+- **Registration.** When the user turns on agent tools for a project, Rusty Studio runs `claude mcp add --scope local rusty -- rusty mcp --project <path>`, which writes nothing into the repository. A team that wants the server shared can confirm writing `.mcp.json` (`{"mcpServers":{"rusty":{"command":"rusty","args":["mcp","--project","."]}}}`); Claude Code asks each user to approve project servers ([Claude Code MCP](https://code.claude.com/docs/en/mcp.md)).
 - **Results.** Tools return parsed results and file paths, never raw logs, to keep agent tokens low. Screenshots are downscaled to 1,280 px on the long side, and logcat is bounded by line count.
 
 | Tool | What it does | Backed by (observed timing) |
@@ -608,7 +608,7 @@ The sequence, with observed timings on Hello:
 
 The Dart SDK is `$FLUTTER_ROOT/bin/cache/dart-sdk`.
 
-**Device daemon.** One `flutter daemon` per Flutter SDK version, shared by every open project, started with env `FLUTTER_HOST=Rusty Studio`. Messages are one JSON array per line: `[{"id":1,"method":"daemon.version"}]`. Live capture (*observed*, Flutter 3.44.1):
+**Device daemon.** One `flutter daemon` per Flutter SDK version, shared by every open project, started with env `FLUTTER_HOST=RustyStudio`. Messages are one JSON array per line: `[{"id":1,"method":"daemon.version"}]`. Live capture (*observed*, Flutter 3.44.1):
 
 | t (s) | Message |
 | --- | --- |
@@ -699,7 +699,7 @@ Rusty Studio boots, shows, runs on and stops iOS simulators for Flutter and KMP 
 
 Rusty Studio only shuts down simulators it booted. A simulator that was already booted when Rusty Studio started is left running.
 
-**Run a Flutter app on a simulator (observed).** `flutter run --machine --track-widget-creation --device-id=<udid>`, started with `FLUTTER_HOST=Rusty Studio`:
+**Run a Flutter app on a simulator (observed).** `flutter run --machine --track-widget-creation --device-id=<udid>`, started with `FLUTTER_HOST=RustyStudio`:
 
 | Step | Cold run | Warm run |
 | --- | --- | --- |

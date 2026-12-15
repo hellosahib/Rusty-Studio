@@ -127,5 +127,6 @@ dialogs, messages, MCP tool descriptions and the docs. The CLI binary is `rusty`
 commit, so it can be reverted alone). Internal names unchanged; revisit if the owner wants a full
 rename: the `kiln-*` crates, the bundle ID `dev.kiln.Kiln` (changing it resets macOS
 permissions), `~/Library/Application Support/Kiln` and `~/Library/Caches/kiln` (moving them needs
-a migration), the ledger and `kiln.sock`, `KILN_*` variables, `.kiln/` project folders and
-`TERM_PROGRAM=Kiln` in the terminal.
+a migration), the ledger and `kiln.sock`, `KILN_*` variables, `.kiln/` project folders,
+`TERM_PROGRAM=Kiln` in the terminal, and the app's executable `kiln-app` (what `ps` and crash
+reports show). Flutter's client id, when v3 adds it, is `FLUTTER_HOST=RustyStudio` (no space).
