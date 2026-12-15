@@ -61,11 +61,13 @@ pub fn filter(items: &[Item], prefix: &str, imported: &[String], own: &str, andr
     // kotlin-lsp names a class's package in its detail ("(jdk.javadoc.internal…)", "in androidx…").
     let under = |t: &str, p: &str| t == p || t.starts_with(&format!("{p}."));
     let have = have.filter(|h| !h.is_empty());
+    // kotlin-lsp sends a JDK class with no kind, its detail just ` (package)`.
+    let bare = |i: &Item, t: &str| i.detail.trim() == format!("({t})");
     let desktop = |i: &Item, t: &str| {
         let class = || format!("{t}.{}", i.label.split('<').next().unwrap_or(&i.label));
         android
             && (["java.awt", "javax.swing", "com.jetbrains"].iter().any(|p| under(t, p))
-                || (i.kind == "C" && (under(t, "java") || under(t, "javax")) && have.is_some_and(|h| !h.contains(&class()))))
+                || ((i.kind == "C" || bare(i, t)) && (under(t, "java") || under(t, "javax")) && have.is_some_and(|h| !h.contains(&class()))))
     };
     let hidden = |i: &Item| i.detail.split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '.')).any(|t| t.contains('.') && ((kiln_index::hidden_package(t) && !ours(t)) || desktop(i, t)));
     let mut out: Vec<Item> = items.iter().filter(|i| i.label.to_lowercase().starts_with(&p) && !hidden(i)).cloned().collect();
@@ -873,7 +875,9 @@ mod tests {
         let mine = Item { label: "TextCache".into(), detail: " (com.example.app.internal)".into(), ..Default::default() };
         let class = |l: &str, pkg: &str| Item { label: l.into(), detail: format!(" ({pkg})"), kind: "C", ..Default::default() };
         let awt = class("TextArea", "java.awt");
-        let (input, style, jbr) = (class("TextInputCallback", "javax.security.auth.callback"), class("TextStyle", "java.time.format"), class("TextureWrapperImage", "com.jetbrains.desktop.image"));
+        // As kotlin-lsp sends a JDK class: no kind, the package as the detail.
+        let kindless = |l: &str, pkg: &str| Item { kind: "·", ..class(l, pkg) };
+        let (input, style, jbr) = (kindless("TextInputCallback", "javax.security.auth.callback"), kindless("TextStyle", "java.time.format"), class("TextureWrapperImage", "com.jetbrains.desktop.image"));
         // A function whose signature names a JDK type isn't a class: it stays.
         let fun = Item { label: "TextOf".into(), detail: "(f: java.io.FileX)".into(), kind: "f", ..Default::default() };
         let server = [it("TEXT_SERVICES_MANAGER_SERVICE"), it("TextButton"), jdk, lib, mine, awt, input, style, jbr, fun, it("Text"), it("TextRange")];
