@@ -34,6 +34,8 @@ pub enum Kind {
     Adb,
     /// jdtls, kotlin-lsp (kiln-lsp). Stopped with its owner, like every non-persistent kind.
     LanguageServer,
+    /// The symbol index child (`kiln index serve`, kiln-index). Stopped with its owner.
+    Indexer,
     /// Also what a kind written by a newer Kiln reads as, so the ledger stays readable.
     #[serde(other)]
     Other,

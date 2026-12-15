@@ -2714,6 +2714,7 @@ dependencies = [
  "kiln-android",
  "kiln-debug",
  "kiln-git",
+ "kiln-index",
  "kiln-lsp",
  "kiln-mcp",
  "kiln-proc",
@@ -2732,6 +2733,20 @@ dependencies = [
 [[package]]
 name = "kiln-git"
 version = "0.1.0"
+
+[[package]]
+name = "kiln-index"
+version = "0.1.0"
+dependencies = [
+ "kiln-android",
+ "kiln-proc",
+ "miniz_oxide 0.8.9",
+ "serde",
+ "serde_json",
+ "tree-sitter",
+ "tree-sitter-java",
+ "tree-sitter-kotlin-ng",
+]
 
 [[package]]
 name = "kiln-lsp"

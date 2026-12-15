@@ -1,0 +1,21 @@
+[package]
+name = "kiln-index"
+description = "Kotlin and Java symbol index: tree-sitter declarations, class-file declarations from jars and AARs, completion and go-to-definition"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+kiln-android.workspace = true
+kiln-proc.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+# Same versions as kiln-app's highlighter, so the lock does not move.
+tree-sitter = "0.27"
+tree-sitter-kotlin-ng = "1.1"
+tree-sitter-java = "0.23.5"
+# Inflate for jar entries (already in the lock through png); the zip directory is read by hand.
+miniz_oxide = "0.8"
+
+[lints]
+workspace = true

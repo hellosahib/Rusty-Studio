@@ -17,6 +17,7 @@ kiln-trace.workspace = true
 kiln-debug = { path = "../kiln-debug" }
 kiln-lsp = { path = "../kiln-lsp" }
 kiln-git = { path = "../kiln-git" }
+kiln-index = { path = "../kiln-index" }
 anyhow.workspace = true
 libc.workspace = true
 serde_json.workspace = true
