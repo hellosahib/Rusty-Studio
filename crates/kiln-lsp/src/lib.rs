@@ -423,7 +423,7 @@ fn client_capabilities() -> Value {
             "synchronization": {"dynamicRegistration": false, "didSave": true, "willSave": false},
             "hover": {"contentFormat": ["markdown", "plaintext"]},
             "completion": {
-                "completionItem": {"snippetSupport": false, "labelDetailsSupport": true, "documentationFormat": ["markdown", "plaintext"]},
+                "completionItem": {"snippetSupport": false, "labelDetailsSupport": true, "completionItemKind": {"valueSet": (1..=25).collect::<Vec<u8>>()}, "documentationFormat": ["markdown", "plaintext"]},
                 "contextSupport": true
             },
             "definition": {"linkSupport": true},

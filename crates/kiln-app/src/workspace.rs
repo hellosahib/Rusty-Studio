@@ -1577,8 +1577,10 @@ impl Workspace {
                 // The SDK Manager opens in the editor's place, so its icon toggles that.
                 let sdk = name == "download";
                 let on = if sdk { self.sdk.open } else { nav == Some(self.nav) };
+                // Not the bare name: the toolbar's "branch" pill shares it, and gpui then mixes
+                // up the two elements' click state.
                 div()
-                    .id(name)
+                    .id(SharedString::from(format!("nav-{name}")))
                     .flex_1()
                     .h(px(30.))
                     .flex()

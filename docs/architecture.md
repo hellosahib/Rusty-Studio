@@ -48,8 +48,10 @@ this slice needs (see `docs/decisions.md`).
   connect to it fails. `kiln mcp` forwards tool calls to the running app when it has the same
   project open; the client's `--allow-*` flags must allow a call first (a refusal there stays a
   refusal, nobody is asked), then the app's own gate: its flags or the user's click. So
-  forwarding never relaxes a gate. With no app, or another project open, the call runs
-  in-process. The app (`kiln-app/src/instance.rs`) acquires on a plain launch (only
+  forwarding never relaxes a gate. With no app the call runs in-process under the flags alone.
+  With an app running that has another project (or none) open, reads run in-process but a side
+  effect is refused ("open this project in Kiln, or quit Kiln"), so nothing acts without a click
+  while Kiln is on screen. The app (`kiln-app/src/instance.rs`) acquires on a plain launch (only
   `--project`, `--nav`, `--appearance`); a second plain launch hands over its `--project` (or
   pings) and exits 0, and `kiln <path>` / `kiln open <path>` do the same from the CLI ("no Kiln
   running", exit 1, without an app). The window opens the folder through the unsaved-changes

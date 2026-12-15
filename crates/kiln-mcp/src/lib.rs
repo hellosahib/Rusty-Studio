@@ -313,7 +313,16 @@ fn forward(dir: &Path, root: &Path, allow: Allow, client: Option<&str>, msg: &Va
         return here(msg);
     }
     match c.recv() {
-        Ok(r) if r.get("error").is_some() => here(msg),
+        // A running Kiln that declines (another or no project open): reads run here, but a side
+        // effect is refused, so nothing acts without a click while Kiln is on screen.
+        Ok(r) if r.get("error").is_some() => match (tool, msg.get("id")) {
+            (Some(name), Some(id)) if !tools::read_only(name) => {
+                let why = r["error"].as_str().unwrap_or("Kiln declined the call");
+                let text = format!("{name} was not run: Kiln is running and {why}. Open this project in Kiln (kiln open <path>) to approve it there, or quit Kiln to use the --allow flags alone.");
+                Some(json!({"jsonrpc": "2.0", "id": id, "result": text_error(&text)}))
+            }
+            _ => here(msg),
+        },
         Ok(r) => r.get("mcp").filter(|v| !v.is_null()).cloned(),
         Err(e) => msg.get("id").map(|id| error(id, -32603, &format!("Kiln went away during the call: {e}"))),
     }
@@ -571,10 +580,13 @@ mod tests {
         let log = fs::read_to_string(root.join(".kiln/command-log.jsonl")).unwrap();
         assert_eq!(log.lines().filter(|l| l.contains("\"tap\"")).count(), 2, "both refusals logged");
 
-        // Another project: the app declines and it runs here.
+        // Another project: the app declines; a read runs here, a side effect is refused.
         let other = temp_ctx("fwd-other").project.root.clone();
         assert_eq!(forward(&dir, &other, Allow::default(), None, &ping, &here), Some(json!({"here": 1})));
         assert_eq!(app.seen.lock().unwrap().len(), 4);
+        let refused = text(forward(&dir, &other, client, None, &tap(4), &here));
+        assert!(refused.contains("tap was not run: Kiln is running"), "{refused}");
+        assert_eq!(app.seen.lock().unwrap().len(), 5);
         let _ = fs::remove_dir_all(other);
         let _ = fs::remove_dir_all(root);
     }

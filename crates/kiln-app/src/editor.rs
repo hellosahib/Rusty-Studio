@@ -471,7 +471,9 @@ impl Editor {
         };
         let err = self.error.as_ref().filter(|(f, _, _)| *f == b.path);
         let exec = self.exec.as_ref().filter(|(f, _)| *f == b.path).map(|(_, l)| *l);
-        let hunks = self.git_hunks.as_ref().filter(|(f, _)| *f == b.path).map(|(_, h)| h.as_slice()).unwrap_or_default();
+        // ponytail: markers compare the saved file with HEAD, so they're hidden while the buffer is
+        // dirty rather than drawn on stale lines; diff the buffer against the HEAD blob to keep them live.
+        let hunks = self.git_hunks.as_ref().filter(|(f, _)| *f == b.path && !b.dirty).map(|(_, h)| h.as_slice()).unwrap_or_default();
         let mut si = 0;
         let entity = cx.entity();
         range
@@ -544,7 +546,7 @@ impl Editor {
                             )
                             .child(div().w(px(18.)).flex_none().flex().justify_center().map(|d| match bp {
                                 Some(m) => d.child(crate::workspace::breakpoint_dot(m, &p)),
-                                None if current || err_here.is_some() || exec_here => {
+                                None if err_here.is_some() || exec_here => {
                                     d.child(div().w(px(3.)).h(px(lh - 4.)).rounded(px(2.)).bg(marker_color))
                                 }
                                 None => d,

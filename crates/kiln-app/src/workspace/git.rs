@@ -189,6 +189,9 @@ impl GitUi {
 impl Workspace {
     /// From the pump: take finished git work, then start a poll if one is due.
     pub(super) fn git_tick(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.note.as_deref() == Some(&format!("Git: {UNSAVED}")[..]) && !self.editor.as_ref().is_some_and(|e| e.read(cx).has_unsaved()) {
+            self.note = None;
+        }
         let msgs: Vec<Msg> = self.git.rx.try_iter().collect();
         for m in msgs {
             self.on_git(m, window, cx);
@@ -349,7 +352,7 @@ impl Workspace {
         // Git can't see unsaved buffers: saving one after the switch would write the old
         // branch's text onto the new one.
         if self.editor.as_ref().is_some_and(|e| e.read(cx).has_unsaved()) {
-            self.git_failed("Save or close unsaved files before switching branches.".into());
+            self.git_failed(UNSAVED.into());
             return cx.notify();
         }
         self.git_write(SWITCH, cx, move |r| r.switch(&name));
@@ -542,6 +545,8 @@ impl Workspace {
             .when(more > 0, |d| d.child(div().px(px(22.)).text_size(px(11.)).text_color(p.muted).child(format!("{more} more"))))
     }
 }
+
+const UNSAVED: &str = "Save or close unsaved files before switching branches.";
 
 fn poll(repo: Option<Repo>, env: Option<kiln_git::Env>, root: &Path, active: Option<PathBuf>) -> io::Result<Polled> {
     let repo = match repo {
