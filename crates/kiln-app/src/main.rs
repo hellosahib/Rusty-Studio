@@ -17,6 +17,7 @@ mod search;
 mod services;
 mod session;
 mod settings;
+mod terminal;
 mod theme;
 mod tree;
 mod vstheme;
@@ -260,6 +261,7 @@ fn main() {
         cx.bind_keys(input::bindings());
         cx.bind_keys(workspace::sheet_bindings());
         cx.bind_keys(workspace::approval_bindings());
+        cx.bind_keys(terminal::bindings());
         cx.bind_keys([
             KeyBinding::new("cmd-r", Run, None),
             KeyBinding::new("cmd-.", Stop, None),

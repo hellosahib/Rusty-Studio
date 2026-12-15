@@ -48,6 +48,7 @@ impl Workspace {
             "problems" => Pane::Problems,
             "tests" => Pane::Tests,
             "debug" => Pane::Debug,
+            "terminal" => Pane::Terminal,
             _ => Pane::Logcat,
         };
         (self.nav_open, self.right_open, self.layout) = (s.nav_open, s.right_open, s.layout);
@@ -81,6 +82,7 @@ impl Workspace {
                 Pane::Problems => "problems",
                 Pane::Tests => "tests",
                 Pane::Debug => "debug",
+                Pane::Terminal => "terminal",
             }
             .into(),
             layout: self.layout,

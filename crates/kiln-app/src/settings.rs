@@ -25,11 +25,24 @@ pub struct Settings {
     pub kotlin_lsp_heap_mb: u32,
     /// Save every changed file when the window loses focus.
     pub autosave: bool,
+    /// Lines the terminal keeps above the screen, 100 to 100,000.
+    pub terminal_scrollback: usize,
+    /// ⌥ sends ESC + the key in the terminal (Meta), instead of the character macOS composes.
+    pub terminal_option_as_meta: bool,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { font_size: 13., tab_width: 4, theme: "auto".into(), lsp_idle_minutes: 15, kotlin_lsp_heap_mb: 1536, autosave: false }
+        Self {
+            font_size: 13.,
+            tab_width: 4,
+            theme: "auto".into(),
+            lsp_idle_minutes: 15,
+            kotlin_lsp_heap_mb: 1536,
+            autosave: false,
+            terminal_scrollback: 5000,
+            terminal_option_as_meta: false,
+        }
     }
 }
 
@@ -41,6 +54,7 @@ impl Settings {
         self.tab_width = self.tab_width.clamp(1, 8);
         self.lsp_idle_minutes = self.lsp_idle_minutes.max(1);
         self.kotlin_lsp_heap_mb = self.kotlin_lsp_heap_mb.clamp(256, 16384);
+        self.terminal_scrollback = self.terminal_scrollback.clamp(100, 100_000);
         self
     }
 
@@ -164,9 +178,10 @@ mod tests {
         assert_eq!((s.values.clone(), s.error.clone()), (Settings::default(), None));
         assert_eq!(Settings::parse(&fs::read_to_string(&path).unwrap()).unwrap(), Settings::default());
         // Partial file: missing keys default, unknown keys ignored, ranges clamped.
-        fs::write(&path, "{\"font_size\": 40, \"tab_width\": 2, \"future\": 1, // ok\n}").unwrap();
+        fs::write(&path, "{\"font_size\": 40, \"tab_width\": 2, \"terminal_scrollback\": 9, \"future\": 1, // ok\n}").unwrap();
         assert!(s.reload());
         assert_eq!((s.values.font_size, s.values.tab_width, s.values.theme.as_str()), (24., 2, "auto"));
+        assert_eq!((s.values.terminal_scrollback, s.values.terminal_option_as_meta), (100, false));
         // Invalid JSON keeps the last good values and reports the line.
         fs::write(&path, "{\n  \"tab_width\": 3,\n  \"font_size\": oops\n}").unwrap();
         assert!(s.reload());
