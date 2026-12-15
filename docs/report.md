@@ -153,6 +153,35 @@ its findings:
 
 ## Measurements
 
+### G2, early side-by-side with Android Studio (under load)
+
+Taken by the review session while Kiln's agents compiled, so both IDEs ran under the same load.
+Kiln.app was built from 263c668. Studio is Android Studio Preview 2025.3, timed from idea.log
+"Gradle sync finished". Both use JBR 21. A clean re-run in a quiet window is still to do.
+
+Two-module multi fixture (AGP 8.13, Gradle 9.0):
+
+| | Kiln | Studio |
+|---|---|---|
+| Cold open to project shown | 0.21 s file tree; 1.35 s services ready (no auto-sync, stale banner) | 49 s wall to sync done |
+| Cold sync, no daemon | 20.6 s (`kiln sync`) | 34.5 s |
+| Warm sync | 2.7–5.6 s; 3.3 s after a build-file edit | 6.7 s |
+| IDE process RSS | 103 MB | 2,179 MB |
+| Gradle daemon RSS | 1,638 MB after several syncs | 642 MB after its first sync |
+
+The two daemon samples were taken at different points, so they are not comparable yet.
+
+android/nowinandroid at 7d45eae4 (AGP 9.0.0, Gradle 9.2.1, 35 modules), Studio only so far:
+- First open, including dependency downloads: sync 7 m 15 s; Studio 4.1 GB, daemon 1.6 GB.
+- Cold reopen, warm caches, no daemon: sync requested 22 s after launch, sync 2 m 5 s,
+  indexing 1 m 46 s, about 2 m 27 s to ready; Studio 4.4 GB, daemon 1.2 GB.
+- Warm resync: 43.6 s.
+- Studio Preview cannot sync nowinandroid HEAD (AGP 9.3.2): its ceiling is 9.2.0-alpha07, and
+  the sync failed after 4 m 24 s. Kiln has no AGP ceiling of its own; the Gradle model decides.
+- Kiln could not open nowinandroid at all before the P0 fix (the app module was guessed from
+  build-file text, and nowinandroid applies AGP through convention plugins). Kiln rows follow
+  once that fix merges.
+
 ### Kiln's own memory
 
 | Measure | Before | After | Spec target |
