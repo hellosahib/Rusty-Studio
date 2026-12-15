@@ -67,6 +67,22 @@ G1 on the multi fixture, taken while another session ran a Studio comparison (un
   own model; that is part of the app-integration slice. Its import also started a Gradle daemon,
   stopped by pid.
 
+**New Project (start screen, `kiln new`, MCP `create_project`).** One generator; templates and
+the Gradle wrapper built into Kiln. Live, offline, on the emulator:
+
+| Template | Sync | Build | Run |
+|---|---|---|---|
+| Views | 10.5 s | 24.9 s | 7.2 s, launched (TotalTime 1,544 ms) |
+| Compose | 7.9 s | 4.9 s offline after one online build | 4.6 s, launched (TotalTime 1,410 ms) |
+| No Activity | 6.3 s | 23.9 s | installs; `run` stops with "has no launcher activity" (expected) |
+
+- The installed Android CLI's `create` has only two Compose templates for AGP 9 and no Views or
+  No Activity, so Kiln embeds its own. Listing them (`android --no-metrics create --list`)
+  downloaded a 295 KB templates zip from Google into the CLI's cache; it was not run again.
+- Compose needed one download for a sample build: `kotlin-compose-compiler-plugin-embeddable`
+  2.2.20 (935 KB) was not in the Gradle cache. After that, new Compose projects build offline.
+- None of the sheet has been seen on screen yet.
+
 **Visual review.** A second session captured the bundled app (rebuilt from `060139b`) and compared
 it with the Apple boards. The toolbar capsules, glass navigator, editor card, segmented console,
 inline error, Problems badge, footer memory chips and single accent matched closely. Fixed from

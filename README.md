@@ -48,6 +48,7 @@ kiln devices                   # online devices with API level and ABI
 kiln emulator start <avd> --headless
 kiln build                     # assembleDebug; prints tasks, problems, APK and trace path
 kiln run                       # build, install (skipped when unchanged), launch, TotalTime
+kiln new --name Demo --template compose|views|none --package dev.demo --min-sdk 24 ~/dev/Demo
 kiln logcat --until onCreate --timeout 30
 kiln trace                     # the ten slowest steps of the newest run
 kiln daemons                   # Gradle and Kotlin daemons Kiln started, with memory
@@ -100,6 +101,9 @@ target/Kiln.app/Contents/MacOS/kiln-app --project fixtures/hello
 - `--expect-log "KilnHello: onCreate"` exits 0 once that line is in the Logcat console, or 1 after
   120 s. Together with `--run`, this gives a scripted end-to-end check.
 - `--mock ok|fail|nodevice` shows the UI states without a device.
+- The start screen has New Project (Compose, Views or No Activity; builds offline from the
+  pinned versions), Open Folder and a Recent list. `--new-project-sheet`, `--create-project
+  <dir> [--template t]` and `--recent` check them headless.
 - The Product menu has Build APK / AAB (⌘B), Test (⌘U), Lint and Sync. The toolbar picks the
   module and variant. The sidebar has the Device Manager and Running Devices, and the logcat
   console takes a filter query.
@@ -143,10 +147,11 @@ claude mcp add --scope local kiln -- kiln mcp --project /path/to/project
 
 - **Tools:** `list_devices`, `build`, `install_and_run`, `logcat` (at most 200 lines; needs a
   package, tag or query), `diagnostics`, `get_trace`, `start_emulator`, `stop_emulator`,
-  `screenshot`, `ui_tree`, `tap`, `swipe`, `type_text`, `sync_project`, `run_tests`, `lint` and
-  `run_gradle_task`.
+  `screenshot`, `ui_tree`, `tap`, `swipe`, `type_text`, `sync_project`, `run_tests`, `lint`,
+  `run_gradle_task` and `create_project`.
 - **Opt-ins:** device input needs `kiln mcp --allow-device-input`, arbitrary Gradle tasks need
-  `--allow-gradle-tasks`, and a project Kiln has never built needs `--allow-first-build`. Every
+  `--allow-gradle-tasks`, creating a project needs `--allow-create-project`, and a project Kiln
+  has never built needs `--allow-first-build`. Every
   call is logged in `.kiln/command-log.jsonl`.
 - **Transports:**
   - `kiln mcp` serves MCP on stdio.

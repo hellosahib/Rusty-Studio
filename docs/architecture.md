@@ -122,15 +122,16 @@ this slice needs (see `docs/decisions.md`).
 
 - JSON-RPC 2.0, protocol revision negotiated from `initialize` (Kiln offers 2025-06-18). Methods:
   `initialize`, `notifications/initialized`, `ping`, `tools/list`, `tools/call`.
-- Tools (17, `crates/kiln-mcp/src/tools.rs`): `list_devices` (devices and AVDs), `build {module,
+- Tools (18, `crates/kiln-mcp/src/tools.rs`): `list_devices` (devices and AVDs), `build {module,
   variant, kind}`, `install_and_run {module, variant, serial}`, `logcat {package|tag|query, level,
   since, max_lines≤200}`, `diagnostics {max≤50}`, `get_trace`, `start_emulator`, `stop_emulator`
   (ledger emulators only), `screenshot` (image content), `ui_tree` (≤300 nodes), `tap`, `swipe`,
   `type_text`, `sync_project`, `run_tests` (≤20 failures), `lint` (≤50 problems),
-  `run_gradle_task`. Each carries readOnly / destructive / idempotent / openWorld hints, and
+  `run_gradle_task`, `create_project {dir, name, template, package, min_sdk}`. Each carries readOnly / destructive / idempotent / openWorld hints, and
   descriptions say device and app text is untrusted.
 - Opt-ins until the app has a confirm click: `--allow-device-input` (tap, swipe, type_text),
-  `--allow-gradle-tasks` (run_gradle_task), `--allow-first-build` (any side-effecting tool on a
+  `--allow-gradle-tasks` (run_gradle_task), `--allow-create-project` (create_project),
+  `--allow-first-build` (any side-effecting tool on a
   project with no `.kiln/last-build.json`). A refusal names the flag.
 - Every call, refusals included, is appended to `<root>/.kiln/command-log.jsonl` with the command
   it ran (never image bytes).
@@ -171,6 +172,18 @@ a line containing the text arrives, so scripts and tests terminate.
 - The right panel stays closed (reserved for previews).
 - States from the design: building (progress in the capsule, Stop active), failed (Problems
   badge), no device, and welcome.
+- Start screen: New Project, Open Folder and Recent (`~/Library/Application Support/Kiln/
+  recent.json`, at most 10, written on every successful open; missing folders greyed with a
+  remove button). Clone Repository stays hidden until Git lands. A folder with no settings or
+  build file stays on the start screen with "This folder isn't a Gradle project" and a New
+  Project button.
+- New Project sheet: Compose, Views or No Activity template; name, package (follows the name
+  until edited), save location (native picker), minimum SDK (installed platforms, 23 to 36),
+  Kotlin. Create writes the project, opens it and syncs. The generator is
+  `kiln_android::newproject::create`, shared with `kiln new` and MCP `create_project`; the
+  templates and the Gradle wrapper (Apache-2.0, `crates/kiln-android/wrapper/NOTICE`) are built
+  in, pinned to AGP 8.13.0, Gradle 9.0.0, Kotlin 2.2.20 and compileSdk 36, so creating needs no
+  network. It writes with `create_new` into a missing or empty folder only.
 - Run configuration: module and variant pickers from the synced model; Product menu with Build
   APK / AAB (⌘B), Test (⌘U), Lint, Sync; a Sync Now banner when the model is stale or failed.
 - Problems and test failures open the file at line and column. Debug launches with a JDWP
