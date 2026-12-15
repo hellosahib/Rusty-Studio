@@ -311,6 +311,16 @@ fn bench(name: &str, file: &Path, at: Option<(u32, usize)>, heap: Option<u32>, r
             println!("completion {i}          {}  {} item(s)", ms(t), items.len());
         }
         std::thread::sleep(Duration::from_secs(10));
+        let last = rx.try_iter().filter_map(|e| match e {
+            Event::Diagnostics { uri: u, diagnostics, .. } if u == uri => Some(diagnostics),
+            _ => None,
+        });
+        if let Some(d) = last.last() {
+            println!("latest diagnostics    {} item(s)", d.len());
+            for x in d.iter().take(5) {
+                println!("  {}:{} {}", x.range.start.line + 1, x.range.start.character + 1, x.message.lines().next().unwrap_or(""));
+            }
+        }
         // ponytail: the server pid only; a launcher script that forks its JVM would need
         // descendants summed.
         let (rss, fp) = (kiln_proc::rss(pid).unwrap_or(0), kiln_proc::footprint(pid).unwrap_or(0));

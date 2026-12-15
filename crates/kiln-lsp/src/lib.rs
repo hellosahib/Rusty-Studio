@@ -35,6 +35,8 @@ pub struct ServerSpec {
     pub env: Vec<(String, String)>,
     pub initialization_options: Value,
     pub settings: Value,
+    /// The folder to open instead of the project (jdtls opens a project Kiln generates).
+    pub root: Option<PathBuf>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -200,6 +202,7 @@ impl Client {
     /// Spawn the server through the supervisor (`Kind::LanguageServer`, so the ledger owns its
     /// pid), then run initialize / initialized for `root`.
     pub fn start(spec: ServerSpec, root: &Path, sup: Arc<Supervisor>) -> anyhow::Result<Client> {
+        let root = spec.root.as_deref().unwrap_or(root);
         let mut cmd = Command::new(&spec.program);
         cmd.args(&spec.args)
             .envs(spec.env.iter().map(|(k, v)| (k, v)))
