@@ -223,9 +223,13 @@ impl Workspace {
             Msg::Polled(Ok((repo, status, hunks))) => {
                 let g = &mut self.git;
                 g.polling = false;
-                // Files came, went or changed (a branch switch, a checkout in the terminal): the
-                // index re-reads the project. Not on the first poll, while it is being built.
-                let moved = g.status.is_some() && g.status.as_ref() != Some(&status);
+                // Files that came, went or changed (here or in another app) go to the index; a new
+                // HEAD (branch switch, pull, reset) re-reads the project. Not on the first poll,
+                // while the index is being built.
+                let (paths, head) = match &g.status {
+                    Some(old) if *old != status => (status_delta(&repo.top, old, &status), old.branch != status.branch || old.oid != status.oid),
+                    _ => (Vec::new(), false),
+                };
                 if g.status.as_ref() != Some(&status) {
                     g.marks = marks(&repo.top, &status.files);
                     self.branch = Some(branch_label(&status));
@@ -233,8 +237,10 @@ impl Workspace {
                     cx.notify();
                 }
                 (g.repo, g.problem) = (Some(repo), None);
-                if moved {
+                if head {
                     self.refresh_index(cx);
+                } else if let Some(ix) = self.editor.as_ref().and_then(|e| e.read(cx).index.as_ref()).filter(|_| !paths.is_empty()) {
+                    ix.changed(&paths.iter().map(PathBuf::as_path).collect::<Vec<_>>());
                 }
                 if let (Some(ed), Some(h)) = (&self.editor, hunks) {
                     ed.update(cx, |ed, cx| {
@@ -554,6 +560,14 @@ impl Workspace {
 
 const UNSAVED: &str = "Save or close unsaved files before switching branches.";
 
+/// The files whose status entry appeared, went or changed between two polls (renames' sources
+/// too), as absolute paths.
+fn status_delta(top: &Path, old: &Status, new: &Status) -> Vec<PathBuf> {
+    let gone = old.files.iter().filter(|f| !new.files.contains(f));
+    let came = new.files.iter().filter(|f| !old.files.contains(f));
+    gone.chain(came).flat_map(|f| std::iter::once(&f.path).chain(&f.orig)).map(|p| top.join(p)).collect()
+}
+
 fn poll(repo: Option<Repo>, env: Option<kiln_git::Env>, root: &Path, active: Option<PathBuf>) -> io::Result<Polled> {
     let repo = match repo {
         Some(r) => r,
@@ -575,6 +589,20 @@ mod tests {
 
     fn file(path: &str, x: char, y: char, conflict: bool) -> File {
         File { path: path.into(), orig: None, x, y, conflict }
+    }
+
+    /// What the index is told after a poll: entries that came, went or changed, and a rename's
+    /// source.
+    #[test]
+    fn delta_between_polls() {
+        let st = |files: Vec<File>| Status { branch: Some("main".into()), oid: None, upstream: None, ahead: 0, behind: 0, files };
+        let mut moved = file("b/New.kt", 'R', '.', false);
+        moved.orig = Some("b/Old.kt".into());
+        let old = st(vec![file("a/Same.kt", '.', 'M', false), file("a/Staged.kt", '.', 'M', false), file("a/Gone.kt", '?', '?', false)]);
+        let new = st(vec![file("a/Same.kt", '.', 'M', false), file("a/Staged.kt", 'M', '.', false), moved]);
+        let got = status_delta(Path::new("/r"), &old, &new);
+        let want: Vec<PathBuf> = ["/r/a/Staged.kt", "/r/a/Gone.kt", "/r/a/Staged.kt", "/r/b/New.kt", "/r/b/Old.kt"].iter().map(PathBuf::from).collect();
+        assert_eq!(got, want);
     }
 
     #[test]

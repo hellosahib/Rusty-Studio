@@ -281,6 +281,8 @@ mod tests {
         pump(cx, "outline", &|ed| ed.picker.as_ref().is_some_and(|p| p.rx.is_none()));
         let names = |cx: &mut gpui::VisualTestContext| ed.read_with(cx, |ed, _| ed.picker.as_ref().map(|p| p.shown.iter().map(|s| s.name.clone()).collect::<Vec<_>>()));
         assert_eq!(names(cx), Some(vec!["Greeter".into(), "greet".into(), "count".into()]));
+        cx.simulate_keystrokes("down down up");
+        assert_eq!(ed.read_with(cx, |ed, _| ed.picker.as_ref().unwrap().sel), 1, "Up and Down move the selection");
         cx.simulate_input("cou");
         assert_eq!(names(cx), Some(vec!["count".into()]));
         cx.simulate_keystrokes("enter");

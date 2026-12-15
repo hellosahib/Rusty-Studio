@@ -226,10 +226,11 @@ a line containing the text arrives, so scripts and tests terminate.
   `kiln index serve` child per open project (`kiln` beside `kiln-app`, else on PATH), started
   once the environment is in (`Ev::Opened`) and only while settings.json `index_enabled` (default
   true). A worker thread owns `serve::Client`; each request answers on its own channel that the
-  editor polls on its tick, so the UI never waits. It is fed `changed` on save and re-sends
-  `project` (a warm re-open: unchanged files and jars come from the cache) when the window comes
-  back to the front, when Git status changes after the first poll (a branch switch, a checkout in
-  the terminal) and after a successful sync (new jars). After a `project` the child is restarted
+  editor polls on its tick, so the UI never waits. It is fed `changed` on save and for every
+  file whose Git status entry came, went or changed between two polls (edits in another app or
+  the terminal; a file that stays modified is not seen again until it is saved here), and
+  re-sends `project` (a warm re-open: unchanged files and jars come from the cache) when HEAD
+  moves (branch switch, pull, reset) and after a successful sync (new jars). After a `project` the child is restarted
   once when its RSS is over 64 MB, unless it is a fresh child whose open was already warm: a cold
   10k-file index leaves it at ~90 MB RSS and the restarted child opens warm at ~30 MB (debug
   build: 2.4 s cold, 0.38 s warm). A re-open in the same child keeps both tables alive for a

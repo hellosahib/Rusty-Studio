@@ -65,8 +65,8 @@ pub struct Auto {
     /// `--complete <file>:<line>:<col>` (1-based): print the completions there and quit: XML
     /// from the schema, .kt and .java from the symbol index once it is ready.
     pub complete: Option<(PathBuf, usize, usize)>,
-    /// `--complete` in a source file: asked the index.
-    complete_asked: bool,
+    /// `--complete` in a source file: when the index was asked.
+    complete_asked: Option<Instant>,
     pub quit_when_done: bool,
     /// `--avds`: print the Device Manager's AVD rows and quit.
     pub avds: bool,
@@ -319,10 +319,9 @@ impl Workspace {
             }),
             cx.observe_window_activation(window, |w, window, cx| {
                 if window.is_window_active() {
-                    // Build files, sources or settings.json may have changed in another editor.
+                    // Build files or settings.json may have changed in another editor.
                     w.services.sync_state();
                     w.reload_prefs(cx);
-                    w.refresh_index(cx);
                 } else {
                     if w.prefs.as_ref().is_some_and(|p| p.values.autosave)
                         && let Some(ed) = &w.editor
@@ -742,9 +741,9 @@ impl Workspace {
     fn auto_complete_source(&mut self, cx: &mut Context<Self>) {
         let Some(ed) = self.editor.clone().filter(|e| self.auto.complete.is_some() && !e.read(cx).active_is_xml()) else { return };
         let state = ed.read(cx).index.as_ref().map(crate::index::Index::state);
-        if !self.auto.complete_asked {
+        let Some(asked) = self.auto.complete_asked else {
             if state == Some(crate::index::State::Ready) {
-                self.auto.complete_asked = true;
+                self.auto.complete_asked = Some(Instant::now());
                 ed.update(cx, |ed, cx| ed.complete_now(cx));
             } else if matches!(state, Some(crate::index::State::Failed(_))) || (state.is_none() && self.services.ctx.is_some()) {
                 eprintln!("kiln-app: --complete: no symbol index ({state:?})");
@@ -752,8 +751,13 @@ impl Workspace {
                 cx.quit();
             }
             return;
-        }
-        let Some(items) = ed.read(cx).shown_completion().map(|c| c.items.clone()) else { return };
+        };
+        // No popup: the index found nothing there.
+        let items = match ed.read(cx).shown_completion() {
+            Some(c) => c.items.clone(),
+            None if asked.elapsed() > Duration::from_secs(10) => Vec::new(),
+            None => return,
+        };
         for it in &items {
             println!("{}\t{}\t{}", it.kind, it.label, it.detail.trim());
         }
@@ -782,8 +786,8 @@ impl Workspace {
         }
     }
 
-    /// Files may have changed outside the editor (another app, git, a sync's new jars): the
-    /// index re-reads the project, reusing everything unchanged.
+    /// A branch switch or a sync's new jars: the index re-reads the project, reusing everything
+    /// unchanged from its cache.
     pub(super) fn refresh_index(&self, cx: &mut Context<Self>) {
         if let Some(ix) = self.editor.as_ref().and_then(|e| e.read(cx).index.as_ref()) {
             ix.refresh();
@@ -2394,8 +2398,14 @@ impl Render for Workspace {
             })
             .when_some(self.editor.clone(), |d, ed| {
                 let e2 = ed.clone();
-                d.on_action(cx.listener(move |_, _: &crate::editor::GoToSymbol, window, cx| ed.update(cx, |ed, cx| ed.open_symbols(false, window, cx))))
-                    .on_action(cx.listener(move |_, _: &crate::editor::GoToSymbolInFile, window, cx| e2.update(cx, |ed, cx| ed.open_symbols(true, window, cx))))
+                d.on_action(cx.listener(move |w, _: &crate::editor::GoToSymbol, window, cx| {
+                    w.sdk.open = false;
+                    ed.update(cx, |ed, cx| ed.open_symbols(false, window, cx))
+                }))
+                .on_action(cx.listener(move |w, _: &crate::editor::GoToSymbolInFile, window, cx| {
+                    w.sdk.open = false;
+                    e2.update(cx, |ed, cx| ed.open_symbols(true, window, cx))
+                }))
             })
             .on_mouse_move(cx.listener(|w, e, _, cx| w.drag_move(e, cx)))
             .on_mouse_up(MouseButton::Left, cx.listener(|w, _, _, cx| w.drag_end(cx)))
