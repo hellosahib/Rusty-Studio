@@ -50,16 +50,25 @@ G2 not yet run cleanly (early figures in report "G2, early").
   worktree `.claude/worktrees/agent-a9d5838305bcbe1b4`, branch `worktree-agent-a9d5838305bcbe1b4`,
   branched from `7f46edf`.
 - **The worktree lock** (`git worktree list` shows "locked") names pid 58078. That is the lead
-  session's own process, not a separate agent: the subagent runs inside it. Lead alive means the
-  agent may be alive; if pid 58078 is gone, the agent is gone too and the lock is stale.
+  session's own process: the subagent runs inside it, so 58078 alive says nothing about the
+  agent. The lock records the start time in UTC (02:56:43); `ps` shows local time (08:26:43 IST),
+  which is the same instant, not a reused pid.
 - **Phase 1** (kotlin-lsp matrix: one server with 1, 2 and 5 folders against 2 servers; isolation;
   removing a folder; a broken import; swap time against a warm restart). Owner rule: "go with the
   shared server if the numbers hold", else a live cap (focused project plus one more, LRU).
-  State: measured by the agent (probe `crates/kiln-lsp/examples/multiroot.rs` in the worktree)
-  but **not yet written into report.md or decisions.md**; the agent has been asked to record it as
-  D11 on its branch. Until that commit exists, treat phase 1 as unrecorded: a new agent reruns the
-  probe rather than guessing the verdict, and phase 2 code that assumes a shared server is
-  provisional.
+  State: measured by the agent (probe `crates/kiln-lsp/examples/multiroot.rs` in the worktree,
+  fixtures ha, hb, mc, nd, he), **not yet in report.md or decisions.md**; the agent has been asked
+  to record it as D11 on its branch. Read from its log, provisional:
+  - One kotlin-lsp, folders added one by one: footprint 695 MB with one folder, 731 MB with five
+    (RSS 565–1,076 MB, varying with GC). Removing four folders freed nothing (764 MB).
+  - Completion was isolated per folder. Go-to-definition worked only in the first folder; every
+    folder added later answered none. Folders given at `initialize` all resolved (5 folders:
+    the first at 4.7 s, the last at 34.1 s).
+  - Not yet seen: two separate servers side by side, a broken import, swap against restart.
+  - The agent then built the fallback, a live cap on window focus (`97c599e`, untested), before
+    recording a verdict. Whether the shared server "holds" (it does on memory, not on definition
+    for added folders unless the server restarts with all folders) is for the owner.
+  A new agent reruns the missing cells rather than guessing the verdict.
 - **Phase 2** (windows per project, routing, per-window child shutdown; see the brief): code in
   progress in the worktree. Agents commit WIP checkpoints to their branch at each sub-step from
   2026-12-15 on; before that, nothing was committed.
@@ -68,30 +77,36 @@ G2 not yet run cleanly (early figures in report "G2, early").
   edits: expect conflicts there at merge (keep both sides: the screen-bounds fix and test, the
   `pointed` mock field, and the branch's per-window code). The agent does not rebase; the lead
   merges.
-- **Next step (lead):** when the agent reports: review the diff, merge into main, resolve the
-  conflicts above, run every check, remove the worktree (`git worktree unlock`, `git worktree
-  remove`, `git branch -d`; its build folder is `target/` inside the worktree), rebuild Kiln.app,
-  ask the visual-check session to look at multi-window, add the Compose-previews decision as the
-  next free D-number (D12 if the agent's is D11), and update this file.
+- **Next step (lead):** get the owner's call on shared server versus cap with the numbers above.
+  When the agent reports: review the diff, merge into main, resolve the conflicts above, then the
+  after-merge steps in AGENTS.md; rebuild Kiln.app, ask the visual-check session to look at
+  multi-window, and add the Compose-previews decision as the next free D-number (D12 if the
+  agent's is D11).
 
 ### If the slice agent is gone
 
-1. `ps -p 58078` (the lock's pid). Running and the agent still reporting: wait. Gone, or the user
-   says the session ended: continue.
+1. Is the agent alive? Not from the lock's pid (see above). Alive means any of: its transcript
+   `~/.claude/projects/-Users-sahib-singh-FlutterProjects-kiln/*/subagents/agent-a9d5838305bcbe1b4.jsonl`
+   changed in the last 15 minutes; a WIP commit on the branch in the last 30 minutes; a cargo,
+   kotlin-lsp or Gradle process started from the worktree (`pgrep -fl agent-a9d5838305bcbe1b4`).
+   None of those, or the owner says the session ended: continue.
 2. `git -C .claude/worktrees/agent-a9d5838305bcbe1b4 status` and `log main..HEAD`. Commit what is
    there to the branch as `wip: recovered checkpoint` (do not discard anything), then
    `git worktree unlock` it.
 3. Read the brief and this section. Rerun phase 1 if no D11 commit exists. Build and test in the
    worktree with its own `CARGO_TARGET_DIR`; pick up phase 2 from the last checkpoint.
-4. Check for processes the agent may have left: `pgrep -fl 'kotlin-lsp|jdtls|GradleDaemon'` and
-   compare with `kiln daemons` (Kiln's ledger, with pids). Stop only ledger entries a Kiln run from that worktree
-   started, by pid; leave Android Studio's daemons and the emulator below alone.
+4. Processes the agent may have left: the probe's kotlin-lsp and the Gradle daemons that its
+   import starts are not in Kiln's ledger. Take their pids from `pids.txt` in the worktree, or the
+   probe's own output ("Gradle daemons started meanwhile: [...]"), or parentage (a daemon's
+   parent is the probe's kotlin-lsp while it runs). Stop those by pid. Leave Android Studio's
+   daemons and the emulator below alone.
 
 ### Do not touch
 
 - The Kiln-started emulator: qemu pid 41607, `emulator-5554`, gRPC on 8554, headless and
   read-only. It stays up for checks and is stopped by the lead at the very end with
-  `kiln --project <scratch project> emulator stop emulator-5554`.
+  `kiln --project <dir> emulator stop emulator-5554`, where `<dir>` is any scratch project
+  (`kiln new` one if none exists; the command only needs a project to find the SDK).
 - Android Studio and its daemons (the visual-check session uses Studio for G2).
 
 **Last good commit** means the newest main commit whose full checks passed (workspace tests,

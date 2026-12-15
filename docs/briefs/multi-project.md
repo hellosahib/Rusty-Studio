@@ -1,9 +1,9 @@
 <!-- The brief given to the multi-project agent on 2026-12-15 (worktree branch worktree-agent-a9d5838305bcbe1b4), kept so a new agent can resume it. -->
 
-# Brief: many projects open at once (start after the index wiring merges)
+# Brief: many projects open at once
 
 Owner (relayed, verbatim): "yes, build multi-project support first".
-Spec: spec.md "### Many projects open at once" (~710–762) and the summary line 12.
+Spec: docs/spec.md "### Many projects open at once" (line 353) and the Goals line on many projects.
 
 Build in one Kiln process:
 - One window per project (spec allows tabs or windows; windows reuse Workspace as is). `kiln open <path>` /

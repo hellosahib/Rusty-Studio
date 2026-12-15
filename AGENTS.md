@@ -43,8 +43,12 @@ for what Kiln defers (profilers, inspectors, full Compose preview).
 - **Processes:** stop only processes you started, by pid. Never `gradlew --stop`, never
   `adb kill-server`, never `pkill` or `killall` by name. `kiln daemons stop` stops every Gradle
   and Kotlin daemon in Kiln's ledger, other sessions' included, so don't use it either. Leave
-  Android Studio and its daemons alone (they run under Studio's JBR). Stop the daemons you
-  started before you finish; `kiln daemons` lists the ledger with pids.
+  Android Studio and its daemons alone. A process is yours only by a pid you recorded or by
+  parentage (its parent chain leads to your process), never by its JBR or flags: Kiln, its probes
+  and Studio can all run Gradle under Studio's JBR (D5). `kiln daemons` lists Kiln's ledger with
+  pids. A probe or test that starts processes outside the ledger (a language server's own Gradle
+  import, say) writes their pids to `pids.txt` in its worktree. Stop what you started before you
+  finish.
 - **Emulator:** only a Kiln-started AVD, booted headless (`kiln emulator start <avd> --headless`
   adds `-no-window -read-only`). Install only fixture or scratch apps on it.
 - **Git:** never push until the owner says so. No `push --force`, `reset --hard`, rewriting
@@ -72,8 +76,10 @@ bash crates/kiln-app/bundle.sh                                # target/Kiln.app 
 scripts/dmg.sh                                                # target/Kiln-<version>-arm64.dmg
 ```
 
-In a worktree, use that worktree's own target folder and delete it when done. Live language-server
-checks use `~/Library/Caches/kiln/servers/` (downloaded on consent).
+Three build folders: `target-app` for cargo tests and clippy on main, `target-dist` for
+bundle.sh's release build (it writes `target/Kiln.app`), and `target/` inside a worktree, which the
+agent deletes when done. Live language-server checks use `~/Library/Caches/kiln/servers/`
+(downloaded on consent).
 
 ## Architecture rules learned the hard way
 
@@ -107,14 +113,20 @@ checks use `~/Library/Caches/kiln/servers/` (downloaded on consent).
 
 ## Review loop
 
-Visual checks are done by a second Claude session using computer use in background mode. Send it
-the build to check and what to look for. Its findings go into docs/backlog.md, and each one is
+Visual checks are done by a second Claude session using computer use in background mode. The
+lead sends it the build and what to look for (SendMessage to it when it is listed as a linked
+session; if it is not, ask the owner). Its findings go into docs/backlog.md, and each one is
 removed in the commit that fixes it.
 
-## Commits and worktrees
+## Roles, commits and worktrees
 
-- Conventional Commits on `main`. Review every agent diff before merging.
-- Slice agents work in their own worktree and commit WIP checkpoints to their branch at each
-  sub-step, so a dead agent loses nothing.
-- After a merge: run every check, remove the worktree (`git worktree remove`, then
-  `git branch -d`), and update docs/worktasks.md and docs/backlog.md in the same commit.
+- **Lead:** the session that owns `main`. It writes briefs, starts slice agents, reviews and
+  merges. **Slice agent:** builds one slice in its own worktree and branch, and never touches
+  `main`. An agent that replaces a dead slice agent is a slice agent; the lead still merges. If
+  the lead is gone, the agent that picks up worktasks.md is the lead.
+- Conventional Commits on `main`. The lead reviews every agent diff before merging.
+- Slice agents commit WIP checkpoints to their branch at each sub-step, so a dead agent loses
+  nothing.
+- After a merge, in this order: run every check; `git worktree unlock` (if locked),
+  `git worktree remove` (never `--force` on a dirty tree), `git branch -d`, `git worktree prune`;
+  update docs/worktasks.md and docs/backlog.md in the merge's commit.
