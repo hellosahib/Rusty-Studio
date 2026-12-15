@@ -98,6 +98,9 @@ holds the open items in detail.
   keep the descriptor form (no function metadata), and so do overloads the metadata names without
   a descriptor (`println(Int)`, `maxOf(Int, Int)`): mapping Kotlin types to the default descriptor
   (kotlinc's ClassMapperLite) would label those too.
+- Flaky: kiln-app `find_in_project` failed once in 4 full runs at d169264 (project_search.rs
+  `assert_eq!(at, …)`: opening a result didn't land on `sub/B.kt` 1:8); it passes alone and in
+  the next runs. Probably the walk's real threads against the test clock under load.
 - The "kotlin-lsp never settles" loop seen with a trace was the trace itself: a `KILN_LSP_TRACE`
   file inside the project, or beside it in its parent folder, is a write per message, which
   kotlin-lsp re-indexes (inside: 10,067 Indexing runs in 4 minutes; beside: 2,252 in 2 minutes;
