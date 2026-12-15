@@ -282,6 +282,7 @@ fn jdtls(sup: &Arc<Supervisor>, data: &Path, dirs: &[PathBuf]) {
     spec.root = None;
     let mut c = Client::start(spec, &dirs[0], sup.clone()).unwrap();
     let pid = c.pid();
+    println!("jdtls pid {pid}");
     let seen = Arc::new(Mutex::new(Seen::default()));
     pump(c.take_events().unwrap(), seen.clone());
     let jcmd = jdk25.join("bin/jcmd");

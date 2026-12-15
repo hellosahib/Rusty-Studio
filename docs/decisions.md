@@ -115,3 +115,23 @@ Decided by the owner on 2026-12-15, under the rule against decompiling Google SD
 android.jar and every library jar, `kiln-index` reads the class file's declaration metadata:
 constant pool, access flags, supertypes, field and method names, descriptors and `Signature`.
 Code attributes (method bodies) are skipped by length and never read, and javap is never run.
+
+## D12. kotlin-lsp across projects: one server or one per project (awaiting the owner)
+
+Awaiting the owner, who asked for the full measurements first (2026-12-15). Figures in
+report.md, "Many projects: kotlin-lsp, one server or several". In short:
+
+- kotlin-lsp 271 ignores `workspace/didChangeWorkspaceFolders` ("Notification handler … is not
+  found"): a folder added to a running server never imports. Folders listed in `initialize` do.
+- One server with the folders in `initialize`: footprint 580, 610 and 772 MB for 1, 2 and 5
+  folders (about 30–50 MB per extra folder). Two servers, one per project: 581 + 730 MB.
+- Isolation held (completion and definition stay in their own project, even with the same class
+  name in three projects), and a broken Gradle import in one folder left the others working.
+- The cost of sharing is restarts: every window opened or closed means restarting the shared
+  server with the new list, which re-imports every folder (19–41 s until the last answers,
+  warm). A one-project server restarts warm in 1.1 s.
+- Options: (a) one server per project with a live cap (focused window plus one more, LRU, a
+  background window's servers stop after 2 unused minutes): built on the branch, so it is what
+  runs until the owner decides; (b) one shared server, restarted with the folder list whenever a
+  Kotlin project opens or closes; (c) a hybrid: (a) now, (b) if a later kotlin-lsp handles
+  `didChangeWorkspaceFolders`.
