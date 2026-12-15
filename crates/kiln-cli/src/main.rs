@@ -21,6 +21,7 @@ use kiln_proc::Supervisor;
 
 mod debug_cmds;
 mod device_cmds;
+mod lsp_cmds;
 mod project_cmds;
 mod sdk_cmds;
 mod ui_cmds;
@@ -63,7 +64,12 @@ const USAGE: &str = "usage: kiln [--project <path>] [-v] <command>
   sdk install-zip <zip> --repo <xml> --package <path> [--sdk-root <dir>] [--yes]
   avd create <name> --image <path> [--device <id>] [--rust] [--yes]
   avd delete <name> [--yes]             in $ANDROID_AVD_HOME, else ~/.android/avd
-  signing init [--module :app] --keystore <path> --alias <a> [--dname <dn>]";
+  signing init [--module :app] --keystore <path> --alias <a> [--dname <dn>]
+  lsp status                            language servers: installed, or what they need
+  lsp install jdtls|kotlin-lsp|jdk [--yes]   download one (dry run unless --yes)
+  lsp check --fake                      the LSP client's lifecycle against the scripted server
+  lsp bench jdtls|kotlin-lsp <file> [--at L:C]   cold start, hover and completion latency, RSS
+  lsp fake-server <script.json>         the scripted LSP server on stdio";
 
 /// Enough for gradlew's SIGINT ladder (10 s) to finish.
 const SHUTDOWN: Duration = Duration::from_secs(12);
@@ -200,6 +206,9 @@ fn main() -> ExitCode {
         return code;
     }
     if let Some(code) = sdk_cmds::dispatch(&raw) {
+        return code;
+    }
+    if let Some(code) = lsp_cmds::dispatch(&raw) {
         return code;
     }
     let args = match parse(raw) {

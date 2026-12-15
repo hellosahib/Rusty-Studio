@@ -2665,10 +2665,12 @@ dependencies = [
  "anyhow",
  "kiln-android",
  "kiln-debug",
+ "kiln-lsp",
  "kiln-mcp",
  "kiln-proc",
  "kiln-trace",
  "libc",
+ "serde_json",
 ]
 
 [[package]]
