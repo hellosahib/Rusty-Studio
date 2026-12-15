@@ -651,8 +651,8 @@ Each of these is recorded in `docs/decisions.md`, with the safer default chosen.
 1. **D5, JDK. Decided: use Android Studio's JBR 21.** `java_home -v 21` silently returns JDK 17
    on this Mac. Kiln now takes Studio's bundled JBR 21 before falling back to 17, and the fixture
    builds with it (11.6 s with a new daemon).
-2. **D8, logcat ring.** The spec's 200,000 entries and ≤ 16 MB can't both hold with real lines of
-   about 110 bytes. Memory wins, which keeps about 100k lines. Is that enough?
+2. **D8, logcat ring. Decided by the owner: keep.** The spec's 200,000 entries and ≤ 16 MB can't
+   both hold with real lines of about 110 bytes. Memory wins, which keeps about 100k lines.
 3. **D3, crates.** The spec says one crate until compile times force a split. The team brief said
    to split by crate, and I followed the brief.
 4. **D2, async runtime.** No tokio: std threads and channels are enough for this slice.

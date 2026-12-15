@@ -90,7 +90,7 @@ both can't hold.
   | Before: `Entry` | 200,000 | 46.1 MB |
   | After: `LogRow` | 103k | 17.5 MB (16 MB live) |
 
-- Owner question: is about 100k lines of history enough, or should the budget grow?
+- Decided by the owner on 2026-12-15: keep it (about 100k lines within 16 MB).
 
 ## D9. Syntax highlighting stops at 1 MB
 
