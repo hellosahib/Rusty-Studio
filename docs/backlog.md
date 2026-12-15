@@ -91,9 +91,9 @@ holds the open items in detail.
   the index; in kotlin-lsp's list all but the open file's own root, e.g. `com.example`), and on
   Android projects kotlin-lsp's `java.awt` and `javax.swing`; index suggestions show Kotlin
   source signatures from `@kotlin.Metadata` (`Text (text: String, modifier: Modifier = ...,
-  color: Color = ..., …)`). All seen on screen at d169264. Unseen: on Android projects
-  kotlin-lsp's `java.*`/`javax.*` classes show only if android.jar has them (TextStyle stays,
-  TextInputCallback and TextSyntax go), and `com.jetbrains.*` (its JBR) goes. Property getters and setters (a value-class
+  color: Color = ..., …)`); on Android projects kotlin-lsp's `java.*`/`javax.*` classes show
+  only if android.jar has them (TextStyle stays, TextInputCallback and TextSyntax go), and
+  `com.jetbrains.*` (its JBR) goes. All seen on screen (d169264, ae79c89). Property getters and setters (a value-class
   setter still reads `long`), enum `values()` and annotation members keep the descriptor form (no
   function metadata), and so do overloads the metadata names without a descriptor
   (`println(Int)`, `maxOf(Int, Int)`): mapping Kotlin types to the default descriptor (kotlinc's
