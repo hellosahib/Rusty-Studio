@@ -150,6 +150,9 @@ shows the error in the footer. JSON has no comments, so the keys are listed here
 | `theme` | `"auto"` | `"auto"` follows macOS; `"light"`, `"dark"`, or an imported theme's name. |
 | `lsp_idle_minutes` | `15` | Stop a language server after this many idle minutes. |
 | `kotlin_lsp_heap_mb` | `1536` | kotlin-lsp's maximum heap (`-Xmx`), in MB. |
+| `kotlin_lsp_shrink_heap` | `false` | kotlin-lsp hands idle heap back to macOS (G1 periodic collections), from its next start. |
+| `lsp_stop_import_daemons` | `false` | Stop the Gradle daemon a language server's own import started once imports have been quiet for 30 s. The next import or build then starts Gradle cold. |
+| `lsp_live_windows` | `2` | Windows whose language servers run at once: `2` (the focused window and the one before it) or `1` (the focused window only; switching back restarts that window's server). |
 | `autosave` | `false` | Save every changed file when the Rusty Studio window loses focus. |
 | `terminal_scrollback` | `5000` | Lines the terminal keeps above the screen, 100 to 100,000. |
 | `terminal_option_as_meta` | `false` | ⌥ sends ESC + the key in the terminal (Meta) instead of the character macOS composes. |

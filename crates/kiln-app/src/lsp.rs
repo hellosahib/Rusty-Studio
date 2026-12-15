@@ -685,7 +685,8 @@ pub fn char_col(line: &str, utf16: u32) -> usize {
     .count()
 }
 
-/// `--lsp-check <file>:<line>:<col>`: open `file` through the hub, as the editor does, then
+/// `--lsp-check <file>:<line>:<col>`: open `file` through the hub with settings.json's server
+/// keys, as the editor does, then
 /// print the first diagnostics, a hover and a completion at the position (1-based) with their
 /// timings; insert a line at the top (in memory only) and wait for the diagnostics to follow it
 /// through an incremental didChange; stop the server and check its pid is gone. State changes
@@ -695,6 +696,8 @@ pub fn check(project: &Path, file: &Path, at: (usize, usize), fake: Option<PathB
     let ms = || t0.elapsed().as_secs_f64() * 1000.;
     let (tx, rx) = channel();
     let mut lsp = Lsp::new(tx);
+    // settings.json's server keys, as the app would start the server.
+    lsp.apply_settings(&crate::settings::Store::open(crate::settings::support_dir().join("settings.json")).values);
     lsp.model = kiln_android::sync::state(project).1;
     let spec = match fake {
         Some(script) => fake_spec(std::env::current_exe().unwrap_or_default(), script),
