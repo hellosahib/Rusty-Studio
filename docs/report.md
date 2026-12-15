@@ -636,6 +636,9 @@ Updated 2026-12-15 against main.
 - **Not built:**
   - The Rust index's wiring into the editor (in progress: index completion while no server is
     ready, definition fallback, outline, workspace symbols).
+  - Many projects open at once (spec summary and "Many projects open at once"): Kiln holds one
+    project per process, single instance hands a second project to the running window, which
+    replaces the first. G2's 2- and 5-project rows cannot be measured for Kiln until this exists.
   - Emulator gRPC streaming (Q1: Running Devices uses `screencap` frames).
   - NDK and C++ (Q2).
   - Notarisation and Sparkle (needs a Developer ID certificate).
