@@ -1,0 +1,108 @@
+# Backlog
+
+Open work found while building v1: bugs, gaps and checks not done yet. Each item says what is
+wrong or missing and, where known, the way to fix it. Remove an item when its fix is on main
+(name the commit in the commit message); add new ones as they are found.
+
+In progress elsewhere, not listed here: many projects open at once, then the G2 measurement.
+
+## Waiting on the owner
+
+- **Developer ID signing and notarization.** This Mac has only Apple Development and Apple
+  Distribution identities, so the DMG is ad hoc signed and Gatekeeper asks once on other Macs.
+  Needs a "Developer ID Application" certificate and a notarytool profile; the release workflow
+  takes them as repository secrets (README, "Releases on GitHub").
+- **"Allow for This Session" scope.** Offered only for tap, swipe and type_text; Gradle tasks,
+  create_project and the first build ask every time (spec, click-to-approve gate).
+- **Forwarded side effects while Kiln runs another project.** Refused today; multi-project may
+  settle this by routing to the matching window.
+
+## Editor
+
+- A click maps x to a column with one fixed character width: wrong after a tab or a
+  double-width character. No horizontal scroll for long lines.
+- Git gutter compares the saved file with HEAD; compare the buffer with the HEAD blob on edit.
+- Completion: send `completionItem/resolve` for the selected row (kotlin-lsp has
+  `resolveProvider: true`) to show its docs.
+- Completion kinds: kotlin-lsp class items (e.g. `Lo` → `Log`) may carry a package in
+  `labelDetails.description` and show `v`; capture one with `KILN_LSP_TRACE`, then map a dotted
+  lowercase description to `C`.
+- kotlin-lsp completion inserts the bare name: imports and parentheses come through a command
+  Kiln does not run yet.
+- A squiggle at 17:17 sat under `=`: Kiln's column mapping is identity (unit test); log
+  kotlin-lsp's raw range in a live run to confirm the range is the server's.
+
+## Language servers and the index
+
+- jdtls sees no AAR or Maven jars yet, so real projects show false Java errors; only the
+  default variant's sources are fed.
+- kotlin-lsp's chip flips Indexing → Ready about 20 times in 100 s (periodic `$/progress`);
+  hold Ready for a minimum time or settle longer for kotlin-lsp.
+- The CLI's `kiln lsp` keeps a ledger of its own (`lsp_cmds.rs`); move it to the shared ledger
+  as the app did.
+- Index: no Kotlin metadata, so library properties show as `getX`/`setX`, extension receivers
+  as a first parameter, and `apply`/`let` rank last as private. No members of Kotlin built-in
+  types; no type inference through call chains.
+- Index: no restart after the child crashes (the chip shows "index failed").
+- Index: "Indexing… N files" shows no N (the count arrives only in the reply).
+- Index: a file edited outside Kiln while its buffer is modified, or any edit in a project that
+  is not a Git repository, is picked up only at the next save, sync or HEAD move.
+- Index: Java definition agreement is unmeasured (needs jdtls); G5 agreement was measured on
+  fixtures plus three written files, not a large app.
+
+## Running Devices
+
+- Drag moves go one `sendMouse` at a time, each waiting for its reply. If a round trip ever
+  exceeds the move interval (about 8–16 ms) the timing compresses and flings suffer;
+  `streamInputEvent` would keep pace. The drawer drag has not been seen with a real pointer.
+- Not verified in the app: `emulator_stream` set to `"grpc"` or `"screencap"`, the `"auto"`
+  fallback, and a landscape screen.
+
+## Terminal
+
+- `Kind::Terminal` (non-persistent, SIGHUP ladder) in kiln-proc instead of `Kind::Other` via
+  adopt; `Supervisor::spawn` forces `process_group(0)`, so it can't `setsid`.
+- Shutdown order is load-bearing: `Lsp::shutdown` then `sup.shutdown` SIGTERMs every non-daemon
+  entry; give each kind its own ladder.
+- No IME or dead keys; no reflow on resize; combining marks dropped; copy joins soft-wrapped
+  rows; F7–F9 go to the debugger; one terminal per project.
+- The placeholder says "waiting for the environment" when the project failed to open.
+
+## Git
+
+- A hung hook leaves "Committing…" with no way out: add a Cancel that SIGINTs the commit
+  (index.lock stays git's to handle).
+- The deleted-line gutter tick may clip against the row above (visual check).
+- Local branches only.
+
+## Build, Gradle and devices
+
+- Record the Gradle daemon pid per project root (e.g. `.kiln/daemon.json`) so the app stops
+  parsing build logs, and CLI or MCP builds update the chip too.
+- Kotlin compile daemons are not tracked per project (counted under "other").
+- `kiln new` templates are on AGP 8: AGP 9 needs Gradle 9.5.0 or later and no
+  `org.jetbrains.kotlin.android` in `:app` (AGP 9 has built-in Kotlin).
+- The init script is not configuration-cache-clean (an execution-time Project through a
+  captured reference, `ProjectInternal.services`, reflection on a Gradle internal). The risk is a
+  future configuration-cache-only Gradle.
+- G6 covered two small fixtures only: no KSP, Hilt, Compose or dynamic features on AGP 9.
+- Each CLI invocation spends about 1 s capturing the login-shell environment.
+- MCP has no request cancellation, and stdio handles one request at a time.
+
+## UI
+
+- Logcat and Build always scroll to the bottom on new output; add "stop following".
+- The building spinner doesn't rotate.
+- Memory chips show a process but can't stop it.
+- Accessibility: VoiceOver sees only the window buttons (gpui).
+
+## Not yet seen on screen or run for real
+
+- The approval card's Allow Once clicked live, and the card in dark mode.
+- The window coming forward on a single-instance hand-off.
+- Hover popups (the tools can't move the pointer without taking the screen).
+- Terminal drag selection and ⌘C/⌘V; glyph alignment, wide characters, vim, less and htop.
+- The crash journal's offer after a real crash; VS Code theme import; dragging docks.
+- Stop during a real build in the app (the CLI's cancel path is tested).
+- JDK ladder rungs 1–3; `install-multiple` for split APKs.
+- The index's cold-index restart (95 → 30 MB) and `index_enabled: false` in the app.

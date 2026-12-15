@@ -13,8 +13,9 @@ This repository holds a working vertical slice of v1:
   syntax highlighting, Run and Stop, a Logcat / Build / Problems console, and a memory chip for
   each child process.
 
-See [`docs/architecture.md`](docs/architecture.md) for how the crates fit together, and
-[`docs/decisions.md`](docs/decisions.md) for the choices made and the questions still open.
+See [`docs/architecture.md`](docs/architecture.md) for how the crates fit together,
+[`docs/decisions.md`](docs/decisions.md) for the choices made and the questions still open, and
+[`docs/backlog.md`](docs/backlog.md) for the open work to pick up next.
 
 ## Requirements
 
