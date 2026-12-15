@@ -25,7 +25,8 @@ The JVM shrinks to the jobs that cannot leave it. Gradle builds and kotlin-lsp's
 
 ### Non-goals (v1)
 
-- Compose and XML layout preview (needs layoutlib on the JVM).
+- XML layout preview, and Compose preview inside the IDE (both need layoutlib on the JVM). A light
+  Compose preview, PNGs rendered out of process by `android preview`, is in v1 (D13).
 - Profilers, App Inspection, Layout Inspector, Database Inspector (each needs an on-device agent).
 - Apply Changes (after v3, reusing AOSP's deployer if built); Compose Live Edit (needs the Compose compiler in the IDE).
 - A plugin marketplace, a built-in AI model (agents come from the user's own tools, such as Claude Code), Firebase and Play Console integrations.
@@ -156,7 +157,7 @@ v1 is one complete Android loop: open, edit with language intelligence, build an
 | Flutter run, hot reload and restart | flutter daemon `app.restart` | `flutter run --machine`, same `app.restart` | v3 |
 | Run Flutter app on iOS simulator | Flutter plugin plus Xcode | `flutter run --machine --device-id=<udid>` | v3 |
 | Dart and Flutter debugger | Dart VM service | `flutter debug_adapter` (DAP) | v3 |
-| Compose preview | layoutlib in-process | `android preview` renders PNGs out of process | Later |
+| Compose preview | layoutlib in-process | `android preview` renders the shown preview to a PNG out of process (D13) | v1 (light) |
 | Apply Changes and delta install | deployer agent | `android run --use-delta-install` | v2 |
 | Layout inspector | App Inspection agents | `android layout` tree | Later |
 | Profilers | transport agents, Perfetto | `android profiler`, Perfetto traces | Later |

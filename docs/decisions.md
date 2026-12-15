@@ -161,3 +161,10 @@ Decided by the owner on 2026-12-15: "Yes, light previews". The spec keeps Compos
 v3; this pulls a light form forward: PNGs rendered out of process by `android --no-metrics preview`
 on save, shown in the right panel, with no resident JVM and no layoutlib inside Rusty Studio.
 Queued after G2, behind a feasibility check reported before anything is built (backlog.md).
+
+The check passed (report "D13 feasibility"). The owner's design, 2026-12-15: "Only build what is
+shown and not all. Also when user switches between .kt files show the last cached image ASAP and
+then update in background while showing updating preview banner. Keep a cache of 10MB in memory
+for compose previews", then "Build D13". So: render only the preview on screen; on switching to a
+Kotlin file show its cached image at once, then re-render in the background under an "Updating
+preview" banner; an in-memory image cache capped at 10 MB. Brief: docs/briefs/compose-preview.md.

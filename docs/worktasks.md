@@ -45,7 +45,9 @@ G2 passed (34% less family footprint at 5 projects with the cap; report "G2, man
 
 ## In progress
 
-Nothing is being built right now. The next slice is D13, light Compose previews (Pending).
+**D13, light Compose previews**, by a slice agent in its own worktree (branch named in the
+agent's report); brief: [briefs/compose-preview.md](briefs/compose-preview.md). The lead reviews and
+merges; then the review session checks it on screen.
 
 ### If a slice agent is gone
 
