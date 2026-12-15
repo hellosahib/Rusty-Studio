@@ -13,9 +13,11 @@ path = "src/main.rs"
 kiln-android.workspace = true
 kiln-debug = { path = "../kiln-debug" }
 kiln-mcp.workspace = true
+kiln-lsp = { path = "../kiln-lsp" }
 kiln-proc.workspace = true
 anyhow.workspace = true
 libc.workspace = true
+serde_json.workspace = true
 gpui = "0.3.0"
 ropey = "1.6"
 tree-sitter = "0.27"
