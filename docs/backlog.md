@@ -42,11 +42,6 @@ holds the open items in detail.
 - Previewing started a Gradle daemon (1,280 MB) and a Kotlin compile daemon (1,045 MB), both
   stopped with the project; count them in the memory work.
 
-## Editor
-
-- Typing inside a string literal opens class completions (HijrahEra and the like); completion
-  should not open inside strings.
-
 ## Flaky tests
 
 - kiln-android `logcat::live_binary_matches_text` runs whenever a device is online and compares

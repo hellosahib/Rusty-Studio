@@ -233,7 +233,7 @@ mod tests {
         let greeter = src.join("Greeter.kt");
         std::fs::write(&greeter, "package a\n\nclass Greeter {\n    fun greet(name: String): String = \"hi $name\"\n    val count = 1\n}\n").unwrap();
         let main = src.join("Main.kt");
-        std::fs::write(&main, "package a\n\nfun main() {\n    val g = Greeter()\n    g.greet(\"x\")\n    val n = Gree\n}\n").unwrap();
+        std::fs::write(&main, "package a\n\nfun main() {\n    val g = Greeter()\n    g.greet(\"x\")\n    val n = Gree\n}\n// note\nval s = \"a ${n.x}\"\n").unwrap();
         let sup = Arc::new(kiln_proc::Supervisor::open(dir.join("ledger.json")).unwrap());
         cx.update(|cx| {
             cx.set_global(Theme(Palette::light()));
@@ -268,6 +268,26 @@ mod tests {
         assert_eq!(items.replace, 4);
         let g = items.items.iter().find(|i| i.label == "Greeter").expect("Greeter offered");
         assert_eq!((g.kind, g.insert.as_str()), ("C", "Greeter"));
+
+        // Typing in a string or a comment asks for nothing; in code, or in `${…}` inside a string, it does.
+        let asks = |line: usize, col: usize, cx: &mut gpui::VisualTestContext| {
+            ed.update_in(cx, |ed, w, cx| {
+                ed.completion = None;
+                ed.complete_due = None;
+                ed.open(&main, Some((line, col)), w, cx);
+                ed.typed(cx, |b| b.insert("y"));
+                let due = ed.complete_due.is_some();
+                ed.edit(cx, |b| {
+                    b.undo(false);
+                });
+                due
+            })
+        };
+        assert!(!asks(4, 14, cx), "in a string");
+        assert!(!asks(7, 7, cx), "in a comment");
+        assert!(asks(8, 16, cx), "in `${{…}}` inside a string");
+        assert!(asks(5, 16, cx), "in code");
+        ed.update(cx, |ed, _| ed.complete_due = None);
 
         // F12 just after `Greeter` in Main.kt: Greeter.kt at the class.
         ed.update_in(cx, |ed, w, cx| {

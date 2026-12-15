@@ -391,11 +391,13 @@ impl Editor {
         if !self.lsp_lang() {
             return;
         }
-        let Some(b) = self.buf() else { return };
+        let Some(t) = self.tabs.get(self.active) else { return };
+        let b = &t.buf;
         let (line, col) = b.line_col();
         let text = b.line_text(line);
         let last = text.chars().nth(col.wrapping_sub(1));
-        if last.is_some_and(|c| c.is_alphanumeric() || c == '_' || c == '.') {
+        let at = b.rope.char_to_byte(b.rope.line_to_char(line) + col).saturating_sub(1);
+        if last.is_some_and(|c| c.is_alphanumeric() || c == '_' || c == '.') && !t.tree.as_ref().is_some_and(|tree| in_text(tree, at)) {
             self.complete_due = Some(Instant::now() + COMPLETE_DEBOUNCE);
             self.refilter();
         } else {
@@ -660,6 +662,20 @@ fn definition_char(rope: &ropey::Rope, cursor: usize, sel: Option<std::ops::Rang
         Some(r) if !ident(cursor) && !(cursor > 0 && ident(cursor - 1)) => r.start,
         _ => cursor,
     }
+}
+
+/// Whether byte `at` is in a string or a comment (Kotlin or Java), but not in a `$x` or `${…}`
+/// inside a string: typing there opens no completion.
+fn in_text(tree: &tree_sitter::Tree, at: usize) -> bool {
+    let mut node = tree.root_node().descendant_for_byte_range(at, at);
+    while let Some(n) = node {
+        match n.kind() {
+            "interpolation" | "string_interpolation" => return false,
+            "string_literal" | "multiline_string_literal" | "character_literal" | "line_comment" | "block_comment" => return true,
+            _ => node = n.parent(),
+        }
+    }
+    false
 }
 
 #[cfg(test)]
