@@ -51,8 +51,13 @@ impl Editor {
     }
 
     /// Flush edits to the servers, then ask at `at` (char line, col) in the active buffer.
-    fn lsp_ask(&mut self, ask: Ask, at: (usize, usize)) -> bool {
+    /// `attach`: an explicit request (⌃Space, F12, ⌘-click) attaches the buffer's server,
+    /// starting it if need be; a hover never does.
+    fn lsp_ask(&mut self, ask: Ask, at: (usize, usize), attach: bool) -> bool {
         let Some(lsp) = self.lsp.as_mut() else { return false };
+        if attach && let Some(t) = self.tabs.get(self.active) {
+            lsp.want(&t.buf.path);
+        }
         lsp.sync(self.tabs.iter_mut().map(|t| &mut t.buf));
         let Some(tab) = self.tabs.get(self.active) else { return false };
         lsp.ask(ask, &tab.buf, at)
@@ -104,7 +109,7 @@ impl Editor {
         } else if let Some(at) = self.line_col() {
             self.lsp_items.clear();
             self.complete_due = None;
-            if !self.lsp_ask(Ask::Completion, at) {
+            if !self.lsp_ask(Ask::Completion, at, true) {
                 self.note = Some("No language server for this file yet".into());
             }
         }
@@ -114,7 +119,7 @@ impl Editor {
     /// F12 or ⌘-click: ask for the definition at the cursor.
     pub(super) fn definition(&mut self, cx: &mut Context<Self>) {
         if let Some(at) = self.line_col()
-            && !self.lsp_ask(Ask::Definition, at)
+            && !self.lsp_ask(Ask::Definition, at, true)
         {
             self.note = Some("No language server for this file yet".into());
             cx.notify();
@@ -144,14 +149,14 @@ impl Editor {
         if self.complete_due.is_some_and(|t| t <= now) {
             self.complete_due = None;
             if let Some(at) = self.line_col() {
-                self.lsp_ask(Ask::Completion, at);
+                self.lsp_ask(Ask::Completion, at, false);
             }
         }
         if let Some((line, col, since)) = self.rest
             && now.duration_since(since) >= HOVER_DELAY
         {
             self.rest = None;
-            self.lsp_ask(Ask::Hover, (line, col));
+            self.lsp_ask(Ask::Hover, (line, col), false);
         }
         let replies = self.lsp.as_mut().map(|l| l.replies()).unwrap_or_default();
         if replies.is_empty() {
@@ -173,7 +178,7 @@ impl Editor {
                     self.hover = (!text.is_empty()).then(|| (req.path.clone(), req.at.0, req.at.1, text.join("\n\n")));
                 }
                 Ask::Completion if current && self.line_col() == Some(req.at) => {
-                    self.lsp_items = kiln_lsp::completion_items(&v).into_iter().map(|c| Item { label: c.label, insert: c.insert_text }).collect();
+                    self.lsp_items = kiln_lsp::completion_items(&v).iter().map(|c| Item { label: c.label.clone(), insert: crate::lsp::insert_of(c) }).collect();
                     self.refilter();
                 }
                 Ask::Definition => match kiln_lsp::locations(&v).first() {

@@ -110,7 +110,6 @@ pub struct Lsp {
     ui: Sender<Ev>,
     sup: Option<Arc<Supervisor>>,
     slots: [Slot; 2],
-    epoch: u64,
     /// Workers, current and stopping; joined at quit.
     workers: Vec<JoinHandle<()>>,
     /// The synced model: which .java files jdtls serves, and what it is fed.
@@ -180,7 +179,6 @@ impl Lsp {
             ui,
             sup: None,
             slots: Default::default(),
-            epoch: 0,
             workers: Vec::new(),
             model: None,
             docs: HashMap::new(),
@@ -287,8 +285,10 @@ impl Lsp {
         };
         eprintln!("kiln-app: starting {} for {}", server.name(), file.display());
         let (tx, rx) = channel();
-        self.epoch += 1;
-        let (me, ui, root, epoch) = (tx.clone(), self.ui.clone(), self.root.clone(), self.epoch);
+        // Process-wide: a hub dropped with its project shares the UI channel with the next one.
+        static EPOCH: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        let epoch = EPOCH.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let (me, ui, root) = (tx.clone(), self.ui.clone(), self.root.clone());
         let worker = thread::Builder::new().name(format!("lsp-{}", server.name())).spawn(move || work(server, epoch, spec, root, sup, rx, me, ui));
         self.workers.retain(|w| !w.is_finished());
         let slot = &mut self.slots[ix(server)];
@@ -311,13 +311,10 @@ impl Lsp {
         }
     }
 
-    /// Ask the server of `b` at char position `at`; false when no server has it (the next sync
-    /// attaches it).
+    /// Ask the server of `b` at char position `at`; false when no server has it. Asking never
+    /// starts a server (a hover must not): [`Self::want`] and a sync do.
     pub fn ask(&mut self, ask: Ask, b: &Buffer, at: (usize, usize)) -> bool {
-        let Some(&server) = self.docs.get(&b.path) else {
-            self.want(&b.path);
-            return false;
-        };
+        let Some(&server) = self.docs.get(&b.path) else { return false };
         if !self.running(server) {
             return false;
         }
@@ -479,6 +476,16 @@ impl Lsp {
     }
 }
 
+/// A hub dropped with its project (another project opened) stops its servers; their workers
+/// finish the stop ladder in the background.
+impl Drop for Lsp {
+    fn drop(&mut self) {
+        for s in Server::ALL {
+            self.stop(s, State::Idle);
+        }
+    }
+}
+
 /// ponytail: a ledger of its own, like `kiln lsp`: binaries built before Kind::LanguageServer
 /// set the shared ledger aside as corrupt when it holds one. Share it once all are rebuilt.
 fn ledger() -> PathBuf {
@@ -532,6 +539,14 @@ fn work(server: Server, epoch: u64, spec: ServerSpec, root: PathBuf, sup: Arc<Su
     down(None)
 }
 
+/// What accepting `c` inserts. kotlin-lsp sends an empty edit and a
+/// `jetbrains.kotlin.completion.apply` command that edits through workspace/applyEdit; without
+/// that the label (its bare name) goes in.
+/// ponytail: no executeCommand/applyEdit, so no auto-import or parentheses from kotlin-lsp.
+pub fn insert_of(c: &kiln_lsp::CompletionItem) -> String {
+    if c.insert_text.is_empty() { c.label.clone() } else { c.insert_text.clone() }
+}
+
 /// A char column for a UTF-16 column in `line`.
 pub fn char_col(line: &str, utf16: u32) -> usize {
     let mut u = 0;
@@ -544,7 +559,9 @@ pub fn char_col(line: &str, utf16: u32) -> usize {
 
 /// `--lsp-check <file>:<line>:<col>`: open `file` through the hub, as the editor does, then
 /// print the first diagnostics, a hover and a completion at the position (1-based) with their
-/// timings; stop the server and check its pid is gone. 0 when all four held.
+/// timings; insert a line at the top (in memory only) and wait for the diagnostics to follow it
+/// through an incremental didChange; stop the server and check its pid is gone. State changes
+/// print as they happen. 0 when all held.
 pub fn check(project: &Path, file: &Path, at: (usize, usize), fake: Option<PathBuf>) -> i32 {
     let t0 = Instant::now();
     let ms = || t0.elapsed().as_secs_f64() * 1000.;
@@ -580,9 +597,17 @@ pub fn check(project: &Path, file: &Path, at: (usize, usize), fake: Option<PathB
         return 1;
     }
     // Pump worker events until `f` holds; false on timeout or when the server went down.
-    let wait = |lsp: &mut Lsp, secs: u64, f: &mut dyn FnMut(&mut Lsp) -> bool| {
+    let mut last = None;
+    let mut wait = |lsp: &mut Lsp, secs: u64, f: &mut dyn FnMut(&mut Lsp) -> bool| {
         let end = Instant::now() + Duration::from_secs(secs);
-        while !f(lsp) {
+        loop {
+            if last.as_ref() != lsp.state(server) {
+                last = lsp.state(server).cloned();
+                println!("state              {:>8.0} ms  {:?}", t0.elapsed().as_secs_f64() * 1000., last.as_ref().unwrap_or(&State::Idle));
+            }
+            if f(lsp) {
+                return true;
+            }
             if Instant::now() > end || matches!(lsp.state(server), Some(State::Failed(_) | State::Idle)) {
                 return false;
             }
@@ -590,7 +615,6 @@ pub fn check(project: &Path, file: &Path, at: (usize, usize), fake: Option<PathB
                 lsp.on_event(e);
             }
         }
-        true
     };
     let path = b.path.clone();
     let mut ok = wait(&mut lsp, 300, &mut |l| l.diags.contains_key(&path));
@@ -618,8 +642,13 @@ pub fn check(project: &Path, file: &Path, at: (usize, usize), fake: Option<PathB
             });
             got = match reply.map(|(_, r)| r) {
                 Some(Ok(v)) if ask == Ask::Hover => kiln_lsp::hover_text(&v).map(|t| t.lines().find(|l| !l.trim().is_empty() && !l.starts_with("```")).unwrap_or("").to_string()),
+                // What Enter inserts, after the label where it differs.
                 Some(Ok(v)) => Some(kiln_lsp::completion_items(&v)).filter(|i| !i.is_empty()).map(|i| {
-                    let first: Vec<&str> = i.iter().take(5).map(|c| c.label.as_str()).collect();
+                    let first: Vec<String> = i
+                        .iter()
+                        .take(5)
+                        .map(|c| if insert_of(c) == c.label { c.label.clone() } else { format!("{} → {:?}", c.label, insert_of(c)) })
+                        .collect();
                     format!("{} item(s): {}", i.len(), first.join(", "))
                 }),
                 Some(Err(e)) => {
@@ -636,6 +665,25 @@ pub fn check(project: &Path, file: &Path, at: (usize, usize), fake: Option<PathB
         println!("{:<18} {:>8.0} ms  {}", format!("{ask:?}").to_lowercase(), ms, got.as_deref().unwrap_or("(none)"));
         ok &= got.is_some();
     }
+    // didChange: a line inserted at the top moves every diagnostic down one line.
+    let before = lsp.diags.get(&path).map(|(_, d)| d.clone()).unwrap_or_default();
+    let t = Instant::now();
+    b.command(t, |b| {
+        b.set_cursor(0, 0, false);
+        b.insert("\n");
+    });
+    lsp.sync(std::iter::once(&mut b));
+    let moved = |d: &[Diagnostic]| d.iter().map(|d| d.range.start.line).collect::<Vec<_>>();
+    let want: Vec<u32> = moved(&before).into_iter().map(|l| l + 1).collect();
+    let followed = wait(&mut lsp, if want.is_empty() { 5 } else { 60 }, &mut |l| {
+        l.diags.get(&path).is_some_and(|(_, d)| if want.is_empty() { *d != before } else { moved(d) == want })
+    });
+    println!(
+        "after didChange    {:>8.0} ms  {}",
+        t.elapsed().as_secs_f64() * 1000.,
+        if followed { format!("diagnostics on lines {:?}", want.iter().map(|l| l + 1).collect::<Vec<_>>()) } else { "no matching diagnostics".into() }
+    );
+    ok &= followed || want.is_empty();
     let t = Instant::now();
     lsp.shutdown();
     let gone = pid.is_some_and(|p| kiln_proc::start_time(p).is_none());
@@ -706,6 +754,9 @@ mod tests {
         assert_eq!(char_col("a😀b", 3), 2);
         assert_eq!(char_col("a😀b", 2), 1, "inside the emoji floors");
         assert_eq!(char_col("ab", 9), 2);
+        let item = |label: &str, insert: &str| kiln_lsp::CompletionItem { label: label.into(), insert_text: insert.into(), kind: None, detail: None };
+        assert_eq!(insert_of(&item("ASSERT", "")), "ASSERT", "kotlin-lsp's empty edit");
+        assert_eq!(insert_of(&item("run() : void", "run()")), "run()");
     }
 
     /// With the fake server: a passive open starts nothing and an explicit one does;
@@ -725,9 +776,11 @@ mod tests {
         let diags = json!({"uri": uri, "version": 0, "diagnostics": [
             {"range": range(1, 4, 9), "severity": 1, "message": "Unresolved reference: greet", "source": "fake"},
             {"range": range(0, 0, 1), "severity": 3, "message": "info only"}]});
+        let progress = |kind| json!({"method": "$/progress", "params": {"token": "import", "value": {"kind": kind, "title": "Importing"}}});
         let script = json!({"echo": true, "steps": [
             {"on": "initialize", "reply": {"capabilities": {"textDocumentSync": 2, "hoverProvider": true}}},
-            {"on": "textDocument/didOpen", "notify": [{"method": "textDocument/publishDiagnostics", "params": diags}]},
+            {"on": "initialized", "notify": [progress("begin")]},
+            {"on": "textDocument/didOpen", "notify": [progress("end"), {"method": "textDocument/publishDiagnostics", "params": diags}]},
             {"on": "textDocument/hover", "reply": {"contents": "fun greet()"}},
             {"on": "shutdown", "reply": null}]});
         std::fs::write(dir.join("script.json"), script.to_string()).unwrap();
@@ -741,10 +794,24 @@ mod tests {
         lsp.sync(std::iter::once(&mut b));
         assert_eq!(lsp.state(Server::KotlinLsp), None);
 
+        // A hover on it does not start one either.
+        assert!(!lsp.ask(Ask::Hover, &b, (0, 0)));
+        lsp.sync(std::iter::once(&mut b));
+        assert_eq!(lsp.state(Server::KotlinLsp), None);
+
         lsp.want(&file);
         lsp.sync(std::iter::once(&mut b));
         assert_eq!(lsp.state(Server::KotlinLsp), Some(&State::Starting));
-        pump(&mut lsp, &rx, |l| l.state(Server::KotlinLsp) == Some(&State::Ready) && !l.problems().is_empty());
+        // $/progress begin and end: the chip says indexing, then ready.
+        let mut states = vec![];
+        pump(&mut lsp, &rx, |l| {
+            let s = l.state(Server::KotlinLsp).cloned();
+            if states.last() != Some(&s) {
+                states.push(s.clone());
+            }
+            s == Some(State::Ready) && !l.problems().is_empty()
+        });
+        assert!(states.contains(&Some(State::Indexing)), "{states:?}");
         let pid = lsp.pid(Server::KotlinLsp).unwrap();
         let p = lsp.problems();
         assert_eq!(p.len(), 1, "information stays out of Problems: {p:?}");
@@ -778,6 +845,8 @@ mod tests {
         lsp.tick(Instant::now());
         lsp.idle = IDLE;
         assert_eq!(lsp.chips()[0].0, "kotlin-lsp idle · stopped");
+        // Hovering a stopped server's file does not restart it.
+        assert!(!lsp.ask(Ask::Hover, &b, (0, 0)));
         assert!(lsp.problems().is_empty());
         let end = Instant::now() + Duration::from_secs(10);
         while kiln_proc::start_time(pid).is_some() {
