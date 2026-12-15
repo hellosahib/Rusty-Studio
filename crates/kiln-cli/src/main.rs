@@ -21,6 +21,7 @@ use kiln_proc::Supervisor;
 
 mod debug_cmds;
 mod device_cmds;
+mod git_cmds;
 mod instance_cmds;
 mod lsp_cmds;
 mod new_cmds;
@@ -76,7 +77,12 @@ const USAGE: &str = "usage: kiln [--project <path>] [-v] <command>
   lsp install jdtls|kotlin-lsp|jdk [--yes]   download one (dry run unless --yes)
   lsp check --fake                      the LSP client's lifecycle against the scripted server
   lsp bench jdtls|kotlin-lsp <file> [--at L:C] [--heap MB]   cold start, hover and completion latency, RSS (--heap 0: the server's own default)
-  lsp fake-server <script.json>         the scripted LSP server on stdio";
+  lsp fake-server <script.json>         the scripted LSP server on stdio
+  git status | branches                 branch, upstream, changed files | local branches
+  git diff <path>                       changed line ranges against HEAD (the gutter's view)
+  git stage|unstage <path>...           add to / take out of the index (the working tree stays)
+  git commit -m <message>               commit what is staged; hooks run
+  git switch <branch>                   refused by git if local changes would be overwritten";
 
 /// Enough for gradlew's SIGINT ladder (10 s) to finish.
 const SHUTDOWN: Duration = Duration::from_secs(12);
@@ -218,6 +224,9 @@ fn main() -> ExitCode {
         return code;
     }
     if let Some(code) = lsp_cmds::dispatch(&raw) {
+        return code;
+    }
+    if let Some(code) = git_cmds::dispatch(&raw) {
         return code;
     }
     if let Some(code) = new_cmds::dispatch(&raw) {

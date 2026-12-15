@@ -4,6 +4,7 @@
 mod debug;
 mod devices;
 mod dock;
+mod git;
 mod newproject;
 mod prefs;
 mod project_search;
@@ -93,6 +94,7 @@ enum Nav {
     Files,
     Search,
     Devices,
+    Git,
 }
 
 /// The Logcat console's query when none is saved: the app's own lines, as in Studio.
@@ -131,6 +133,7 @@ enum Menu {
     Scheme,
     Actions,
     Filters,
+    Branch,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -201,6 +204,7 @@ pub struct Workspace {
     mem_others: (usize, u64),
     ticks: u32,
     branch: Option<String>,
+    git: git::GitUi,
     nav_open: bool,
     /// Holds focus when no editor or field does, so menu actions still reach the workspace.
     focus: gpui::FocusHandle,
@@ -378,6 +382,7 @@ impl Workspace {
             mem_others: (0, 0),
             ticks: 0,
             branch: None,
+            git: git::GitUi::new(cx),
             nav_open: true,
             focus: cx.focus_handle(),
             right_open: false,
@@ -442,6 +447,7 @@ impl Workspace {
         self.name = root.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         self.saved_filters = logcat::saved_filters(&root);
         self.branch = git_branch(&root);
+        self.git.reset();
         let node = tree::Node::root(&root);
         let editor = cx.new(|cx| Editor::new(root.clone(), cx));
         cx.observe(&editor, |w, _, cx| {
@@ -452,6 +458,7 @@ impl Workspace {
         cx.subscribe(&editor, |w, _, GutterClick(path, line), cx| w.toggle_breakpoint(path.clone(), *line as i32 + 1, cx)).detach();
         cx.subscribe(&editor, |w, _, Saved(path), cx| {
             w.reload_prefs(cx);
+            w.git_saved();
             // Spec: editing a build file makes the model stale; sync::state compares stamps.
             w.services.sync_state();
             if w.xml_requested && path.components().any(|c| c.as_os_str() == "res") {
@@ -556,6 +563,7 @@ impl Workspace {
             match nav.as_str() {
                 "files" => self.set_nav(Nav::Files, cx),
                 "devices" => self.set_nav(Nav::Devices, cx),
+                "git" => self.set_nav(Nav::Git, cx),
                 "screen" if !self.right_open => self.toggle_right(window, cx),
                 "sdk" => self.open_sdk(cx),
                 _ => {}
@@ -954,6 +962,7 @@ impl Workspace {
         if self.drain_search() {
             cx.notify();
         }
+        self.git_tick(window, cx);
         self.persist_tick(cx);
         if changed {
             cx.notify();
@@ -1246,7 +1255,17 @@ impl Workspace {
                     }),
             )
             .child(div().flex_1().min_w(px(280.)).flex().justify_center().child(self.capsule(p)))
-            .when_some(self.branch.clone(), |d, b| d.child(pill("branch", p).child(icon("branch", 15., p.muted)).child(b)))
+            .when_some(self.branch.clone(), |d, b| {
+                d.child(
+                    div()
+                        .relative()
+                        .child(pill("branch", p).on_click(cx.listener(|w, _, _, cx| w.branch_menu(cx))).child(icon("branch", 15., p.muted)).child(b))
+                        .when(self.menu == Some(Menu::Branch), |d| {
+                            let menu = self.branch_menu_view(p, cx).into_any_element();
+                            d.child(self.popover(menu, p, cx))
+                        }),
+                )
+            })
             .child(icon_button("inspector", "inspector", 18., if self.right_open { p.accent } else { p.muted }, p).on_click(cx.listener(|w, _, window, cx| w.toggle_right(window, cx))))
     }
 
@@ -1484,7 +1503,7 @@ impl Workspace {
     // ---------------------------------------------------------------- navigator
 
     fn navigator(&self, p: &Palette, cx: &mut Context<Self>) -> impl IntoElement {
-        let tabs = [("files", Some(Nav::Files)), ("search", Some(Nav::Search)), ("branch", None), ("phone", Some(Nav::Devices)), ("download", None)];
+        let tabs = [("files", Some(Nav::Files)), ("search", Some(Nav::Search)), ("branch", Some(Nav::Git)), ("phone", Some(Nav::Devices)), ("download", None)];
         div()
             .w(px(self.shown.nav_w))
             .flex_none()
@@ -1530,6 +1549,7 @@ impl Workspace {
                     .into_any_element(),
                 Nav::Search => self.search_panel(p, cx).into_any_element(),
                 Nav::Devices => self.device_manager(p, cx).into_any_element(),
+                Nav::Git => self.git_panel(p, cx).into_any_element(),
             })
             .child(
                 div()
@@ -1557,6 +1577,8 @@ impl Workspace {
             .filter_map(|ix| {
                 let r = self.rows.get(ix)?;
                 let selected = active.as_deref() == Some(r.path.as_path());
+                let changed = self.git.marks.get(&r.path).map(|m| m.color(&p));
+                let mark = self.tree_mark(&r.path, r.is_dir, &p);
                 Some(
                     div()
                         .id(("row", ix))
@@ -1578,7 +1600,8 @@ impl Workspace {
                             div().w(px(12.)).flex_none().into_any_element()
                         })
                         .child(icon(if r.is_dir { "folder" } else { "files" }, 15., if selected { p.accent } else { p.muted }))
-                        .child(div().truncate().child(r.name.clone()))
+                        .child(div().truncate().when_some(changed, |d, c| d.text_color(c)).child(r.name.clone()))
+                        .children(mark)
                         .into_any_element(),
                 )
             })

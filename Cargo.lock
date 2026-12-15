@@ -2688,6 +2688,7 @@ dependencies = [
  "image",
  "kiln-android",
  "kiln-debug",
+ "kiln-git",
  "kiln-lsp",
  "kiln-mcp",
  "kiln-proc",
@@ -2709,6 +2710,7 @@ dependencies = [
  "anyhow",
  "kiln-android",
  "kiln-debug",
+ "kiln-git",
  "kiln-lsp",
  "kiln-mcp",
  "kiln-proc",
@@ -2723,6 +2725,10 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
 ]
+
+[[package]]
+name = "kiln-git"
+version = "0.1.0"
 
 [[package]]
 name = "kiln-lsp"

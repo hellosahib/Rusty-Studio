@@ -2,6 +2,7 @@
 
 pub mod diff;
 pub mod find;
+pub mod git;
 mod intel;
 pub mod session;
 
@@ -132,8 +133,11 @@ pub struct Editor {
     rest: Option<(usize, usize, Instant)>,
     /// The hover popup: file, line, col, text.
     hover: Option<(PathBuf, usize, usize, String)>,
-    /// A proposed change (MCP show_diff), shown read-only in place of the code until Esc.
+    /// A proposed change (MCP show_diff) or a Source Control diff, shown read-only in place of
+    /// the code until Esc.
     diff: Option<diff::DiffView>,
+    /// Git change markers for one file (the active one, from the last status poll).
+    pub git_hunks: Option<(PathBuf, Vec<kiln_git::Hunk>)>,
     /// From settings.json.
     font_size: f32,
     tab_width: usize,
@@ -175,6 +179,7 @@ impl Editor {
             rest: None,
             hover: None,
             diff: None,
+            git_hunks: None,
             font_size: 13.,
             tab_width: 4,
         }
@@ -462,6 +467,7 @@ impl Editor {
         };
         let err = self.error.as_ref().filter(|(f, _, _)| *f == b.path);
         let exec = self.exec.as_ref().filter(|(f, _)| *f == b.path).map(|(_, l)| *l);
+        let hunks = self.git_hunks.as_ref().filter(|(f, _)| *f == b.path).map(|(_, h)| h.as_slice()).unwrap_or_default();
         let mut si = 0;
         let entity = cx.entity();
         range
@@ -494,6 +500,7 @@ impl Editor {
                 let exec_here = exec == Some(ix);
                 let marker_color = if err_here.is_some() { p.err } else if exec_here { p.accent } else { p.ok };
                 let bp = self.breakpoints.iter().find(|(f, l, _)| *f == b.path && *l == ix).map(|(_, _, m)| *m);
+                let change = git::mark_at(hunks, ix, lines);
                 let ent = entity.clone();
                 let ent2 = entity.clone();
                 let ent3 = entity.clone();
@@ -512,6 +519,7 @@ impl Editor {
                     .child(
                         // The gutter toggles a breakpoint instead of moving the cursor.
                         div()
+                            .relative()
                             .flex()
                             .flex_none()
                             .h_full()
@@ -535,7 +543,8 @@ impl Editor {
                                     d.child(div().w(px(3.)).h(px(lh - 4.)).rounded(px(2.)).bg(marker_color))
                                 }
                                 None => d,
-                            })),
+                            }))
+                            .when_some(change, |d, c| d.child(git::marker(c, &p, lh))),
                     )
                     .child(
                         div()
