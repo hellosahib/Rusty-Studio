@@ -184,6 +184,8 @@ pub struct Workspace {
     running_app: Option<(String, String)>,
     launch_ms: Option<u32>,
     mem: Vec<(Kind, u64)>,
+    /// Kiln daemons not this project's, as (count, bytes): the Gradle chip's tooltip.
+    mem_others: (usize, u64),
     ticks: u32,
     branch: Option<String>,
     nav_open: bool,
@@ -327,6 +329,7 @@ impl Workspace {
             running_app: None,
             launch_ms: None,
             mem: Vec::new(),
+            mem_others: (0, 0),
             ticks: 0,
             branch: None,
             nav_open: true,
@@ -792,7 +795,8 @@ impl Workspace {
                         cx.quit();
                     }
                 }
-                Ev::Mem(m) => {
+                Ev::Mem(m, others) => {
+                    self.mem_others = others;
                     let kinds = |v: &[(Kind, u64)]| v.iter().map(|(k, _)| *k).collect::<Vec<_>>();
                     if kinds(&m) != kinds(&self.mem) {
                         eprintln!("kiln-app: memory chips {:?}", m.iter().map(|(k, b)| format!("{k:?} {}", human(*b))).collect::<Vec<_>>());
@@ -1768,12 +1772,7 @@ impl Workspace {
     fn footer(&self, p: &Palette) -> impl IntoElement {
         let errors = self.problems.iter().filter(|p| p.severity == Severity::Error).count();
         let mut mem: Vec<(&str, &'static str, u64)> = Vec::new();
-        for (kind, label, ic) in [
-            (Kind::GradleDaemon, "Gradle", "layers"),
-            (Kind::KotlinDaemon, "Kotlin", ""),
-            (Kind::Emulator, "Emulator", "phone"),
-            (Kind::Logcat, "logcat", ""),
-        ] {
+        for (kind, label, ic) in [(Kind::Emulator, "Emulator", "phone"), (Kind::Logcat, "logcat", "")] {
             let sum: u64 = self.mem.iter().filter(|(k, _)| *k == kind).map(|(_, b)| b).sum();
             if self.mem.iter().any(|(k, _)| *k == kind) {
                 mem.push((label, ic, sum));
@@ -1791,6 +1790,15 @@ impl Workspace {
                 .when(!ic.is_empty(), |d| d.child(icon(ic, 13., color)))
                 .child(text)
         };
+        // This project's Gradle daemon; other projects' and Kotlin daemons only in its tooltip.
+        let (n, others) = self.mem_others;
+        let ours = self.mem.iter().find(|(k, _)| *k == Kind::GradleDaemon).map(|(_, b)| human(*b));
+        let tip = SharedString::from(format!("Other Kiln daemons: {n}, {}", human(others)));
+        let gradle = (ours.is_some() || n > 0).then(|| {
+            chip("layers", format!("Gradle {}", ours.unwrap_or_else(|| "–".into())), p.muted).id("mem-gradle").when(n > 0, |d| {
+                d.tooltip(move |_, cx| cx.new(|_| Tip(tip.clone())).into())
+            })
+        });
         div()
             .h(px(32.))
             .flex_none()
@@ -1808,6 +1816,7 @@ impl Workspace {
             .when_some(self.note.clone(), |d, n| d.child(chip("", truncate(&n, 90), p.muted)))
             .child(div().flex_1())
             .when_some(self.launch_ms, |d, ms| d.child(chip("", format!("Launched in {ms} ms"), p.muted)))
+            .children(gradle)
             .children(mem.into_iter().map(|(label, ic, bytes)| chip(ic, format!("{label} {}", human(bytes)), p.muted)))
     }
 
@@ -2101,6 +2110,16 @@ fn git_branch(root: &Path) -> Option<String> {
     let head = std::fs::read_to_string(root.join(".git/HEAD")).ok()?;
     let head = head.trim();
     Some(head.strip_prefix("ref: refs/heads/").map(str::to_string).unwrap_or_else(|| head.chars().take(7).collect()))
+}
+
+/// A one-line hover tooltip.
+struct Tip(SharedString);
+
+impl Render for Tip {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = cx.global::<Theme>().0;
+        div().px(px(8.)).py(px(4.)).rounded(px(6.)).bg(p.editor).border_1().border_color(p.hair).text_size(px(12.)).text_color(p.text).child(self.0.clone())
+    }
 }
 
 fn plural(n: usize, word: &str) -> String {
