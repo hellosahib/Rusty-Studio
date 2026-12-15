@@ -260,7 +260,11 @@ the same time as another session's editor timings (G0, G5), so the times are ind
 
 Setup:
 - Throwaway copies of `fixtures/multi` and `fixtures/convention`, one per AGP version. Every
-  Kiln step used `--offline` and Android Studio's JBR 21, the JDK `kiln env` picks.
+  Kiln step ran with `--offline` first, falling back to one online build only when an artifact
+  was missing. All runs used Android Studio's JBR 21, the JDK `kiln env` picks.
+- `android describe` is the Android CLI's, version 1.1.17205650. It has no offline switch.
+- **Scope:** two small fixtures. There is no KSP, Hilt, Compose or dynamic-feature module on
+  AGP 9 here.
 - **AGP 8.13.0 copies:** unchanged (Gradle 9.0.0).
 - **AGP 9.3.2 copies:** only the AGP version was changed, plus two changes that AGP 9 requires:
   - **Gradle 9.5.0.** AGP 9.3.2 refuses older versions: "Minimum supported Gradle version is
@@ -277,7 +281,7 @@ Setup:
 | multi | 8.13.0 / 9.0.0 | OK. 5.7 s on an already-running daemon; 2.1 s warm | OK in 4.9 s: `:app`, 4 variants, freeDebug APK listed | OK: `app-free-debug.apk` in 2.5 s; 0.7 s on configuration-cache reuse | 70 tasks, all unique; one KILN-DAEMON line |
 | multi | 9.3.2 / 9.5.0 | OK. 13.7 s with a new daemon; 1.8 s warm | OK in 4.6 s, same output | OK after one online build (below): 1.1 s; 0.7 s on reuse | 65 tasks, all unique; one KILN-DAEMON line |
 | convention (included build-logic) | 8.13.0 / 9.0.0 | OK. 3.1 s; 1.7 s warm | OK in 3.2 s: `:app`, debug and release | OK: `app-debug.apk` in 2.2 s; 0.7 s on reuse | 47 tasks (42 on reuse), all unique; one KILN-DAEMON line |
-| convention (included build-logic) | 9.3.2 / 9.5.0 | OK. 19.7 s with a cold build-logic; 2.0 s warm | OK in 2.7 s, same output | OK. Offline first, through Kiln's retry without the configuration cache; after one online build, 0.8 s, and 0.6 s on reuse | 47 tasks (42 on reuse), all unique; one KILN-DAEMON line |
+| convention (included build-logic) | 9.3.2 / 9.5.0 | OK. 19.7 s with a cold build-logic; 2.0 s warm | OK in 2.7 s, same output | Failed offline twice (aapt2 missing). OK once aapt2 was cached; then through Kiln's retry without the configuration cache until one online build: 0.8 s, and 0.6 s on reuse | 47 tasks (42 on reuse), all unique; one KILN-DAEMON line |
 
 - **The model Kiln reads is the same on both AGP versions.**
   - Apps: `:app` APPLICATION, with `dev.kiln.multi` or `dev.kiln.convention`.
@@ -299,14 +303,15 @@ Setup:
   build on Gradle 9.5.0, where the duplicate bug once lived.
 - **Two artifacts were missing offline on AGP 9.** The owner approved the downloads, so each was
   fetched by one online `kiln build`, and every offline run after that succeeded:
-  - **multi's assemble failed offline.** `aapt2:9.3.2-15703166` for macOS was not in the cache.
-    So no AGP 9.3.2 project had been built on this Mac before (Gradle 9.5.0 was not here either). I could not
-    confirm an earlier Kiln run on nowinandroid at 9.3.2: the G2 section above records 9.0.0.
-  - **convention's assemble succeeded offline, but without the configuration cache.** Storing the
-    cache needed `kotlin-build-tools-impl:2.2.10` for AGP 9's built-in Kotlin. Kotlin 2.2.10 is
-    AGP 9.3.2's default Kotlin version, and the app is Java-only. The build failed with the
-    configuration cache, and Kiln's "configuration cache rejected, retried without" retry built
-    the APK.
+  - **Both assembles failed offline at first.** `aapt2:9.3.2-15703166` for macOS was not in the
+    cache. So no AGP 9.3.2 assemble had completed against this Gradle cache before, and Gradle
+    9.5.0 was not here either. I could not confirm an earlier Kiln run on nowinandroid at 9.3.2:
+    the G2 section above records 9.0.0.
+  - **With aapt2 cached, convention's offline assemble still needed a retry.** Storing the
+    configuration cache needed `kotlin-build-tools-impl:2.2.10` for AGP 9's built-in Kotlin.
+    Kotlin 2.2.10 is AGP 9.3.2's default Kotlin version, and the app is Java-only. The build
+    failed with the configuration cache, and Kiln's "configuration cache rejected, retried
+    without" retry built the APK.
 
 Downloads, all approved by the owner for this gate:
 
