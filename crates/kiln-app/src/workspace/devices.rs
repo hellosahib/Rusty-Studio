@@ -1,4 +1,4 @@
-//! The navigator's Device Manager and Running Devices tabs.
+//! The navigator's Device Manager tab and the right panel's Running Devices.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -9,12 +9,13 @@ use gpui::{Bounds, Context, FontWeight, ImageSource, Pixels, Point, Window, canv
 use super::{Nav, Workspace, device_label, pill};
 use crate::icons::icon;
 use crate::services::{AvdRow, FRAME_WIDTH};
+use kiln_android::emulator::Avd;
 use crate::theme::Palette;
 
 /// Running Devices pulls `screencap` frames at this rate (~3.8 fps measured on the emulator).
 const FPS: f64 = 4.0;
-/// The screen view's width in the navigator.
-const VIEW_W: f32 = 236.;
+/// The screen view's width in the right panel (340 px less its padding and border).
+const VIEW_W: f32 = 314.;
 
 /// The device pixel under `click`, for a view at `view` showing a `dev` sized screen.
 pub fn to_device(click: Point<Pixels>, view: Bounds<Pixels>, dev: (u32, u32)) -> Option<(i32, i32)> {
@@ -24,6 +25,21 @@ pub fn to_device(click: Point<Pixels>, view: Bounds<Pixels>, dev: (u32, u32)) ->
         return None;
     }
     Some(((x / w * dev.0 as f32) as i32, (y / h * dev.1 as f32) as i32))
+}
+
+/// An AVD's specs as two lines (API, ABI, screen size; then density, RAM, Play Store), each kept
+/// on one line in the narrow navigator so "560 dpi" never splits.
+pub fn avd_specs(a: &Avd) -> [String; 2] {
+    let (mut one, mut two) = (Vec::new(), Vec::new());
+    one.extend(a.api.as_ref().map(|v| format!("API {v}")));
+    one.extend(a.abi.clone());
+    one.extend(a.lcd.map(|(w, h, _)| format!("{w}×{h}")));
+    two.extend(a.lcd.map(|(_, _, dpi)| format!("{dpi} dpi")));
+    two.extend(a.ram_mb.map(|m| format!("{m} MB RAM")));
+    if a.play_store {
+        two.push("Play Store".into());
+    }
+    [one.join(" · "), two.join(" · ")]
 }
 
 /// `--avds`: one line per AVD with what its Boot or Stop button would do.
@@ -41,22 +57,50 @@ pub fn print_avds(rows: &[AvdRow]) {
 }
 
 impl Workspace {
-    pub(super) fn set_nav(&mut self, nav: Nav, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn set_nav(&mut self, nav: Nav, cx: &mut Context<Self>) {
         self.nav = nav;
-        match nav {
-            Nav::Devices => {
-                self.services.avds();
-                self.services.devices();
-                self.stop_frames(window);
-            }
-            Nav::Screen => self.start_frames(),
-            Nav::Files => self.stop_frames(window),
-            Nav::Sdk => {
-                self.refresh_sdk();
-                self.stop_frames(window);
-            }
+        if nav == Nav::Devices {
+            self.services.avds();
+            self.services.devices();
         }
         cx.notify();
+    }
+
+    pub(super) fn toggle_sidebar(&mut self, cx: &mut Context<Self>) {
+        self.nav_open = !self.nav_open;
+        cx.notify();
+    }
+
+    /// The right-hand panel holds Running Devices; frames flow only while it is open.
+    pub(super) fn toggle_right(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.right_open = !self.right_open;
+        if self.right_open {
+            self.start_frames();
+        } else {
+            self.stop_frames(window);
+        }
+        cx.notify();
+    }
+
+    /// The board's right panel (ApplePreview's aside): 340 px, glass, scrolls when the screen
+    /// is taller than the window.
+    pub(super) fn right_panel(&self, p: &Palette, cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .id("right-panel")
+            .w(px(340.))
+            .flex_none()
+            .overflow_y_scroll()
+            .flex()
+            .flex_col()
+            .gap(px(12.))
+            .p(px(12.))
+            .bg(p.glass)
+            .border_1()
+            .border_color(p.hair)
+            .rounded(px(16.))
+            .shadow(p.shadow())
+            .child(div().text_size(px(13.)).font_weight(FontWeight::SEMIBOLD).child("Running Devices"))
+            .child(self.running_devices(p, cx))
     }
 
     /// Frames flow only while Running Devices is the visible tab.
@@ -67,6 +111,7 @@ impl Workspace {
         let Some(serial) = self.device().map(|d| d.serial.clone()) else { return };
         let stop = Arc::new(AtomicBool::new(false));
         self.frame_stop = Some(stop.clone());
+        eprintln!("kiln-app: Running Devices streams {serial}");
         self.frame_serial = Some(serial.clone());
         self.services.frames(serial, FPS, stop);
     }
@@ -111,7 +156,7 @@ impl Workspace {
                 .px(px(8.))
                 .py(px(5.))
                 .rounded(px(7.))
-                .child(div().flex().items_center().gap(px(6.)).child(icon("phone", 14., if on { p.ok } else { p.muted })).child(device_label(d)))
+                .child(div().flex().items_center().gap(px(6.)).child(icon("phone", 14., if on { p.ok } else { p.muted })).child(device_label(d, &self.avds)))
                 .child(div().pl(px(20.)).text_size(px(11.)).text_color(p.muted).child(format!(
                     "{} · {}{}",
                     d.serial,
@@ -121,14 +166,7 @@ impl Workspace {
         });
         let avds = self.avds.iter().enumerate().map(|(ix, r)| {
             let a = &r.avd;
-            let mut facts = Vec::new();
-            facts.extend(a.api.as_ref().map(|v| format!("API {v}")));
-            facts.extend(a.abi.clone());
-            facts.extend(a.lcd.map(|(w, h, dpi)| format!("{w}×{h} {dpi} dpi")));
-            facts.extend(a.ram_mb.map(|m| format!("{m} MB RAM")));
-            if a.play_store {
-                facts.push("Play Store".into());
-            }
+            let specs = avd_specs(a);
             let status = match (&r.serial, r.ours) {
                 (Some(s), true) => format!("Running as {s}, started by Kiln"),
                 (Some(s), false) => format!("Running as {s}, started outside Kiln"),
@@ -159,7 +197,7 @@ impl Workspace {
                             d.child(button("stop-emu", "Stop").on_click(cx.listener(move |w, _, _, _| w.services.stop_emulator(s.clone()))))
                         }),
                 )
-                .child(div().pl(px(20.)).text_size(px(11.)).text_color(p.muted).child(facts.join(" · ")))
+                .children(specs.into_iter().filter(|l| !l.is_empty()).map(|l| div().pl(px(20.)).text_size(px(11.)).text_color(p.muted).truncate().child(l)))
                 .child(div().pl(px(20.)).text_size(px(11.)).text_color(p.muted).child(status))
         });
         div()
@@ -182,7 +220,7 @@ impl Workspace {
             return div().p(px(8.)).text_size(px(13.)).text_color(p.muted).child("No device connected").into_any_element();
         };
         let serial = device.serial.clone();
-        let label = device_label(device);
+        let label = device_label(device, &self.avds);
         let bounds = self.screen_bounds.clone();
         let screen = self.screen.as_ref().map(|(image, w, h)| {
             let view_h = VIEW_W * *h as f32 / (*w).max(1) as f32;
@@ -191,6 +229,7 @@ impl Workspace {
             div()
                 .id("screen")
                 .relative()
+                .flex_none() // never squeezed: taps map against this box's size
                 .w(px(VIEW_W))
                 .h(px(view_h))
                 .rounded(px(12.))
@@ -213,7 +252,15 @@ impl Workspace {
             .items_center()
             .gap(px(8.))
             .text_size(px(12.))
-            .child(div().flex().w_full().px(px(6.)).text_color(p.muted).child(label).child(div().ml_auto().children(fps)))
+            .child(
+                div()
+                    .flex()
+                    .w_full()
+                    .gap(px(8.))
+                    .text_color(p.muted)
+                    .child(div().flex_1().min_w(px(0.)).truncate().child(label))
+                    .child(div().flex_none().children(fps)),
+            )
             .child(match screen {
                 Some(s) => s.into_any_element(),
                 None => div().h(px(200.)).flex().items_center().text_color(p.muted).child("Waiting for the first frame…").into_any_element(),
@@ -240,5 +287,22 @@ mod tests {
         assert_eq!(to_device(point(px(220.), px(310.)), view, (1440, 3120)), Some((720, 1560)));
         assert_eq!(to_device(point(px(99.), px(60.)), view, (1440, 3120)), None);
         assert_eq!(to_device(point(px(340.), px(60.)), view, (1440, 3120)), None);
+    }
+
+    #[test]
+    fn specs_keep_density_together() {
+        let mut a = Avd {
+            name: "x".into(),
+            dir: Default::default(),
+            display_name: None,
+            abi: Some("arm64-v8a".into()),
+            lcd: Some((1440, 3120, 560)),
+            ram_mb: Some(2048),
+            play_store: true,
+            api: Some("35".into()),
+        };
+        assert_eq!(avd_specs(&a), ["API 35 · arm64-v8a · 1440×3120".to_string(), "560 dpi · 2048 MB RAM · Play Store".into()]);
+        (a.lcd, a.ram_mb, a.play_store) = (None, None, false);
+        assert_eq!(avd_specs(&a), ["API 35 · arm64-v8a".to_string(), String::new()]);
     }
 }

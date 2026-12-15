@@ -15,12 +15,13 @@ mod xmlcomplete;
 
 use std::path::PathBuf;
 
-use gpui::{App, Bounds, KeyBinding, Menu, MenuItem, TitlebarOptions, WindowBounds, WindowOptions, point, prelude::*, px, size};
+use gpui::{App, Bounds, KeyBinding, Menu, MenuItem, OsAction, TitlebarOptions, WindowAppearance, WindowBounds, WindowOptions, point, prelude::*, px, size};
 
 use crate::services::{Job, Mock};
 use crate::theme::Theme;
 use crate::workspace::{
-    Auto, Build, BuildAab, BuildApk, Debug, Lint, Quit, Resume, Run, SdkManager, StepInto, StepOut, StepOver, Stop, Sync, Test, ToggleBreakpoint, Workspace, palette_for,
+    About, Auto, Build, BuildAab, BuildApk, CloseWindow, Debug, Help, Hide, Lint, Minimize, Open, Quit, Resume, Run, SdkManager, Settings, StepInto, StepOut, StepOver, Stop,
+    Sync, Test, ToggleBreakpoint, ToggleRightPanel, ToggleSidebar, Workspace, Zoom, palette_for,
 };
 use kiln_android::sdk::Op;
 use kiln_debug::StepKind;
@@ -31,6 +32,7 @@ fn main() {
     let mut mock = None;
     let mut expect = None;
     let mut sdk_list = false;
+    let mut appearance = None;
     let mut args = std::env::args().skip(1);
     let job = |j: Job, quit: bool, auto: &mut Auto| {
         auto.job = Some(j);
@@ -63,6 +65,13 @@ fn main() {
             "--logcat-filter" => auto.logcat_filter = Some(value()),
             "--nav" => auto.nav = Some(value()).filter(|n| matches!(n.as_str(), "files" | "devices" | "screen" | "sdk")).or_else(|| usage()),
             "--sdk-list" => sdk_list = true,
+            "--appearance" => {
+                appearance = Some(match value().as_str() {
+                    "light" => WindowAppearance::Light,
+                    "dark" => WindowAppearance::Dark,
+                    _ => usage(),
+                })
+            }
             "--sdk-root" => auto.sdk_root = Some(std::path::absolute(value()).unwrap_or_else(|_| usage())),
             "--sdk-install" => auto.sdk_op = Some((Op::Install, value())),
             "--sdk-uninstall" => auto.sdk_op = Some((Op::Uninstall, value())),
@@ -93,12 +102,14 @@ fn main() {
              \x20      [--run | --debug | --build | --build-aab | --test <:module> | --lint | --sync]\n\
              \x20      [--complete <file>:<line>:<col>] [--avds] [--frames <n>] [--logcat-filter <query>]\n\
              \x20      [--mock ok|fail|nodevice] [--expect-log <text>] [--nav files|devices|screen|sdk]\n\
+             \x20      [--appearance light|dark]\n\
              \x20      [--debug --break <File.kt>:<line> [--step over|into|out] --expect-hit]\n\
              \x20      [--sdk-list | --sdk-install <package> | --sdk-uninstall <package>] [--sdk-root <dir>]\n\
              --build, --build-aab, --test, --lint, --sync, --avds and --frames quit when done, with 0 on success.\n\
              --expect-hit quits after the first hit (and the step), printing frames and locals; 1 if none.\n\
              --sdk-list prints the SDK Manager's rows. --sdk-install/--sdk-uninstall run the command the panel\n\
-             shows, against --sdk-root only, and decline every licence (accepting is the dialog's, by hand)."
+             shows, against --sdk-root only, and decline every licence (accepting is the dialog's, by hand).\n\
+             --appearance forces the window's light or dark appearance and palette, whatever the system's."
         );
         std::process::exit(2);
     }
@@ -144,9 +155,40 @@ fn main() {
             KeyBinding::new("f7", StepInto, None),
             KeyBinding::new("shift-f8", StepOut, None),
             KeyBinding::new("cmd-f8", ToggleBreakpoint, None),
+            KeyBinding::new("cmd-h", Hide, None),
+            KeyBinding::new("cmd-o", Open, None),
+            KeyBinding::new("cmd-w", CloseWindow, None),
+            KeyBinding::new("cmd-m", Minimize, None),
+            KeyBinding::new("cmd-0", ToggleSidebar, None),
+            KeyBinding::new("cmd-alt-0", ToggleRightPanel, None),
         ]);
+        cx.on_action(|_: &Hide, cx| cx.hide());
         cx.set_menus([
-            Menu::new("Kiln").items([MenuItem::action("Quit Kiln", Quit)]),
+            Menu::new("Kiln").items([
+                MenuItem::action("About Kiln", About),
+                MenuItem::separator(),
+                MenuItem::action("Settings…", Settings).disabled(true),
+                MenuItem::separator(),
+                MenuItem::action("Hide Kiln", Hide),
+                MenuItem::separator(),
+                MenuItem::action("Quit Kiln", Quit),
+            ]),
+            Menu::new("File").items([
+                MenuItem::action("Open…", Open),
+                MenuItem::separator(),
+                MenuItem::action("Close Window", CloseWindow),
+                MenuItem::action("Save", editor::Save),
+            ]),
+            Menu::new("Edit").items([
+                MenuItem::action("Undo", editor::Undo),
+                MenuItem::action("Redo", editor::Redo),
+                MenuItem::separator(),
+                MenuItem::os_action("Cut", editor::Cut, OsAction::Cut),
+                MenuItem::os_action("Copy", editor::Copy, OsAction::Copy),
+                MenuItem::os_action("Paste", editor::Paste, OsAction::Paste),
+                MenuItem::os_action("Select All", editor::SelectAll, OsAction::SelectAll),
+            ]),
+            Menu::new("View").items([MenuItem::action("Toggle Navigator", ToggleSidebar), MenuItem::action("Toggle Running Devices", ToggleRightPanel)]),
             Menu::new("Product").items([
                 MenuItem::action("Run", Run),
                 MenuItem::action("Run with Debugger Port", Debug),
@@ -168,8 +210,15 @@ fn main() {
                 MenuItem::action("Toggle Breakpoint", ToggleBreakpoint),
             ]),
             Menu::new("Tools").items([MenuItem::action("SDK Manager", SdkManager)]),
+            // gpui hands the menu named "Window" to NSApp.windowsMenu, so macOS lists windows there.
+            Menu::new("Window").items([MenuItem::action("Minimize", Minimize), MenuItem::action("Zoom", Zoom)]),
+            Menu::new("Help").items([MenuItem::action("Kiln Help", Help).disabled(true)]),
         ]);
         cx.on_window_closed(|cx, _| cx.quit()).detach();
+        if appearance.is_some() {
+            // NSApplication.appearance: the window chrome and `window.appearance()` follow it.
+            cx.set_window_appearance(appearance);
+        }
         let bounds = Bounds::centered(None, size(px(1440.), px(880.)), cx);
         cx.open_window(
             WindowOptions {
@@ -184,7 +233,9 @@ fn main() {
                 ..Default::default()
             },
             move |window, cx| {
-                cx.set_global(Theme(palette_for(window)));
+                let palette = palette_for(window);
+                eprintln!("kiln-app: {} palette", if palette.dark { "dark" } else { "light" });
+                cx.set_global(Theme(palette));
                 cx.new(|cx| Workspace::new(project, auto, mock, expect, window, cx))
             },
         )

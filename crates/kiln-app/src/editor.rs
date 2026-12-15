@@ -25,7 +25,7 @@ actions!(
     editor,
     [
         Backspace, Delete, Newline, Indent, Left, Right, Up, Down, SelectLeft, SelectRight, SelectUp, SelectDown, Home,
-        End, SelectHome, SelectEnd, SelectAll, Save, Copy, Cut, Paste, Cancel
+        End, SelectHome, SelectEnd, SelectAll, Save, Copy, Cut, Paste, Cancel, Undo, Redo
     ]
 );
 
@@ -58,6 +58,8 @@ pub fn bindings() -> Vec<gpui::KeyBinding> {
         K::new("cmd-c", Copy, c),
         K::new("cmd-x", Cut, c),
         K::new("cmd-v", Paste, c),
+        K::new("cmd-z", Undo, c),
+        K::new("cmd-shift-z", Redo, c),
         K::new("escape", Cancel, c),
     ]
 }
@@ -196,9 +198,11 @@ impl Editor {
     fn edit(&mut self, cx: &mut Context<Self>, f: impl FnOnce(&mut Buffer)) {
         let Some(tab) = self.tabs.get_mut(self.active) else { return };
         let version = tab.buf.version;
+        let before = (tab.buf.rope.clone(), tab.buf.cursor);
         f(&mut tab.buf);
         let changed = tab.buf.version != version;
         if changed {
+            tab.buf.record(before);
             reparse(&mut self.hl, tab);
         }
         self.scroll.scroll_to_item(tab.buf.line_col().0, ScrollStrategy::Nearest);
@@ -219,6 +223,18 @@ impl Editor {
                 b.left(false);
             }
         });
+    }
+
+    /// Edit › Undo and Redo (⌘Z, ⇧⌘Z).
+    fn history(&mut self, redo: bool, cx: &mut Context<Self>) {
+        let Some(tab) = self.tabs.get_mut(self.active) else { return };
+        if tab.buf.undo(redo) {
+            reparse(&mut self.hl, tab);
+            self.scroll.scroll_to_item(tab.buf.line_col().0, ScrollStrategy::Nearest);
+            self.marked = None;
+            self.completion = None;
+            cx.notify();
+        }
     }
 
     fn move_selection(&mut self, down: bool, cx: &mut Context<Self>) -> bool {
@@ -611,6 +627,8 @@ impl Render for Editor {
             .on_action(cx.listener(Self::copy))
             .on_action(cx.listener(Self::cut))
             .on_action(cx.listener(Self::paste))
+            .on_action(cx.listener(|ed, _: &Undo, _, cx| ed.history(false, cx)))
+            .on_action(cx.listener(|ed, _: &Redo, _, cx| ed.history(true, cx)))
             .on_mouse_up(MouseButton::Left, cx.listener(|ed, _, _, _| ed.dragging = false))
             .child(
                 div()

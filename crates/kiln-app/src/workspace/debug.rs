@@ -322,6 +322,7 @@ impl Workspace {
                         let at = if f.line < 0 { f.file.clone() } else { format!("{}:{}", f.file, f.line) };
                         row(ix == self.dbg.frame)
                             .id(("dbg-frame", ix))
+                            .when(is_synthetic(&f.class, &f.method), |d| d.text_color(p.muted))
                             .on_click(cx.listener(move |w, _, _, cx| w.debug_cmd(Cmd::Select(ix), cx)))
                             .child(format!("{class}.{}", f.method))
                             .child(div().text_color(p.muted).child(at))
@@ -359,6 +360,16 @@ impl Workspace {
     }
 }
 
+/// Compiler-made frames (D8/R8 lambda classes, javac lambda bodies, accessors), shown muted
+/// like Studio so the user's own frames stand out.
+pub fn is_synthetic(class: &str, method: &str) -> bool {
+    method.starts_with("lambda$")
+        || method.starts_with("access$")
+        || [class, method].iter().any(|s| s.contains("$r8$lambda$"))
+        || class.contains("$$ExternalSynthetic")
+        || class.contains("$$Lambda")
+}
+
 /// `dev.kiln.multi.MainActivity$1` → `dev.kiln.multi`.
 fn package_part(class: &str) -> String {
     class.rsplit_once('.').map_or(String::new(), |(p, _)| p.to_string())
@@ -391,6 +402,17 @@ mod tests {
         assert_eq!(find_source(&[root.join("app")], "Gone.kt"), None);
         assert_eq!(where_for(&src.join("Main.kt")), Where::File { name: "Main.kt".into(), package: Some("dev.kiln".into()) });
         assert_eq!(package_part("dev.kiln.multi.MainActivity$1"), "dev.kiln.multi");
+        for (class, method) in [
+            ("dev.kiln.multi.MainActivity$$ExternalSyntheticLambda0", "onClick"),
+            ("dev.kiln.multi.MainActivity", "$r8$lambda$Qx1"),
+            ("dev.kiln.multi.MainActivity", "lambda$onCreate$0"),
+            ("dev.kiln.multi.MainActivity", "access$000"),
+            ("dev.kiln.multi.MainActivity$$Lambda$1", "run"),
+        ] {
+            assert!(is_synthetic(class, method), "{class}.{method}");
+        }
+        assert!(!is_synthetic("dev.kiln.multi.MainActivity", "onCreate"));
+        assert!(!is_synthetic("dev.kiln.multi.MainActivity$1", "onClick"));
         std::fs::remove_dir_all(&root).unwrap();
     }
 }

@@ -19,7 +19,7 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    AnyElement, Bounds, Context, Entity, FontWeight, Pixels, Hsla, MouseButton, PathPromptOptions, ScrollStrategy, SharedString, Subscription,
+    AnyElement, Bounds, Context, Entity, Focusable, FontWeight, Pixels, Hsla, MouseButton, PathPromptOptions, ScrollStrategy, SharedString, Subscription,
     Task, UniformListScrollHandle, Window, actions, anchored, deferred, div, point, prelude::*, px, relative, uniform_list,
 };
 use kiln_android::adb::{Device, JdwpForward};
@@ -40,6 +40,8 @@ use crate::debugger;
 use crate::tree;
 
 actions!(kiln, [Run, Stop, Quit, Build, BuildApk, BuildAab, Debug, Test, Lint, Sync, Resume, StepOver, StepInto, StepOut, ToggleBreakpoint, SdkManager]);
+// The standard menus (main.rs builds them).
+actions!(kiln, [About, Settings, Hide, Open, CloseWindow, Minimize, Zoom, ToggleSidebar, ToggleRightPanel, Help]);
 
 /// What `main` asks for on the command line: a job to start once the project opens (Build,
 /// Test, Lint and Sync then quit with 0 or 1), the run configuration, and `--complete`.
@@ -56,7 +58,8 @@ pub struct Auto {
     pub avds: bool,
     /// `--frames <n>`: show Running Devices, print n frames and the rate, quit.
     pub frames: Option<usize>,
-    /// `--nav files|devices|screen|sdk`: the sidebar tab to open with (stays open).
+    /// `--nav files|devices|screen|sdk`: what to show at start (stays open): a navigator tab,
+    /// the right panel's Running Devices, or the SDK Manager in the editor's place.
     pub nav: Option<String>,
     /// `--logcat-filter <query>`: the Logcat console's starting query.
     pub logcat_filter: Option<String>,
@@ -75,8 +78,6 @@ pub struct Auto {
 enum Nav {
     Files,
     Devices,
-    Screen,
-    Sdk,
 }
 
 /// The Logcat console's query when none is saved: the app's own lines, as in Studio.
@@ -183,6 +184,10 @@ pub struct Workspace {
     ticks: u32,
     branch: Option<String>,
     nav_open: bool,
+    /// Holds focus when no editor or field does, so menu actions still reach the workspace.
+    focus: gpui::FocusHandle,
+    /// The right-hand panel (Running Devices); frames flow only while it is open.
+    right_open: bool,
     quit_armed: bool,
     note: Option<String>,
     /// `--expect-log`: quit once the Logcat console shows a line containing this.
@@ -318,6 +323,8 @@ impl Workspace {
             ticks: 0,
             branch: None,
             nav_open: true,
+            focus: cx.focus_handle(),
+            right_open: false,
             quit_armed: false,
             note: None,
             log_scroll: UniformListScrollHandle::new(),
@@ -449,16 +456,15 @@ impl Workspace {
             }));
         }
         if let Some(nav) = self.auto.nav.take() {
-            let nav = match nav.as_str() {
-                "devices" => Nav::Devices,
-                "screen" => Nav::Screen,
-                "sdk" => Nav::Sdk,
-                _ => Nav::Files,
-            };
-            self.set_nav(nav, window, cx);
+            match nav.as_str() {
+                "devices" => self.set_nav(Nav::Devices, cx),
+                "screen" if !self.right_open => self.toggle_right(window, cx),
+                "sdk" => self.open_sdk(cx),
+                _ => {}
+            }
         }
         if let Some((op, pkg)) = self.auto.sdk_op.take() {
-            self.set_nav(Nav::Sdk, window, cx);
+            self.open_sdk(cx);
             self.auto.quit_when_done = true;
             self.sdk_plan(op, vec![pkg], cx);
             // Scripted: the command line itself is the user's Run; licences are still declined.
@@ -468,7 +474,7 @@ impl Workspace {
             self.sdk_run(cx);
         }
         if self.auto.frames.is_some() {
-            self.nav = Nav::Screen;
+            self.right_open = true;
             self.start_frames();
             if self.frame_stop.is_none() {
                 eprintln!("kiln-app: no device for Running Devices");
@@ -671,6 +677,9 @@ impl Workspace {
                     self.status = Status::Ready;
                     self.refresh_app_id();
                     self.maybe_load_xml(cx);
+                    if !self.auto.avds {
+                        self.services.avds(); // AVD display names for the device pill
+                    }
                     self.start_auto(window, cx);
                 }
                 Ev::Opened(Err(e)) => {
@@ -724,7 +733,14 @@ impl Workspace {
                 }
                 Ev::Devices(d) => {
                     eprintln!("kiln-app: {} device(s) online", d.iter().filter(|d| d.state == "device").count());
+                    // An emulator Kiln can't name yet: reload the AVD rows that map serials to names.
+                    if d.iter().any(|x| x.serial.starts_with("emulator-") && !self.avds.iter().any(|r| r.serial.as_ref() == Some(&x.serial))) {
+                        self.services.avds();
+                    }
                     self.devices = d;
+                    if self.right_open && self.frame_stop.is_none() {
+                        self.start_frames();
+                    }
                 }
                 Ev::BuildTotal(n) => self.total = Some(n),
                 Ev::BuildLine { text, task, problem } => {
@@ -983,6 +999,7 @@ impl Workspace {
 
     fn open_problem(&mut self, p: &Problem, window: &mut Window, cx: &mut Context<Self>) {
         let (Some(file), Some(ed)) = (p.file.clone(), self.editor.clone()) else { return };
+        self.sdk.open = false;
         let line = p.line.map(|l| l.saturating_sub(1) as usize);
         let pos = line.map(|l| (l, p.col.map_or(0, |c| c.saturating_sub(1) as usize)));
         if let Some(t) = &mut self.tree {
@@ -1010,6 +1027,7 @@ impl Workspace {
                 self.rows = t.rows();
             }
         } else if let Some(ed) = &self.editor {
+            self.sdk.open = false;
             ed.update(cx, |ed, cx| ed.open(&row.path, None, window, cx));
         }
         cx.notify();
@@ -1020,7 +1038,7 @@ impl Workspace {
     fn toolbar(&self, p: &Palette, cx: &mut Context<Self>) -> impl IntoElement {
         let building = self.building();
         let device = self.device();
-        let dest = device.map(device_label).unwrap_or_else(|| "No Device".into());
+        let dest = device.map(|d| device_label(d, &self.avds)).unwrap_or_else(|| "No Device".into());
         div()
             .h(px(54.))
             .flex_none()
@@ -1033,14 +1051,7 @@ impl Workspace {
             .child(div().w(px(62.)).flex_none())
             .child(
                 icon_button("nav", "sidebar", 18., p.muted, p)
-                    .on_click(cx.listener(|w, _, window, cx| {
-                        w.nav_open = !w.nav_open;
-                        // Running Devices captures only while it is on screen.
-                        if w.nav == Nav::Screen {
-                            if w.nav_open { w.start_frames() } else { w.stop_frames(window) }
-                        }
-                        cx.notify();
-                    })),
+                    .on_click(cx.listener(|w, _, _, cx| w.toggle_sidebar(cx))),
             )
             .child(
                 div()
@@ -1092,7 +1103,7 @@ impl Workspace {
             )
             .child(div().flex_1().min_w(px(280.)).flex().justify_center().child(self.capsule(p)))
             .when_some(self.branch.clone(), |d, b| d.child(pill("branch", p).child(icon("branch", 15., p.muted)).child(b)))
-            .child(icon_button("inspector", "inspector", 18., p.muted, p))
+            .child(icon_button("inspector", "inspector", 18., if self.right_open { p.accent } else { p.muted }, p).on_click(cx.listener(|w, _, window, cx| w.toggle_right(window, cx))))
     }
 
     fn toggle_menu(&mut self, m: Menu, cx: &mut Context<Self>) {
@@ -1169,7 +1180,7 @@ impl Workspace {
         let current = self.device().map(|d| d.serial.clone());
         for (ix, d) in online.iter().enumerate() {
             let on = current.as_deref() == Some(d.serial.as_str());
-            col = col.child(menu_row(("device", ix), device_label(d), d.serial.clone(), on, p).on_click(cx.listener(move |w, _, _, cx| {
+            col = col.child(menu_row(("device", ix), device_label(d, &self.avds), d.serial.clone(), on, p).on_click(cx.listener(move |w, _, _, cx| {
                 w.device_ix = ix;
                 w.menu = None;
                 cx.notify();
@@ -1263,7 +1274,7 @@ impl Workspace {
     }
 
     fn capsule(&self, p: &Palette) -> impl IntoElement {
-        let device = self.device().map(device_label);
+        let device = self.device().map(|d| device_label(d, &self.avds));
         let (ic, ic_color, label, detail, detail_color): (&'static str, Hsla, String, String, Hsla) = match &self.status {
             Status::Opening => ("spin", p.muted, format!("Opening {}", self.name), String::new(), p.muted),
             Status::Ready if device.is_none() => ("phone", p.muted, "Ready".into(), "No device".into(), p.muted),
@@ -1287,6 +1298,8 @@ impl Workspace {
             Status::Failed(n) => ("xcircle", p.err, "Build Failed".into(), plural(*n, "error"), p.err),
             Status::Cancelled => ("xcircle", p.muted, "Build Stopped".into(), String::new(), p.muted),
             Status::Error(e) => ("warn", p.git, "Run Failed".into(), truncate(e, 48), p.muted),
+            // Paused is a state, not a success: green stays for done.
+            Status::Done { ok: true, title, detail } if title.starts_with("Paused") => ("pause", p.accent, title.clone(), detail.clone(), p.muted),
             Status::Done { ok: true, title, detail } => ("check-bold", p.ok, title.clone(), detail.clone(), p.muted),
             Status::Done { ok: false, title, detail } => ("xcircle", p.err, title.clone(), detail.clone(), p.err),
         };
@@ -1327,7 +1340,7 @@ impl Workspace {
     // ---------------------------------------------------------------- navigator
 
     fn navigator(&self, p: &Palette, cx: &mut Context<Self>) -> impl IntoElement {
-        let tabs = [("files", Some(Nav::Files)), ("search", None), ("branch", None), ("phone", Some(Nav::Devices)), ("display", Some(Nav::Screen)), ("download", Some(Nav::Sdk))];
+        let tabs = [("files", Some(Nav::Files)), ("search", None), ("branch", None), ("phone", Some(Nav::Devices)), ("download", None)];
         div()
             .w(px(260.))
             .flex_none()
@@ -1341,7 +1354,9 @@ impl Workspace {
             .rounded(px(16.))
             .shadow(p.shadow())
             .child(div().flex().gap(px(2.)).children(tabs.map(|(name, nav)| {
-                let on = nav == Some(self.nav);
+                // The SDK Manager opens in the editor's place, so its icon toggles that.
+                let sdk = name == "download";
+                let on = if sdk { self.sdk.open } else { nav == Some(self.nav) };
                 div()
                     .id(name)
                     .flex_1()
@@ -1351,7 +1366,17 @@ impl Workspace {
                     .justify_center()
                     .rounded(px(8.))
                     .when(on, |d| d.bg(p.ctl))
-                    .when_some(nav, |d, nav| d.on_click(cx.listener(move |w, _, window, cx| w.set_nav(nav, window, cx))))
+                    .when_some(nav, |d, nav| d.on_click(cx.listener(move |w, _, _, cx| w.set_nav(nav, cx))))
+                    .when(sdk, |d| {
+                        d.on_click(cx.listener(|w, _, _, cx| {
+                            if w.sdk.open {
+                                w.sdk.open = false;
+                                cx.notify();
+                            } else {
+                                w.open_sdk(cx);
+                            }
+                        }))
+                    })
                     .child(icon(name, 17., if on { p.accent } else { p.muted }))
             })))
             .child(match self.nav {
@@ -1360,8 +1385,6 @@ impl Workspace {
                     .flex_1()
                     .into_any_element(),
                 Nav::Devices => self.device_manager(p, cx).into_any_element(),
-                Nav::Screen => self.running_devices(p, cx).into_any_element(),
-                Nav::Sdk => self.sdk_manager(p, cx).into_any_element(),
             })
             .child(
                 div()
@@ -1855,9 +1878,16 @@ impl Workspace {
 }
 
 impl Render for Workspace {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = cx.global::<Theme>().0;
+        // With nothing focused (welcome screen) or the editor hidden behind the SDK pane, gpui
+        // dispatches menu actions to the window root only, above this view's listeners.
+        let editor_hidden = self.sdk.open && self.editor.as_ref().is_some_and(|e| e.focus_handle(cx).contains_focused(window, cx));
+        if window.focused(cx).is_none() || editor_hidden {
+            window.focus(&self.focus, cx);
+        }
         let root = div()
+            .track_focus(&self.focus)
             .size_full()
             .flex()
             .flex_col()
@@ -1888,10 +1918,22 @@ impl Render for Workspace {
             .on_action(cx.listener(|w, _: &StepInto, _, cx| w.debug_cmd(debugger::Cmd::Step(kiln_debug::StepKind::Into), cx)))
             .on_action(cx.listener(|w, _: &StepOut, _, cx| w.debug_cmd(debugger::Cmd::Step(kiln_debug::StepKind::Out), cx)))
             .on_action(cx.listener(|w, _: &ToggleBreakpoint, _, cx| w.toggle_at_cursor(cx)))
-            .on_action(cx.listener(|w, _: &SdkManager, window, cx| {
-                w.nav_open = true;
-                w.set_nav(Nav::Sdk, window, cx)
+            .on_action(cx.listener(|w, _: &SdkManager, _, cx| w.open_sdk(cx)))
+            .on_action(cx.listener(|_, _: &About, window, cx| {
+                let detail = format!("Version {}\nA low-memory Android IDE for macOS.", env!("CARGO_PKG_VERSION"));
+                drop(window.prompt(gpui::PromptLevel::Info, "Kiln", Some(&detail), &["OK"], cx));
             }))
+            .on_action(cx.listener(|w, _: &Open, window, cx| w.prompt_open(window, cx)))
+            .on_action(cx.listener(|w, _: &CloseWindow, window, cx| {
+                // The window is the app: closing it quits, so it asks about unsaved files first.
+                if w.may_quit(cx) {
+                    window.remove_window();
+                }
+            }))
+            .on_action(cx.listener(|_, _: &Minimize, window, _| window.minimize_window()))
+            .on_action(cx.listener(|_, _: &Zoom, window, _| window.zoom_window()))
+            .on_action(cx.listener(|w, _: &ToggleSidebar, _, cx| w.toggle_sidebar(cx)))
+            .on_action(cx.listener(|w, _: &ToggleRightPanel, window, cx| w.toggle_right(window, cx)))
             .on_action(cx.listener(|w, _: &Quit, _, cx| {
                 if w.may_quit(cx) {
                     cx.quit();
@@ -1919,9 +1961,10 @@ impl Render for Workspace {
                             .flex()
                             .flex_col()
                             .gap(px(10.))
-                            .children(editor)
+                            .map(|d| if self.sdk.open { d.child(self.sdk_manager(&p, cx)) } else { d.children(editor) })
                             .child(self.console(&p, cx)),
-                    ),
+                    )
+                    .when(self.right_open, |d| d.child(self.right_panel(&p, cx))),
             )
             .child(self.footer(&p))
             .children(self.licence_dialog(&p, cx))
@@ -2022,10 +2065,16 @@ fn problem_place(p: &Problem, root: Option<&Path>) -> String {
     format!("{at}: {} [{}]", p.message, p.source)
 }
 
-fn device_label(d: &Device) -> String {
-    match (&d.model, d.api) {
-        (Some(m), Some(api)) => format!("{}, API {api}", m.replace('_', " ")),
-        (Some(m), None) => m.replace('_', " "),
+/// An emulator by its AVD's display name (matched by serial, else by `adb emu avd name`), any
+/// other device by its model; then the API level.
+fn device_label(d: &Device, avds: &[AvdRow]) -> String {
+    let avd = avds
+        .iter()
+        .find(|r| r.serial.as_ref() == Some(&d.serial) || (d.avd.is_some() && d.avd.as_ref() == Some(&r.avd.name)))
+        .map(|r| r.avd.display_name.clone().unwrap_or_else(|| r.avd.name.replace('_', " ")));
+    match (avd.or_else(|| d.model.as_ref().map(|m| m.replace('_', " "))), d.api) {
+        (Some(n), Some(api)) => format!("{n}, API {api}"),
+        (Some(n), None) => n,
         _ => d.serial.clone(),
     }
 }
@@ -2075,6 +2124,29 @@ mod tests {
     use super::*;
     use kiln_android::logcat::Entry;
 
+    #[test]
+    fn device_names() {
+        let dev = |serial: &str, model: Option<&str>, avd: Option<&str>| Device {
+            serial: serial.into(),
+            state: "device".into(),
+            model: model.map(Into::into),
+            api: Some(35),
+            abi: None,
+            avd: avd.map(Into::into),
+        };
+        let row = |name: &str, display: Option<&str>, serial: Option<&str>| AvdRow {
+            avd: kiln_android::emulator::Avd { name: name.into(), display_name: display.map(Into::into), ..Default::default() },
+            serial: serial.map(Into::into),
+            ours: false,
+        };
+        let avds = [row("Test_Phone", Some("Test Phone"), Some("emulator-5556")), row("Other_Tablet", None, None)];
+        let model = Some("sdk_gphone64_arm64");
+        assert_eq!(device_label(&dev("emulator-5556", model, None), &avds), "Test Phone, API 35");
+        assert_eq!(device_label(&dev("emulator-5558", model, Some("Other_Tablet")), &avds), "Other Tablet, API 35");
+        assert_eq!(device_label(&dev("emulator-5560", model, None), &avds), "sdk gphone64 arm64, API 35");
+        assert_eq!(device_label(&dev("R5CT1", None, None), &[]), "R5CT1");
+    }
+
     #[gpui::test]
     fn editor_typing_and_save(cx: &mut gpui::TestAppContext) {
         let dir = std::env::temp_dir().join(format!("kiln-app-ui-{}", std::process::id()));
@@ -2092,6 +2164,46 @@ mod tests {
         cx.simulate_keystrokes("end left left backspace enter cmd-s");
         assert_eq!(std::fs::read_to_string(&file).unwrap(), "val fun a()\n{}\n");
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[gpui::test]
+    fn edit_menu_route(cx: &mut gpui::TestAppContext) {
+        use crate::editor::{Paste, Redo, Undo};
+        let dir = std::env::temp_dir().join(format!("kiln-app-undo-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("B.kt");
+        std::fs::write(&file, "b\n").unwrap();
+        cx.update(|cx| {
+            cx.set_global(Theme(Palette::light()));
+            cx.bind_keys(crate::editor::bindings());
+        });
+        let (ed, cx) = cx.add_window_view(|_, cx| Editor::new(dir.clone(), cx));
+        ed.update_in(cx, |ed, w, cx| ed.open(&file, None, w, cx));
+        cx.run_until_parked();
+        let file = file.clone();
+        let text = |cx: &mut gpui::VisualTestContext| {
+            cx.dispatch_action(crate::editor::Save);
+            std::fs::read_to_string(&file).unwrap()
+        };
+        cx.simulate_input("x");
+        cx.dispatch_action(Undo);
+        assert_eq!(text(cx), "b\n");
+        cx.dispatch_action(Redo);
+        assert_eq!(text(cx), "xb\n");
+        cx.update(|_, cx| cx.write_to_clipboard(gpui::ClipboardItem::new_string("p".into())));
+        cx.dispatch_action(Paste);
+        assert_eq!(text(cx), "xpb\n");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Menu actions reach the workspace with nothing focused (the welcome screen).
+    #[gpui::test]
+    fn menu_actions_without_focus(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| cx.set_global(Theme(Palette::light())));
+        let (w, cx) = cx.add_window_view(|window, cx| Workspace::new(None, Auto::default(), Some(Mock::Ok), None, window, cx));
+        cx.run_until_parked();
+        cx.dispatch_action(ToggleSidebar);
+        assert!(!w.read_with(cx, |w, _| w.nav_open));
     }
 
     #[gpui::test]
