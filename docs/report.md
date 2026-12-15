@@ -747,7 +747,11 @@ Each of these is recorded in `docs/decisions.md`, with the safer default chosen.
 11. **Symbol index and android.jar. Decided by the owner: declarations only.** The index reads
     class files' declaration metadata (names, descriptors, `Signature`), never Code attributes,
     never javap.
-12. **Distribution.** A DMG for other Macs needs a Developer ID Application certificate and a
+12. **Compose previews. Decided by the owner: light previews, after multi-project and G2.** The
+    spec keeps Compose preview after v3; the owner pulled a light form forward: PNGs rendered out
+    of process by `android preview` on save, shown in the right panel, no layoutlib in Kiln.
+    Queued in docs/backlog.md behind a feasibility check.
+13. **Distribution.** A DMG for other Macs needs a Developer ID Application certificate and a
     notary profile to pass Gatekeeper; this Mac has only Apple Development and Distribution.
 
 ## Process hygiene

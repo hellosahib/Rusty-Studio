@@ -6,6 +6,21 @@ wrong or missing and, where known, the way to fix it. Remove an item when its fi
 
 In progress elsewhere, not listed here: many projects open at once, then the G2 measurement.
 
+## Queued (owner-approved), after multi-project and G2
+
+- **Light Compose previews.** Owner (2026-12-15): "Yes, light previews". The spec keeps Compose
+  preview after v3; this pulls a light form forward. On save of a Kotlin file with `@Preview`
+  functions, run the Android CLI's `android --no-metrics preview` out of process and show the
+  PNGs in the right panel: static images only, a picker when a file has several previews, and the
+  last good render with a "stale" or error note when a render fails. The render process runs only
+  while rendering, is in the ledger and is stopped by pid; no resident JVM, no layoutlib inside
+  Kiln.
+  First a feasibility check, reported before building: does `android preview` exist in the
+  installed CLI and what it needs (a build, AGP or Compose versions); whether it works offline on
+  a `kiln new --template compose` project; cold and warm render time and peak memory of its
+  process family; any downloads (anything beyond sample builds goes to the owner first). No
+  decompiling, no javap. If it isn't viable, stop and report the options: no hosted layoutlib.
+
 ## Waiting on the owner
 
 - **Developer ID signing and notarization.** This Mac has only Apple Development and Apple
