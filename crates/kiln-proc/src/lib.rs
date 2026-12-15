@@ -30,6 +30,10 @@ pub enum Kind {
     Emulator,
     Logcat,
     Adb,
+    /// jdtls, kotlin-lsp (kiln-lsp). Stopped with its owner, like every non-persistent kind.
+    LanguageServer,
+    /// Also what a kind written by a newer Kiln reads as, so the ledger stays readable.
+    #[serde(other)]
     Other,
 }
 
@@ -648,6 +652,12 @@ mod tests {
         assert!(sup.entries().is_empty());
         child.kill().unwrap();
         child.wait().unwrap();
+    }
+
+    #[test]
+    fn unknown_kind_reads_as_other() {
+        let k: Vec<Kind> = serde_json::from_str(r#"["LanguageServer","FutureKind"]"#).unwrap();
+        assert_eq!(k, [Kind::LanguageServer, Kind::Other]);
     }
 
     #[test]

@@ -15,8 +15,10 @@ kiln-mcp.workspace = true
 kiln-proc.workspace = true
 kiln-trace.workspace = true
 kiln-debug = { path = "../kiln-debug" }
+kiln-lsp = { path = "../kiln-lsp" }
 anyhow.workspace = true
 libc.workspace = true
+serde_json.workspace = true
 
 [lints]
 workspace = true
