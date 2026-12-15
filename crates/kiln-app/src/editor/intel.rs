@@ -42,11 +42,16 @@ pub fn prefix_len(line: &str, col: usize) -> usize {
     before.iter().rev().take_while(|c| c.is_alphanumeric() || **c == '_').count()
 }
 
-/// LSP items for the typed `prefix`: those whose label starts with it (case-insensitive), in the
-/// server's order.
-pub fn filter(items: &[Item], prefix: &str) -> Vec<Item> {
+/// LSP items for the typed `prefix`: those whose label starts with it (case-insensitive). Names
+/// the file imports come first, then labels with the prefix's own case (`Tex`: `Text` before
+/// kotlin-lsp's `TEXT_SERVICES_MANAGER_SERVICE`), else the server's order.
+pub fn filter(items: &[Item], prefix: &str, imported: &[String]) -> Vec<Item> {
     let p = prefix.to_lowercase();
-    items.iter().filter(|i| i.label.to_lowercase().starts_with(&p)).cloned().collect()
+    let mut out: Vec<Item> = items.iter().filter(|i| i.label.to_lowercase().starts_with(&p)).cloned().collect();
+    let simple = |i: &String| i.rsplit('.').next().unwrap_or(i).to_string();
+    let imported: Vec<String> = imported.iter().map(simple).collect();
+    out.sort_by_key(|i| (!imported.contains(&i.label), !i.label.starts_with(prefix)));
+    out
 }
 
 /// An LSP item for the popup. Overloads differ only in their parameters, so the label gets
@@ -430,7 +435,7 @@ impl Editor {
         let items = match self.from_index {
             true if n == 0 => Vec::new(),
             true => self.lsp_items.clone(),
-            false => filter(&self.lsp_items, &prefix),
+            false => filter(&self.lsp_items, &prefix, &imports(&b.rope)),
         };
         self.completion = (!items.is_empty()).then_some((Completion { replace: n, items }, 0));
     }
@@ -833,8 +838,12 @@ mod tests {
         let src = "package p\n\nimport androidx.compose.material3.Text\nimport a.b.*\nimport x.Y as Z\nimport static j.M.f;\nfun f() { val important = 1 }\n";
         assert_eq!(imports(&ropey::Rope::from_str(src)), ["androidx.compose.material3.Text", "a.b.*", "x.Y", "j.M.f"]);
         let it = |l: &str| Item { label: l.into(), insert: l.into(), ..Default::default() };
-        let got: Vec<String> = filter(&[it("greet"), it("Green"), it("toString")], "gre").into_iter().map(|i| i.label).collect();
+        let got: Vec<String> = filter(&[it("greet"), it("Green"), it("toString")], "gre", &[]).into_iter().map(|i| i.label).collect();
         assert_eq!(got, ["greet", "Green"]);
+        // kotlin-lsp's order for `Tex` in an Activity: Context constants first.
+        let server = [it("TEXT_SERVICES_MANAGER_SERVICE"), it("TextButton"), it("Text"), it("TextRange")];
+        let got: Vec<String> = filter(&server, "Tex", &["androidx.compose.material3.Text".into()]).into_iter().map(|i| i.label).collect();
+        assert_eq!(got, ["Text", "TextButton", "TextRange", "TEXT_SERVICES_MANAGER_SERVICE"]);
         let d = |a: (u32, u32), b: (u32, u32)| Diagnostic {
             range: Range { start: Pos { line: a.0, character: a.1 }, end: Pos { line: b.0, character: b.1 } },
             severity: Some(1),
