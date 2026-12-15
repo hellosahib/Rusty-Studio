@@ -66,6 +66,12 @@ holds the open items in detail.
 - Index: Java definition agreement is unmeasured (needs jdtls); G5 agreement was measured on
   fixtures plus three written files, not a large app.
 
+## Many projects
+
+- Logcat processes can't be attributed to a window: ledger entries carry no project. Add an
+  optional project tag to kiln-proc's ledger entries so each window's memory chip can count its
+  own logcat.
+
 ## Running Devices
 
 - Drag moves go one `sendMouse` at a time, each waiting for its reply. If a round trip ever

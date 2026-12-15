@@ -56,19 +56,14 @@ G2 not yet run cleanly (early figures in report "G2, early").
 - **Phase 1** (kotlin-lsp matrix: one server with 1, 2 and 5 folders against 2 servers; isolation;
   removing a folder; a broken import; swap time against a warm restart). Owner rule: "go with the
   shared server if the numbers hold", else a live cap (focused project plus one more, LRU).
-  State: measured by the agent (probe `crates/kiln-lsp/examples/multiroot.rs` in the worktree,
-  fixtures ha, hb, mc, nd, he), **not yet in report.md or decisions.md**; the agent has been asked
-  to record it as D12 on its branch (D11 is the rename). Read from its log, provisional:
-  - One kotlin-lsp, folders added one by one: footprint 695 MB with one folder, 731 MB with five
-    (RSS 565–1,076 MB, varying with GC). Removing four folders freed nothing (764 MB).
-  - Completion was isolated per folder. Go-to-definition worked only in the first folder; every
-    folder added later answered none. Folders given at `initialize` all resolved (5 folders:
-    the first at 4.7 s, the last at 34.1 s).
-  - Not yet seen: two separate servers side by side, a broken import, swap against restart.
-  - The agent then built the fallback, a live cap on window focus (`97c599e`, untested), before
-    recording a verdict. Whether the shared server "holds" (it does on memory, not on definition
-    for added folders unless the server restarts with all folders) is for the owner.
-  A new agent reruns the missing cells rather than guessing the verdict.
+  State: **measured in full** on the branch (`075dc3f`: report.md section and D12 "awaiting the
+  owner", no verdict). In short: kotlin-lsp ignores folders added after initialize, so a shared
+  server must restart with every folder whenever a project opens (19–41 s re-import); with
+  folders given at initialize it isolates projects and costs about 30–50 MB footprint per extra
+  folder (1 folder 580 MB, 2 folders 610 MB, 5 folders 772 MB), against 581 + 730 MB for two
+  servers. A broken import stays in its own folder. A one-project restart is 1.1 s warm.
+- **Owner, 2026-12-15:** "Wait for the full measurements, then decide." The matrix is now
+  complete and with the owner. The cap (`97c599e`) is not merged until the owner rules.
 - **Phase 2** (windows per project, routing, per-window child shutdown; see the brief): code in
   progress in the worktree. Agents commit WIP checkpoints to their branch at each sub-step from
   2026-12-15 on; before that, nothing was committed.
@@ -77,11 +72,10 @@ G2 not yet run cleanly (early figures in report "G2, early").
   edits: expect conflicts there at merge (keep both sides: the screen-bounds fix and test, the
   `pointed` mock field, and the branch's per-window code). The agent does not rebase; the lead
   merges.
-- **Owner, 2026-12-15:** "Wait for the full measurements, then decide." The agent runs the missing
-  cells next, ahead of more phase 2 work, and records them as D12 "awaiting the owner" with no
-  verdict. The cap (`97c599e`) is not merged until the owner rules.
-- **Next step (lead):** take the full matrix to the owner for the shared-or-cap call. When the
-  agent reports: review the diff, merge into main, resolve the conflicts above, then the
+- **Merge note:** main renamed user-visible "Kiln" to "Rusty Studio" and the CLI to `rusty`
+  (D11, `3217a4a`, `b96ee07`, `7bea12e`); at merge, grep the branch's new strings for "Kiln" and
+  `kiln <command>`.
+- **Next step (lead):** the owner's shared-or-cap call. When the agent reports: review the diff, merge into main, resolve the conflicts above, then the
   after-merge steps in AGENTS.md; rebuild Rusty Studio.app, ask the visual-check session to look at
   multi-window, and add the Compose-previews decision as the next free D-number (D13).
 
@@ -112,8 +106,8 @@ G2 not yet run cleanly (early figures in report "G2, early").
 - Android Studio and its daemons (the visual-check session uses Studio for G2).
 
 **Last good commit** means the newest main commit whose full checks passed (workspace tests,
-clippy, Rusty Studio.app build). Docs-only commits on top of it don't change that. Now: `6e9b01c`; main
-is ahead of it by docs only.
+clippy, Rusty Studio.app build). Docs-only commits on top of it don't change that. Now: `7bea12e` (the Rusty Studio and `rusty`
+rename).
 
 ## Pending, in order
 
