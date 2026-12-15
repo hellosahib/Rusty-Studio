@@ -2617,7 +2617,7 @@ pub fn human(bytes: u64) -> String {
 }
 
 /// Local wall-clock time `HH:MM:SS.mmm` for a logcat epoch.
-fn clock(epoch_ms: u64) -> String {
+pub(crate) fn clock(epoch_ms: u64) -> String {
     let secs = (epoch_ms / 1000) as libc::time_t;
     let ms = epoch_ms % 1000;
     // SAFETY: localtime_r only writes into the tm we pass.

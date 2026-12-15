@@ -39,8 +39,10 @@ pub fn out_dir(root: &Path) -> PathBuf {
 }
 
 /// `android --no-metrics preview render --daemon --format=json -o <out> --fqn=<fqn>
-/// :<module>[@<variant>] -- -Dorg.gradle.java.home=<jdk>`. The JDK is Rusty Studio's, so the build
-/// runs on its Gradle daemon instead of starting a second one under the CLI's own JDK. `--daemon`
+/// :<module>[@<variant>] -- -Dorg.gradle.java.home=<jdk> -Dorg.gradle.daemon.idletimeout=900000`.
+/// The JDK is Rusty Studio's, so the build runs on its Gradle daemon instead of starting a second
+/// one under the CLI's own JDK; a daemon it starts and a quit leaves behind stops after 15 idle
+/// minutes like a build's, not Gradle's 3 hours. `--daemon`
 /// keeps the renderer between renders (an edit renders in about 1.7 s instead of 4); the app
 /// stops it by pid once renders stop, so it lives only while the user is editing.
 pub fn job(root: &Path, cli: &Path, java_home: &Path, fqn: &str, module: &str, variant: Option<&str>) -> Job {
@@ -60,6 +62,7 @@ pub fn job(root: &Path, cli: &Path, java_home: &Path, fqn: &str, module: &str, v
         target,
         "--".into(),
         format!("-Dorg.gradle.java.home={}", java_home.display()),
+        format!("-Dorg.gradle.daemon.idletimeout={}", crate::build::DAEMON_IDLE_MS),
     ];
     Job { cli: cli.to_path_buf(), args: args.into(), root: root.to_path_buf() }
 }
@@ -280,7 +283,7 @@ mod tests {
         let j = job(Path::new("/p"), Path::new("/bin/android"), Path::new("/jdk 21"), "a.BKt.P", ":app", Some("debug"));
         assert_eq!(
             j.line(),
-            "/bin/android --no-metrics preview render --daemon --format=json -o /p/.kiln/previews --fqn=a.BKt.P :app@debug -- '-Dorg.gradle.java.home=/jdk 21'"
+            "/bin/android --no-metrics preview render --daemon --format=json -o /p/.kiln/previews --fqn=a.BKt.P :app@debug -- '-Dorg.gradle.java.home=/jdk 21' -Dorg.gradle.daemon.idletimeout=900000"
         );
         assert!(job(Path::new("/p"), Path::new("a"), Path::new("/j"), "f", ":lib", None).args.contains(&":lib".to_string()));
     }

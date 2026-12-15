@@ -14,9 +14,10 @@ holds the open items in detail.
 - Seen on screen (review session): tabs, render on opening, picker (one `--fqn`), banner above
   the old image during an update (e2309f1), the cached image with no render on switching back
   to an unchanged file, a stale image with the compiler error, "No previews in this file",
-  close stopping every child, no command text. Not seen: the "Download renderer" button,
-  Running Devices frames under the new tabs (no device), and the renderer kept and released
-  (62077d1).
+  close stopping every child, no command text. Seen (bff2080): the Light/Dark toggle on
+  a `@PreviewLightDark` file (Light first, Dark shows the dark image, the choice stays across
+  files) and none on a plain `@Preview`. Not seen: the "Download renderer" button, Running
+  Devices frames under the new tabs (no device).
 - A later render can start a second Gradle daemon instead of reusing the first; only the first
   becomes the project's daemon, the second stays in the ledger to Gradle's 3-hour idle stop.
 - A Kotlin daemon started by a reused Gradle daemon is not the CLI's descendant, so it is not
@@ -34,11 +35,16 @@ holds the open items in detail.
   against about 4.0 s from the command line (3.3 s with nothing changed: 1.1 s Gradle, about 2.2 s
   the CLI's and a fresh renderer's JVM start). Likely kotlin-lsp re-analysing the saved file at
   the same moment; unmeasured. A short delay after the save may help. Renders now keep the
-  renderer (`--daemon`); the last window to let go stops it by pid (D13). Not yet checked live:
-  that the real renderer is a descendant of the CLI while it runs (if it double-forks, it is
-  never adopted and lives to its own 10-minute idle stop), and whether it is per machine or
-  per project. If the renderer stays in the CLI's process group, cancelling the render that
-  started it stops it under another window too.
+  renderer (`--daemon`); the last window to let go stops it by pid (D13). Seen live (bff2080): the
+  renderer is a direct child of the CLI, in its process group (adopted; after the CLI exits its
+  parent is launchd and the group stays), and one renderer serves every project on the machine.
+  Edits rendered in 2.5–2.6 s warm; it stopped 60 s after the last render, at once on hiding the
+  tab, and stayed while another window still held it. Open: because it is in the CLI's group,
+  cancelling (window close, project switch) the render that started it stops it under another
+  window too; the two-window case where the first window's 60 s timer fires while the second
+  still holds it is not proven on screen (the stop log line now carries a time).
+- Previews now pass the 15-minute daemon idle timeout builds use: a quit leaves the daemons a
+  render started (Gradle 1,182 MB and Kotlin 405 MB seen), and they lived to Gradle's 3 hours.
 - Previewing started a Gradle daemon (1,280 MB) and a Kotlin compile daemon (1,045 MB), both
   stopped with the project; count them in the memory work.
 
@@ -61,6 +67,9 @@ holds the open items in detail.
 
 ## Editor
 
+- No completion while typing in a string or comment (a864746): seen on screen that typing in a
+  string opens none; typing in code still completing was not seen (the screen locked). While a
+  string's closing quote is not typed yet, the parser may not see a string.
 - A click maps x to a column with one fixed character width: wrong after a tab or a
   double-width character. No horizontal scroll for long lines.
 - Git gutter compares the saved file with HEAD; compare the buffer with the HEAD blob on edit.

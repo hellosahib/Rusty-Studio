@@ -71,7 +71,7 @@ fn renders_one_preview() {
     assert!(png.exists());
     assert_eq!(preview::latest_png(&preview::out_dir(&f.root), "com.example.MainKt.GreetingPreview"), Some(png));
     let want = format!(
-        "{} android --no-metrics preview render --daemon --format=json -o {}/.kiln/previews --fqn=com.example.MainKt.GreetingPreview :app@debug -- -Dorg.gradle.java.home=/fake/jdk\n",
+        "{} android --no-metrics preview render --daemon --format=json -o {}/.kiln/previews --fqn=com.example.MainKt.GreetingPreview :app@debug -- -Dorg.gradle.java.home=/fake/jdk -Dorg.gradle.daemon.idletimeout=900000\n",
         f.root.display(),
         f.root.display()
     );

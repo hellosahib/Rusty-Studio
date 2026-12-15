@@ -464,7 +464,8 @@ impl Services {
         let Some(ctx) = self.ctx.clone() else { return };
         thread::spawn(move || {
             for pid in kiln_android::preview::let_go(&ctx.sup) {
-                eprintln!("kiln-app: preview renderer stopped (pid {pid})");
+                let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64);
+                eprintln!("kiln-app: preview renderer stopped (pid {pid}) at {}", crate::workspace::clock(now));
             }
         });
     }
