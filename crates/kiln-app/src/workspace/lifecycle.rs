@@ -432,7 +432,7 @@ mod tests {
             h.read_with(cx, |w, cx| w.editor.as_ref().and_then(|e| e.read(cx).lsp.as_ref()?.pid(kiln_lsp::servers::Server::KotlinLsp))).unwrap()
         };
         // The pump (50 ms) feeds each window's server events in.
-        let mut wait = |cx: &mut gpui::TestAppContext, f: &dyn Fn(&mut gpui::TestAppContext) -> bool| {
+        let wait = |cx: &mut gpui::TestAppContext, f: &dyn Fn(&mut gpui::TestAppContext) -> bool| {
             for _ in 0..400 {
                 if f(cx) {
                     return;
