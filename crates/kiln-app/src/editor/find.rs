@@ -225,6 +225,8 @@ impl Editor {
             return self.find_step(false, cx);
         }
         let n = reps.len();
+        // Offsets are for the whole file: run once, not at each cursor.
+        self.collapse();
         self.edit(cx, |b| {
             replace(b, &reps);
             if n == 1 {
@@ -371,7 +373,7 @@ mod tests {
         cx.run_until_parked();
         assert_eq!(state(&ed, cx).1, [(0, 3)]);
         assert_eq!(ed.read_with(cx, |ed, _| ed.find.as_ref().unwrap().matches.len()), 3);
-        cx.simulate_keystrokes("left delete tab backspace cmd-z cmd-a alt-shift-down cmd-d");
+        cx.simulate_keystrokes("left delete tab cmd-z cmd-a alt-shift-down cmd-d");
         cx.run_until_parked();
         assert_eq!(state(&ed, cx), ("foo bar foo\nfoo\n".into(), vec![(0, 3)]));
         assert_eq!(ed.read_with(cx, |ed, cx| ed.find.as_ref().unwrap().query.read(cx).text.clone()), "foo");
@@ -385,6 +387,28 @@ mod tests {
         cx.simulate_input("X");
         assert_eq!(state(&ed, cx).0, "foo bar foo\nX\n");
         assert!(!ed.read_with(cx, |ed, _| ed.find.as_ref().unwrap().open));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Replace All with extra cursors still replaces each match once, as one undo step.
+    #[gpui::test]
+    fn replace_all_with_cursors(cx: &mut gpui::TestAppContext) {
+        let (ed, cx, dir) = window("replall", "ab ab\nab\n", cx);
+        cx.simulate_keystrokes("cmd-f");
+        cx.simulate_input("ab");
+        cx.run_until_parked();
+        ed.update(cx, |ed, cx| {
+            ed.find.as_ref().unwrap().with.update(cx, |w, cx| w.set("xyz", cx));
+            ed.cursors(cx, |b| {
+                b.add_vertical(true);
+                b.select_next();
+            });
+            assert_eq!(ed.buf().unwrap().sels().len(), 3);
+            ed.replace_matches(true, cx);
+        });
+        assert_eq!(state(&ed, cx).0, "xyz xyz\nxyz\n");
+        cx.simulate_keystrokes("escape cmd-z");
+        assert_eq!(state(&ed, cx).0, "ab ab\nab\n");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

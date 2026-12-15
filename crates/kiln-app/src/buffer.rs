@@ -1,5 +1,6 @@
 //! A text buffer with a primary cursor (and optional selection) plus extra cursors. Positions
-//! are char indices. Every text change goes through [`Buffer::splice`], which logs it for undo.
+//! are char indices. Every edit goes through [`Buffer::splice`], which logs it for undo; only
+//! undo and redo themselves replay logged edits directly.
 
 mod cursors;
 pub mod undo;

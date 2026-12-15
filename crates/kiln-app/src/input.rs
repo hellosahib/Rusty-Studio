@@ -139,6 +139,8 @@ impl EntityInputHandler for LineInput {
     fn unmark_text(&mut self, _: &mut Window, _: &mut Context<Self>) {}
 
     fn replace_text_in_range(&mut self, r: Option<Range<usize>>, text: &str, _: &mut Window, cx: &mut Context<Self>) {
+        // One line: Tab and line breaks typed here are dropped.
+        let text = &text.replace(['\t', '\r', '\n'], "");
         let end = self.utf16_len();
         let r = r.unwrap_or(end..end);
         let (s, e) = (self.byte(r.start), self.byte(r.end));
