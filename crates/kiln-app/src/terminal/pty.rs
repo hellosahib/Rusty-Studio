@@ -11,7 +11,7 @@ use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::{Command, Stdio};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
 use std::time::Duration;
 
@@ -36,6 +36,9 @@ pub fn login_shell(vars: &[(String, String)], root: &Path, mut cmd: impl FnMut(&
 pub struct Session {
     pub pid: u32,
     master: File,
+    /// Input for the writer thread: a write to the PTY blocks while the program doesn't read,
+    /// and must never block the UI thread.
+    input: mpsc::Sender<Vec<u8>>,
     /// Taken by the stop, so it runs once.
     sup: Option<Arc<Supervisor>>,
 }
@@ -69,6 +72,16 @@ impl Session {
         }
         let mut reader = master.try_clone()?;
         let mut writer = master.try_clone()?;
+        let (input, rx) = mpsc::channel::<Vec<u8>>();
+        // Ends when the session and the reader have dropped their senders, or the PTY is gone.
+        thread::Builder::new().name("terminal-input".into()).spawn(move || {
+            for bytes in rx {
+                if writer.write_all(&bytes).is_err() {
+                    break;
+                }
+            }
+        })?;
+        let replies_tx = input.clone();
         let sup2 = sup.clone();
         thread::Builder::new().name("terminal".into()).spawn(move || {
             let mut buf = vec![0u8; 64 * 1024];
@@ -82,7 +95,7 @@ impl Session {
                             std::mem::take(&mut t.grid.replies)
                         };
                         if !replies.is_empty() {
-                            let _ = writer.write_all(&replies);
+                            let _ = replies_tx.send(replies);
                         }
                         wake();
                     }
@@ -109,11 +122,11 @@ impl Session {
             drop(t);
             wake();
         })?;
-        Ok(Session { pid, master, sup: Some(sup) })
+        Ok(Session { pid, master, input, sup: Some(sup) })
     }
 
     pub fn write(&self, bytes: &[u8]) {
-        let _ = (&self.master).write_all(bytes);
+        let _ = self.input.send(bytes.to_vec());
     }
 
     /// Stop the shell now, on this thread: quit, where a thread could be cut short by exit.
@@ -217,6 +230,28 @@ mod tests {
         }
         let t = term.lock().unwrap();
         assert!(t.grid.screen_text().iter().any(|l| l == "30 100"), "{:?}", t.grid.screen_text());
+    }
+
+    /// A big paste into a program that doesn't read stdin must not block the caller (the UI
+    /// thread); dropping the session stops the shell and empties the ledger.
+    #[test]
+    fn write_never_blocks_and_drop_stops() {
+        let term = Arc::new(Mutex::new(Term::new(40, 5, 100)));
+        let sup = sup("drop");
+        let mut cmd = Command::new("/bin/sh");
+        cmd.args(["-c", "sleep 30"]);
+        let s = Session::start(cmd, 40, 5, term, sup.clone(), || {}).unwrap();
+        let pid = s.pid;
+        let t0 = Instant::now();
+        s.write(&b"0123456789abcdef\n".repeat(1024));
+        assert!(t0.elapsed() < Duration::from_millis(500), "write blocked for {:?}", t0.elapsed());
+        assert_eq!(sup.entries().iter().map(|e| e.pid).collect::<Vec<_>>(), [pid]);
+        drop(s);
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while kiln_proc::start_time(pid).is_some() || !sup.entries().is_empty() {
+            assert!(Instant::now() < deadline, "shell still running after the drop");
+            thread::sleep(Duration::from_millis(20));
+        }
     }
 
     #[test]

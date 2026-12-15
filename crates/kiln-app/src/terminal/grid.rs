@@ -68,6 +68,8 @@ pub struct Grid {
     primary: Option<(Vec<Row>, Saved)>,
     saved: Saved,
     auto_wrap: bool,
+    /// G0 is DEC Special Graphics (`ESC ( 0`): letters draw boxes (htop, mc, dialog).
+    line_drawing: bool,
     pub app_cursor: bool,
     pub bracketed_paste: bool,
     pub cursor_visible: bool,
@@ -94,6 +96,7 @@ impl Grid {
             primary: None,
             saved: Saved::default(),
             auto_wrap: true,
+            line_drawing: false,
             app_cursor: false,
             bracketed_paste: false,
             cursor_visible: true,
@@ -341,6 +344,15 @@ impl Grid {
     }
 }
 
+/// DEC Special Graphics for `` ` `` to `~`; other characters pass through.
+fn dec_graphics(c: char) -> char {
+    const MAP: &str = "◆▒␉␌␍␊°±␤␋┘┐┌└┼⎺⎻─⎼⎽├┤┴┬│≤≥π≠£·";
+    match c {
+        '`'..='~' => MAP.chars().nth(c as usize - '`' as usize).unwrap_or(c),
+        _ => c,
+    }
+}
+
 /// Columns `from..to` of a row as text: spacers skipped, trailing blanks trimmed.
 pub fn line_text(cells: &[Cell], from: usize, to: usize) -> String {
     let to = to.min(cells.len());
@@ -350,6 +362,7 @@ pub fn line_text(cells: &[Cell], from: usize, to: usize) -> String {
 
 impl Perform for Grid {
     fn print(&mut self, c: char) {
+        let c = if self.line_drawing { dec_graphics(c) } else { c };
         let w = match c.width() {
             Some(w @ 1..=2) => w,
             // ponytail: combining marks and zero-width joiners are dropped; a grapheme-aware
@@ -517,6 +530,8 @@ impl Perform for Grid {
                 self.linefeed();
             }
             (b'M', []) => self.reverse_index(),
+            (b'0', [b'(']) => self.line_drawing = true,
+            (b'B', [b'(']) => self.line_drawing = false,
             (b'c', []) => {
                 let (cols, rows, cap) = (self.cols, self.rows, self.cap);
                 let sb = std::mem::take(&mut self.scrollback);
@@ -598,6 +613,12 @@ mod tests {
         assert_eq!(l[3].fg, Color::Rgb(7, 8, 9));
         assert_eq!((l[4].fg, l[4].bg, l[4].flags), (Color::Idx(12), Color::Idx(11), INVERSE));
         assert_eq!(l[5], Cell { c: 'f', ..Cell::default() });
+    }
+
+    #[test]
+    fn line_drawing_charset() {
+        let g = term(10, 1, "\x1b(0lqk\x1b(Bx");
+        assert_eq!(g.screen_text(), ["┌─┐x"]);
     }
 
     #[test]

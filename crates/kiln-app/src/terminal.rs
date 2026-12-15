@@ -152,7 +152,8 @@ fn ansi(p: &Palette, i: u8) -> Hsla {
         12 => p.ty,
         13 => p.cnst,
         14 => p.ty,
-        _ => p.text,
+        // Bright white: the editor's white in light themes, so black-on-white stays readable.
+        _ => if p.dark { p.text } else { p.editor },
     }
 }
 
