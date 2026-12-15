@@ -178,6 +178,21 @@ xcrun notarytool store-credentials kiln-notary      # once: Apple ID, team, app-
 KILN_SIGN_ID="Developer ID Application: <name> (<team>)" KILN_NOTARY_PROFILE=kiln-notary scripts/dmg.sh
 ```
 
+### Releases on GitHub
+
+`.github/workflows/release.yml` builds the DMG on an Apple-silicon runner whenever a `v*` tag is
+pushed or a release is published, and attaches it (with a `.sha256`) to that tag's release,
+creating the release if there is none. The run's artifacts hold it too.
+
+```sh
+git tag v0.1.0 && git push origin v0.1.0
+```
+
+Without secrets the DMG is signed ad hoc (the Gatekeeper steps above apply). To ship it signed and
+notarized, add these repository secrets: `MACOS_CERT_P12` (base64 of the Developer ID Application
+certificate exported as .p12), `MACOS_CERT_PASSWORD`, and for notarization `APPLE_ID`,
+`APPLE_TEAM_ID` and `APPLE_APP_PASSWORD` (an app-specific password).
+
 ## Agents (MCP)
 
 ```sh

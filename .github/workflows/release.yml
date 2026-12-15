@@ -1,0 +1,97 @@
+# Builds Kiln.app into a DMG whenever a tag (v*) is pushed or a release is published, and attaches
+# the DMG to the tag's GitHub release (created if missing) and to the run as an artifact.
+#
+# Signing is optional. Without the secrets below the DMG is signed ad hoc: it installs on other
+# Apple-silicon Macs, but Gatekeeper asks once (right-click Kiln > Open, or System Settings >
+# Privacy & Security > Open Anyway). With them it is Developer ID signed, notarized and stapled.
+#   MACOS_CERT_P12         base64 of a "Developer ID Application" certificate exported as .p12
+#   MACOS_CERT_PASSWORD    the .p12's password
+#   APPLE_ID, APPLE_TEAM_ID, APPLE_APP_PASSWORD   for notarytool (app-specific password)
+name: Release DMG
+
+on:
+  push:
+    tags: ["v*"]
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.event.release.tag_name || github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  dmg:
+    runs-on: macos-15 # Apple silicon; Kiln is arm64-only
+    env:
+      TAG: ${{ github.event.release.tag_name || github.ref_name }}
+      HAS_CERT: ${{ secrets.MACOS_CERT_P12 != '' }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Rust toolchain
+        run: rustup toolchain install stable --profile minimal && rustup default stable
+
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target-dist
+          key: dist-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+
+      - name: Import Developer ID certificate
+        if: env.HAS_CERT == 'true'
+        env:
+          MACOS_CERT_P12: ${{ secrets.MACOS_CERT_P12 }}
+          MACOS_CERT_PASSWORD: ${{ secrets.MACOS_CERT_PASSWORD }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
+        run: |
+          KC="$RUNNER_TEMP/kiln.keychain-db"
+          KC_PASS=$(uuidgen)
+          echo "$MACOS_CERT_P12" | base64 --decode > "$RUNNER_TEMP/cert.p12"
+          security create-keychain -p "$KC_PASS" "$KC"
+          security set-keychain-settings -lut 3600 "$KC"
+          security unlock-keychain -p "$KC_PASS" "$KC"
+          security import "$RUNNER_TEMP/cert.p12" -k "$KC" -P "$MACOS_CERT_PASSWORD" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$KC_PASS" "$KC" >/dev/null
+          security list-keychains -d user -s "$KC" $(security list-keychains -d user | tr -d '"')
+          security default-keychain -s "$KC"
+          rm "$RUNNER_TEMP/cert.p12"
+          ID=$(security find-identity -v -p codesigning "$KC" | sed -n 's/.*"\(Developer ID Application:.*\)"/\1/p' | head -1)
+          test -n "$ID" || { echo "no Developer ID Application identity in MACOS_CERT_P12"; exit 1; }
+          echo "KILN_SIGN_ID=$ID" >> "$GITHUB_ENV"
+          if [ -n "$APPLE_ID" ] && [ -n "$APPLE_TEAM_ID" ] && [ -n "$APPLE_APP_PASSWORD" ]; then
+            xcrun notarytool store-credentials kiln-notary --apple-id "$APPLE_ID" \
+              --team-id "$APPLE_TEAM_ID" --password "$APPLE_APP_PASSWORD" --keychain "$KC"
+            echo "KILN_NOTARY_PROFILE=kiln-notary" >> "$GITHUB_ENV"
+          fi
+
+      - name: Build DMG
+        run: |
+          DMG=$(scripts/dmg.sh | tail -1)
+          echo "DMG=$DMG" >> "$GITHUB_ENV"
+          ls -l "$DMG"
+          shasum -a 256 "$DMG" | tee "$DMG.sha256"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: kiln-dmg
+          path: |
+            ${{ env.DMG }}
+            ${{ env.DMG }}.sha256
+
+      - name: Attach to the release
+        if: github.event_name != 'workflow_dispatch'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            gh release create "$TAG" --verify-tag --generate-notes --title "Kiln $TAG"
+          fi
+          gh release upload "$TAG" "$DMG" "$DMG.sha256" --clobber
