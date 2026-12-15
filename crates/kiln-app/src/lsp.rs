@@ -147,7 +147,8 @@ pub struct Lsp {
     pub idle: Duration,
     /// kotlin-lsp's -Xmx (settings.json `kotlin_lsp_heap_mb`), read when it starts.
     pub kotlin_heap_mb: u32,
-    /// The window is in the background: servers stop after [`BACKGROUND_IDLE`].
+    /// The window is in the background: no server starts, and running ones stop after
+    /// [`BACKGROUND_IDLE`] unused.
     pub background: bool,
 }
 
@@ -304,6 +305,11 @@ impl Lsp {
                 Some(State::Missing(_) | State::Failed(_)) => wanted,
                 _ => wanted || edited,
             };
+            if retry && !self.running(server) && self.background {
+                // D12: only the focused window starts servers; this one waits for its focus.
+                self.wanted.insert(b.path.clone());
+                continue;
+            }
             if !retry || (!self.running(server) && !self.start(server, &b.path)) {
                 continue;
             }
@@ -862,6 +868,29 @@ mod tests {
         let item = |label: &str, insert: &str| kiln_lsp::CompletionItem { label: label.into(), insert_text: insert.into(), kind: None, detail: None };
         assert_eq!(insert_of(&item("ASSERT", "")), "ASSERT", "kotlin-lsp's empty edit");
         assert_eq!(insert_of(&item("run() : void", "run()")), "run()");
+    }
+
+    /// A background window's wanted file waits: its server starts once the window is focused.
+    #[test]
+    fn background_windows_start_no_server() {
+        let dir = std::env::temp_dir().join(format!("kiln-app-lsp-bg-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("A.kt");
+        std::fs::write(dir.join("script.json"), json!({"steps": [{"on": "initialize", "reply": {"capabilities": {}}}, {"on": "shutdown", "reply": null}]}).to_string()).unwrap();
+        let (tx, _rx) = channel();
+        let mut lsp = Lsp::new(tx);
+        lsp.configure(&dir, fake_spec(app(), dir.join("script.json")));
+        let mut b = Buffer::from_str(&file, "val x = 1\n");
+        lsp.background = true;
+        lsp.want(&file);
+        lsp.sync(std::iter::once(&mut b));
+        lsp.sync(std::iter::once(&mut b));
+        assert_eq!(lsp.state(Server::KotlinLsp), None);
+        lsp.background = false;
+        lsp.sync(std::iter::once(&mut b));
+        assert_eq!(lsp.state(Server::KotlinLsp), Some(&State::Starting), "still wanted");
+        lsp.shutdown();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// With the fake server: a passive open starts nothing and an explicit one does;

@@ -140,7 +140,7 @@ impl Workspace {
                 let tab = ed.active_path().map(Path::to_path_buf);
                 if let Some(l) = &mut ed.lsp {
                     l.background = !active;
-                    if active && !l.live() && let Some(p) = tab {
+                    if active && let Some(p) = tab.filter(|_| !l.live()) {
                         l.want(&p);
                     }
                 }

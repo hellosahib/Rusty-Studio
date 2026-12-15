@@ -963,6 +963,8 @@ impl Workspace {
                         lsp.configure(&root, crate::lsp::real_spec(root.clone(), (o.ctx.env.java_home.clone(), o.ctx.env.java_version)));
                         lsp.model = self.model.clone();
                         lsp.apply_settings(cx.global::<crate::settings::Settings>());
+                        // Restored and handed-off windows open behind the focused one: no servers yet.
+                        lsp.background = !window.is_window_active();
                         if let Some(p) = self.restored_tab.take() {
                             lsp.restored(&p);
                         }
