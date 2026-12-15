@@ -38,7 +38,7 @@ impl Handler for AppHandler {
         if !path.is_dir() {
             return Err(format!("{} is not a folder", path.display()));
         }
-        kiln_android::project::open(path).map_err(|e| format!("{} isn't a Gradle project: {e}", path.display()))?;
+        kiln_android::project::open(path).map_err(|e| e.to_string())?;
         self.open.lock().unwrap_or_else(|e| e.into_inner()).push(path.to_path_buf());
         Ok(())
     }

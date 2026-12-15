@@ -154,14 +154,14 @@ fn table() -> Vec<(&'static str, String, Value, Hints)> {
             format!("The on-screen view hierarchy: clickable or text nodes only, {{id, text, bounds [x1,y1,x2,y2], clickable}}, at most 300. text falls back to the content description. {UNTRUSTED}"),
             obj(json!({"serial": serial}), &[]), RO),
         ("tap",
-            format!("Tap the screen at (x, y). {PIXELS} Needs approval in Kiln (headless `kiln mcp`: --allow-device-input)."),
+            format!("Tap the screen at (x, y). {PIXELS} Needs `kiln mcp --allow-device-input`, and in the Kiln app the user approves each call."),
             obj(json!({"serial": serial, "x": coord, "y": coord}), &["x", "y"]), DESTRUCTIVE),
         ("swipe",
-            format!("Swipe from (x1, y1) to (x2, y2) over duration_ms (default 300). {PIXELS} Needs approval in Kiln (headless `kiln mcp`: --allow-device-input)."),
+            format!("Swipe from (x1, y1) to (x2, y2) over duration_ms (default 300). {PIXELS} Needs `kiln mcp --allow-device-input`, and in the Kiln app the user approves each call."),
             obj(json!({"serial": serial, "x1": coord, "y1": coord, "x2": coord, "y2": coord,
                 "duration_ms": {"type": "integer", "minimum": 0, "maximum": SWIPE_MAX_MS}}), &["x1", "y1", "x2", "y2"]), DESTRUCTIVE),
         ("type_text",
-            format!("Type text into the focused field (adb input text). At most {TYPE_TEXT_MAX} characters. Needs approval in Kiln (headless `kiln mcp`: --allow-device-input)."),
+            format!("Type text into the focused field (adb input text). At most {TYPE_TEXT_MAX} characters. Needs `kiln mcp --allow-device-input`, and in the Kiln app the user approves each call."),
             obj(json!({"serial": serial, "text": {"type": "string", "minLength": 1, "maxLength": TYPE_TEXT_MAX}}), &["text"]), DESTRUCTIVE),
         ("sync_project",
             format!("Refresh the project model from Gradle: modules, their kind and variants. {RUNS_GRADLE} {UNTRUSTED}"),
@@ -519,18 +519,18 @@ pub fn gate(name: &str, allow: Allow, built: bool) -> Result<(), String> {
     match name {
         "tap" | "swipe" | "type_text" if !allow.device_input => {
             return Err(format!(
-                "{name} drives the device's UI, so it needs your approval in the Kiln app. \
-                 Without the app, restart the server with `kiln mcp --allow-device-input`."
+                "{name} drives the device's UI, so it is refused: start the server as \
+                 `kiln mcp --allow-device-input` to allow it (with the Kiln app running, you are then also asked each time)."
             ));
         }
         "run_gradle_task" if !allow.gradle_tasks => {
-            return Err("run_gradle_task runs any Gradle task, so it needs your approval in the Kiln app. \
-                 Without the app, restart the server with `kiln mcp --allow-gradle-tasks`."
+            return Err("run_gradle_task runs any Gradle task, so it is refused: start the server as \
+                 `kiln mcp --allow-gradle-tasks` to allow it (with the Kiln app running, you are then also asked each time)."
                 .into());
         }
         "create_project" if !allow.create_project => {
-            return Err("create_project writes a new project to disk, so it needs your approval in the Kiln app. \
-                 Without the app, restart the server with `kiln mcp --allow-create-project`."
+            return Err("create_project writes a new project to disk, so it is refused: start the server as \
+                 `kiln mcp --allow-create-project` to allow it (with the Kiln app running, you are then also asked each time)."
                 .into());
         }
         _ => {}
@@ -538,8 +538,8 @@ pub fn gate(name: &str, allow: Allow, built: bool) -> Result<(), String> {
     if !read_only(name) && !built && !allow.first_build {
         return Err(format!(
             "{name} is refused: Kiln has never built this project, and a build runs the project's own \
-             build-script code. Build it once in Kiln (or `kiln build`), approve the call in the Kiln app, \
-             or restart the server with `kiln mcp --allow-first-build`."
+             build-script code. Build it once in Kiln (or `kiln build`), or restart the server with \
+             `kiln mcp --allow-first-build` (with the Kiln app running, you are then also asked)."
         ));
     }
     Ok(())
