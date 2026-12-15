@@ -398,9 +398,19 @@ both paths. Latency is 20 volume-key presses, each timed to the first frame that
   connection. The emulator's CPU in the 10 s after the latency phase was 31–36% for both paths,
   against 4–10% before streaming. It was the same with or without gRPC, so it is the guest's own
   work after the volume-key presses, not the stream (not investigated further).
-- **Screencap ran at about 1.5 fps here,** not the 3.9 fps recorded earlier: one capture cost
-  the emulator about 130% CPU on this run. This emulator renders with SwiftShader (its log).
-  Whether that is the whole cause was not checked.
+- **Screencap ran at about 1.5 fps here,** not the 3.9 fps recorded earlier. The capture itself
+  is the limit: kiln-android's `frames_fps` test, with no cap, measured 1.52 fps at 651–664 ms a
+  `screencap -p`. Each capture cost the emulator about 130% CPU. This emulator renders with
+  SwiftShader (its log); whether that is the whole cause was not checked. gRPC also wins against
+  the earlier 3.9 fps.
+- **Input over gRPC, checked on the device** (`cargo test -p kiln-emu -- --ignored`): a wrong
+  token gets `UNAUTHENTICATED`. A `sendMouse` drag from y 2600 to 800 opened the app drawer
+  (the frame changed). A down and up at the Gallery icon's centre, in device pixels (444, 2397),
+  opened `com.android.gallery3d`. `GoBack` and `GoHome` brought the launcher back.
+- **Not verified:** the app's stop path when the panel is hidden (only the harness was seen
+  going from 2 threads back to 1); `emulator_stream` set to `"grpc"` or `"screencap"` in the
+  app, and the `"auto"` fallback for an emulator without a token (only the parsing is tested);
+  a landscape screen.
 - **Before this change a Kiln-started headless emulator had no gRPC at all.** It was booted with
   `-grpc-use-token` but no `-grpc <port>`, so it started no gRPC server and wrote no discovery
   file. Fixed on main in 1605d48 (`-grpc <console port + 3000>`; the discovery reader accepts
@@ -408,7 +418,7 @@ both paths. Latency is 20 volume-key presses, each timed to the first frame that
 - **New crates** (all from crates.io, for `kiln-emu` only): `h2` 0.4.21 (MIT), `tokio-util`
   0.7.20 (MIT), `prost` and `prost-derive` 0.14.6 (Apache-2.0). `tokio` 1.54.2 (MIT) was already
   in the lockfile for gpui's web target and is now built on macOS too. `http` and `bytes` were
-  already built for gpui. No protoc and no build script: the six messages Kiln uses are declared
+  already built for gpui. No protoc and no build script: the seven messages Kiln uses are declared
   with `prost` derives, using the field numbers of the SDK's `emulator_controller.proto`, which
   is not copied into the repo.
 

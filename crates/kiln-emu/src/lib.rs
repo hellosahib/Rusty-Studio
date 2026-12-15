@@ -424,8 +424,8 @@ mod tests {
     fn live_stream() {
         let env = kiln_android::env::detect(std::path::Path::new(env!("CARGO_MANIFEST_DIR"))).unwrap();
         let sup = kiln_proc::Supervisor::open(kiln_proc::Supervisor::default_ledger_path()).unwrap();
-        let serial = kiln_android::adb::devices(&env).unwrap().into_iter().map(|d| d.serial).find(|s| s.starts_with("emulator-"));
-        let Some((port, token)) = serial.and_then(|s| kiln_android::emulator::grpc_endpoint(&env, &sup, &s)) else {
+        let serial = kiln_android::adb::devices(&env).unwrap().into_iter().map(|d| d.serial).find(|s| s.starts_with("emulator-")).unwrap_or_default();
+        let Some((port, token)) = kiln_android::emulator::grpc_endpoint(&env, &sup, &serial) else {
             eprintln!("skipped: no Kiln-started emulator with a gRPC token");
             return;
         };
@@ -435,5 +435,50 @@ mod tests {
         println!("frame {}×{} seq {}, device {:?}", f.width, f.height, f.seq, s.device_size(&f));
         assert_eq!(f.width, 480);
         assert_eq!(f.rgba.len(), (f.width * f.height * 4) as usize);
+
+        // Input, checked by what the device does. Home first, then a drag up opens the drawer.
+        let adb = |args: &[&str]| {
+            let mut c = env.command(env.adb());
+            c.args(["-s", &serial]).args(args);
+            String::from_utf8_lossy(&c.output().unwrap().stdout).into_owned()
+        };
+        let focus = || adb(&["shell", "dumpsys", "window"]).lines().find(|l| l.contains("mCurrentFocus")).unwrap_or_default().to_string();
+        let settle = |ms| std::thread::sleep(Duration::from_millis(ms));
+        let newest = || {
+            let mut last = None;
+            while let Some(f) = s.next(Duration::from_millis(300)) {
+                last = Some(f.unwrap().rgba);
+            }
+            last
+        };
+        s.send(Input::Key("GoHome".into()));
+        settle(1500);
+        assert!(focus().contains("launcher"), "{}", focus());
+        let home = newest();
+        s.send(Input::Mouse { x: 720, y: 2600, down: true });
+        for y in (800..2600).rev().step_by(180) {
+            s.send(Input::Mouse { x: 720, y, down: true });
+            settle(16);
+        }
+        s.send(Input::Mouse { x: 720, y: 800, down: false });
+        settle(1500);
+        let drawer = newest();
+        assert!(drawer.is_some() && drawer != home, "the drag changed nothing on screen");
+        s.send(Input::Key("GoHome".into()));
+        settle(1500);
+        // A tap at an icon's centre, in device pixels, opens its app; Back and Home return.
+        let nodes = kiln_android::device::ui_tree(&env, &serial).unwrap();
+        let icon = nodes.iter().find(|n| n.clickable && n.package.contains("launcher") && !n.text.is_empty()).expect("a launcher icon");
+        let (x, y) = icon.center();
+        s.send(Input::Mouse { x, y, down: true });
+        s.send(Input::Mouse { x, y, down: false });
+        settle(2500);
+        let opened = focus();
+        println!("tapped {:?} at {x},{y}: {opened}", icon.text);
+        assert!(!opened.contains("launcher"), "the tap on {:?} did not open it: {opened}", icon.text);
+        s.send(Input::Key("GoBack".into()));
+        s.send(Input::Key("GoHome".into()));
+        settle(1500);
+        assert!(focus().contains("launcher"), "Back and Home did not return: {}", focus());
     }
 }

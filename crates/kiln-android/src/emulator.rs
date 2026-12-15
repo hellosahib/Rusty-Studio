@@ -259,9 +259,13 @@ pub fn grpc_endpoint(
         .filter(|e| e.kind == Kind::Emulator)
         .map(|e| e.pid)
         .collect();
-    discovery_files(env).into_iter().find_map(|(pid, text)| {
-        let r = parse_discovery(pid, &text).filter(|r| r.serial() == serial && ours.contains(&pid))?;
-        let token = property(&text, "grpc.token").filter(|t| !t.is_empty())?;
+    endpoint_in(&discovery_files(env), &ours, serial)
+}
+
+fn endpoint_in(files: &[(u32, String)], ours: &[u32], serial: &str) -> Option<(u16, String)> {
+    files.iter().find_map(|(pid, text)| {
+        let r = parse_discovery(*pid, text).filter(|r| r.serial() == serial && ours.contains(pid))?;
+        let token = property(text, "grpc.token").filter(|t| !t.is_empty())?;
         Some((r.grpc_port?, token))
     })
 }
@@ -400,6 +404,19 @@ mod tests {
             (Some((1080, 2400, 420)), Some(2048), true)
         );
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn grpc_only_for_kiln_emulators_with_a_token() {
+        let file = |pid, extra: &str| (pid, format!("avd.id=A\nport.serial=5554\n{extra}"));
+        let good = file(7, "grpc.port=8554\ngrpc.token=t0k\n");
+        assert_eq!(endpoint_in(std::slice::from_ref(&good), &[7], "emulator-5554"), Some((8554, "t0k".into())));
+        // Not in Kiln's ledger, another serial, no token, an empty token, no port: never.
+        assert_eq!(endpoint_in(std::slice::from_ref(&good), &[8], "emulator-5554"), None);
+        assert_eq!(endpoint_in(&[good], &[7], "emulator-5556"), None);
+        assert_eq!(endpoint_in(&[file(7, "grpc.port=8554\n")], &[7], "emulator-5554"), None);
+        assert_eq!(endpoint_in(&[file(7, "grpc.port=8554\ngrpc.token=\n")], &[7], "emulator-5554"), None);
+        assert_eq!(endpoint_in(&[file(7, "grpc.token=t0k\n")], &[7], "emulator-5554"), None);
     }
 
     #[test]
