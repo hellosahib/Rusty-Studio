@@ -131,6 +131,42 @@ impl Workspace {
         crate::open_window(Some(path), auto, self.services.mock, None, cx);
     }
 
+    /// The window gained or lost focus. Focused: its servers are foreground again (the visible
+    /// tab restarts a server the cap stopped) and other windows' servers past D11's live cap
+    /// stop. In the background they stop after `lsp::BACKGROUND_IDLE` unused.
+    pub(super) fn lsp_focus(&mut self, active: bool, window: &Window, cx: &mut Context<Self>) {
+        if let Some(ed) = &self.editor {
+            ed.update(cx, |ed, _| {
+                let tab = ed.active_path().map(Path::to_path_buf);
+                if let Some(l) = &mut ed.lsp {
+                    l.background = !active;
+                    if active && !l.live() && let Some(p) = tab {
+                        l.want(&p);
+                    }
+                }
+            });
+        }
+        if !active {
+            return;
+        }
+        self.focused_at = std::time::Instant::now();
+        let live: Vec<_> = other_windows(window, cx)
+            .into_iter()
+            .filter_map(|h| {
+                let w = h.read(cx).ok()?;
+                let live = w.editor.as_ref()?.read(cx).lsp.as_ref()?.live();
+                live.then_some((h, w.focused_at))
+            })
+            .collect();
+        for h in crate::lsp::evict(live) {
+            let _ = h.update(cx, |w, _, cx| {
+                if let Some(ed) = &w.editor {
+                    ed.update(cx, |ed, _| ed.lsp.as_mut().map(crate::lsp::Lsp::stop_all));
+                }
+            });
+        }
+    }
+
     /// The project's root, None on the start screen.
     pub fn root(&self) -> Option<&Path> {
         self.root.as_deref()

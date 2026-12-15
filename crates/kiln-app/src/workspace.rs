@@ -218,6 +218,8 @@ pub struct Workspace {
     branch: Option<String>,
     git: git::GitUi,
     nav_open: bool,
+    /// When this window was last focused: D11's live cap keeps the most recent windows' servers.
+    focused_at: Instant,
     /// Holds focus when no editor or field does, so menu actions still reach the workspace.
     focus: gpui::FocusHandle,
     /// The right-hand panel (Running Devices); frames flow only while it is open.
@@ -330,7 +332,9 @@ impl Workspace {
                 }
             }),
             cx.observe_window_activation(window, |w, window, cx| {
-                if window.is_window_active() {
+                let active = window.is_window_active();
+                w.lsp_focus(active, window, cx);
+                if active {
                     // Build files or settings.json may have changed in another editor.
                     w.services.sync_state();
                     w.reload_prefs(cx);
@@ -430,6 +434,7 @@ impl Workspace {
             git: git::GitUi::new(cx),
             nav_open: true,
             focus: cx.focus_handle(),
+            focused_at: Instant::now(),
             right_open: false,
             quit_armed: false,
             asking: false,

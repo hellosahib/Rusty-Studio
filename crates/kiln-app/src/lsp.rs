@@ -32,6 +32,17 @@ const SETTLE: Duration = Duration::from_millis(500);
 const HOVER_TIMEOUT: Duration = Duration::from_secs(5);
 const COMPLETION_TIMEOUT: Duration = Duration::from_secs(2);
 const DEFINITION_TIMEOUT: Duration = Duration::from_secs(5);
+/// A background window's servers stop after this long unused (D11), not `lsp_idle_minutes`.
+pub const BACKGROUND_IDLE: Duration = Duration::from_secs(120);
+/// Windows whose servers may run at once: the focused one and one more (D11).
+pub const LIVE_CAP: usize = 2;
+
+/// D11's live cap: of the other windows with servers running, by when each was last focused,
+/// those past the most recent `LIVE_CAP - 1` (the focused window takes a place).
+pub fn evict<T>(mut others: Vec<(T, Instant)>) -> Vec<T> {
+    others.sort_by_key(|(_, t)| std::cmp::Reverse(*t));
+    others.into_iter().skip(LIVE_CAP - 1).map(|(w, _)| w).collect()
+}
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum State {
@@ -136,6 +147,8 @@ pub struct Lsp {
     pub idle: Duration,
     /// kotlin-lsp's -Xmx (settings.json `kotlin_lsp_heap_mb`), read when it starts.
     pub kotlin_heap_mb: u32,
+    /// The window is in the background: servers stop after [`BACKGROUND_IDLE`].
+    pub background: bool,
 }
 
 fn ix(s: Server) -> usize {
@@ -202,6 +215,7 @@ impl Lsp {
             mem_at: None,
             idle: Duration::ZERO,
             kotlin_heap_mb: 0,
+            background: false,
         };
         lsp.apply_settings(&crate::settings::Settings::default());
         lsp
@@ -453,14 +467,15 @@ impl Lsp {
         if mem {
             self.mem_at = Some(now);
         }
+        let idle = if self.background { self.idle.min(BACKGROUND_IDLE) } else { self.idle };
         for s in Server::ALL {
             let slot = &mut self.slots[ix(s)];
             if slot.state == Some(State::Indexing) && slot.progress.is_empty() && slot.progress_at.is_some_and(|t| now.saturating_duration_since(t) >= SETTLE) {
                 slot.state = Some(State::Ready);
                 changed = true;
             }
-            if slot.tx.is_some() && slot.used.is_some_and(|u| now.saturating_duration_since(u) >= self.idle) {
-                eprintln!("kiln-app: {} idle for {} s: stopping pid {:?}", s.name(), self.idle.as_secs(), slot.pid);
+            if slot.tx.is_some() && slot.used.is_some_and(|u| now.saturating_duration_since(u) >= idle) {
+                eprintln!("kiln-app: {} idle for {} s: stopping pid {:?}", s.name(), idle.as_secs(), slot.pid);
                 self.stop(s, State::Idle);
                 changed = true;
             } else if mem {
@@ -479,6 +494,22 @@ impl Lsp {
         // Its late reports are ignored from here on.
         *slot = Slot { state: Some(state), ..Default::default() };
         self.forget(s);
+    }
+
+    /// Any server running (or starting)?
+    pub fn live(&self) -> bool {
+        Server::ALL.into_iter().any(|s| self.running(s))
+    }
+
+    /// Stop every server (D11's cap evicted this window); the next open or edit restarts them.
+    pub fn stop_all(&mut self) {
+        for s in Server::ALL {
+            if !self.running(s) {
+                continue;
+            }
+            eprintln!("kiln-app: {} stopped by the live cap (pid {:?})", s.name(), self.pid(s));
+            self.stop(s, State::Idle);
+        }
     }
 
     /// Quit: stop every server and wait for them (each stop ladder ends within 8 s). Only these
@@ -805,6 +836,16 @@ mod tests {
             source_sets: vec![],
         };
         Model { modules: vec![m], ..Default::default() }
+    }
+
+    /// The focused window plus the most recently focused other one keep their servers.
+    #[test]
+    fn live_cap_evicts_the_least_recent() {
+        let t = Instant::now();
+        let at = |s| t + Duration::from_secs(s);
+        assert_eq!(evict(vec![("a", at(1)), ("b", at(3)), ("c", at(2))]), ["c", "a"]);
+        assert_eq!(evict(vec![("a", at(1))]), Vec::<&str>::new());
+        assert_eq!(evict(Vec::<(u8, Instant)>::new()), Vec::<u8>::new());
     }
 
     #[test]
