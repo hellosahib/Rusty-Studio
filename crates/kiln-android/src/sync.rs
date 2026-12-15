@@ -339,7 +339,7 @@ pub fn run(
     // The index's library jars: only `deps` resolves the classpath, so a good sync records the
     // default variant's (a second, short Gradle run; served from the cache while unchanged).
     let classpath_error = (attempt.success && !cancel.load(Ordering::Relaxed))
-        .then(|| dependencies(ctx, None, None, cancel, on_line).err().map(|e| format!("{e:#}")))
+        .then(|| synced_dependencies(ctx, None, None, cancel, on_line).err().map(|e| format!("{e:#}")))
         .flatten();
     Ok(Report {
         success: attempt.success,
@@ -673,6 +673,17 @@ pub fn dependencies(
     on_line: &mut dyn FnMut(&str, &Line),
 ) -> anyhow::Result<Deps> {
     ensure(ctx, cancel, on_line)?;
+    synced_dependencies(ctx, module, variant, cancel, on_line)
+}
+
+/// [`dependencies`] of a project already synced (a sync records them without syncing again).
+fn synced_dependencies(
+    ctx: &Ctx,
+    module: Option<&str>,
+    variant: Option<&str>,
+    cancel: &AtomicBool,
+    on_line: &mut dyn FnMut(&str, &Line),
+) -> anyhow::Result<Deps> {
     let root = &ctx.project.root;
     let model = state(root).1;
     let (module, variant) = build::module_variant(&ctx.project, model.as_ref(), module, variant)?;

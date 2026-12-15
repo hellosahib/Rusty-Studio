@@ -1016,6 +1016,11 @@ impl Workspace {
                             s => eprintln!("kiln-app: sync state {}", sync_label(s)),
                         }
                     }
+                    // A Build or Run that synced first also recorded the classpath: the index
+                    // reads its library jars (a Sync refreshes it in job_done).
+                    if newly_synced(self.sync.as_ref(), &state, self.job) {
+                        self.refresh_index(cx);
+                    }
                     self.sync = Some(state);
                     self.model = model;
                     if let Some(e) = &self.editor {
@@ -2509,6 +2514,11 @@ fn menu_row(id: impl Into<gpui::ElementId>, label: String, detail: String, check
         .child(div().ml_auto().pl(px(16.)).text_size(px(12.)).text_color(p.muted).child(detail))
 }
 
+/// The project became synced by a job other than Sync (Build and Run sync first when needed).
+fn newly_synced(before: Option<&State>, now: &State, job: Job) -> bool {
+    before.is_some_and(|s| *s != State::Synced) && *now == State::Synced && job != Job::Sync
+}
+
 fn sync_label(s: &State) -> String {
     match s {
         State::NeverSynced => "not synced: Build, Run or Sync loads it".into(),
@@ -2853,6 +2863,12 @@ mod tests {
         let done = |detail: &str| Status::Done { ok: false, title: "Sync Failed".into(), detail: detail.into() };
         assert_eq!(failure(Job::Run, e.clone()), done("Plugin [id: 'x'] was not found"));
         assert_eq!(failure(Job::Sync, "no gradlew in /p".into()), done("no gradlew in /p"));
+        // A Build that synced first refreshes the index; a Sync does in job_done, startup never.
+        assert!(newly_synced(Some(&State::NeverSynced), &State::Synced, Job::Build));
+        assert!(newly_synced(Some(&State::Stale), &State::Synced, Job::Run));
+        assert!(!newly_synced(Some(&State::Synced), &State::Synced, Job::Build));
+        assert!(!newly_synced(Some(&State::NeverSynced), &State::Synced, Job::Sync));
+        assert!(!newly_synced(None, &State::Synced, Job::Run));
         assert_eq!(failure(Job::Build, "no device".into()), Status::Error("no device".into()));
     }
 

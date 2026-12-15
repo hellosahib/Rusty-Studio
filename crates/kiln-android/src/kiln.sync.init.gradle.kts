@@ -83,11 +83,13 @@ gradle.allprojects {
               val seen = HashSet<String>()
               fun walk(l: Any?): List<Map<String, Any?>> = (l as? List<*>).orEmpty().map { g ->
                 val key = get(g, "getKey").toString()
-                val first = seen.add(key)
+                val kids = get(g, "getDependencies") as? List<*>
+                // Gradle's "(*)": only a repeat that had children to leave out.
+                val first = kids.isNullOrEmpty() || seen.add(key)
                 mapOf(
                   "key" to key,
                   "requestedCoordinates" to get(g, "getRequestedCoordinates")?.toString(),
-                  "dependencies" to if (first) walk(get(g, "getDependencies")) else emptyList(),
+                  "dependencies" to if (first) walk(kids) else emptyList(),
                   "repeat" to !first,
                 )
               }
