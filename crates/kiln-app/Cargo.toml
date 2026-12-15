@@ -18,7 +18,6 @@ kiln-proc.workspace = true
 anyhow.workspace = true
 serde_json.workspace = true
 libc.workspace = true
-serde_json.workspace = true
 gpui = "0.3.0"
 ropey = "1.6"
 tree-sitter = "0.27"

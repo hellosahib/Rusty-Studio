@@ -119,6 +119,7 @@ pub enum Ev {
     SdkLicence { id: String, text: String, reply: Sender<bool> },
     /// Success; a declined licence for an install or update counts as failure.
     SdkDone(Result<bool, String>),
+    Lsp(crate::lsp::LspEv),
 }
 
 /// An AVD for the Device Manager, with its emulator if one runs.
@@ -137,7 +138,7 @@ pub struct Services {
     pub mock: Option<Mock>,
     pub ctx: Option<Arc<Ctx>>,
     root: PathBuf,
-    tx: Sender<Ev>,
+    pub tx: Sender<Ev>,
     /// The Gradle daemon this project's latest build or sync ran on (0: none yet).
     daemon: Arc<AtomicU32>,
 }

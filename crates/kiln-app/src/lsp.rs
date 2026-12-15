@@ -17,7 +17,7 @@ use std::time::{Duration, Instant};
 use kiln_android::build::{Problem, Severity};
 use kiln_android::sync::Model;
 use kiln_lsp::servers::{self, Server, Status};
-use kiln_lsp::{Change, Client, Diagnostic, Event, Pos, ServerSpec};
+use kiln_lsp::{Change, Client, Diagnostic, Event, ServerSpec};
 use kiln_proc::Supervisor;
 use serde_json::Value;
 
@@ -44,12 +44,13 @@ pub enum State {
 }
 
 /// What a worker reports to the UI.
+/// `epoch` tells a stopped worker's late reports from the current one's.
 pub enum LspEv {
     /// initialize returned; `full` is a server that wants whole documents on every change.
-    Up { server: Server, pid: u32, full: bool },
-    Event { server: Server, ev: Event },
+    Up { server: Server, epoch: u64, pid: u32, full: bool },
+    Event { server: Server, epoch: u64, ev: Event },
     /// The worker ended: stopped (None), or failed to start or crashed (the reason).
-    Down { server: Server, error: Option<String> },
+    Down { server: Server, epoch: u64, error: Option<String> },
 }
 
 enum Cmd {
@@ -86,18 +87,17 @@ pub struct Req {
     /// Char line and column, as the editor asked.
     pub at: (usize, usize),
     pub version: u64,
-    pub sent: Instant,
     rx: Receiver<anyhow::Result<Value>>,
 }
 
 /// Builds the launch spec for a server, triggered by opening `file`; Err is the state to show.
-pub type SpecFn = Box<dyn Fn(Server, &Path) -> Result<ServerSpec, State>>;
+pub type SpecFn = Box<dyn Fn(Server, &Path, Option<&Model>) -> Result<ServerSpec, State>>;
 
 #[derive(Default)]
 struct Slot {
     state: Option<State>,
     tx: Option<Sender<Cmd>>,
-    worker: Option<JoinHandle<()>>,
+    epoch: u64,
     pid: Option<u32>,
     full: bool,
     used: Option<Instant>,
@@ -110,6 +110,11 @@ pub struct Lsp {
     ui: Sender<Ev>,
     sup: Option<Arc<Supervisor>>,
     slots: [Slot; 2],
+    epoch: u64,
+    /// Workers, current and stopping; joined at quit.
+    workers: Vec<JoinHandle<()>>,
+    /// The synced model: which .java files jdtls serves, and what it is fed.
+    pub model: Option<Model>,
     /// Buffers a server has (didOpen sent): server and LSP version.
     docs: HashMap<PathBuf, Server>,
     /// Buffer versions last seen, so an edit (not a cursor move) can restart a stopped server.
@@ -119,6 +124,7 @@ pub struct Lsp {
     pub diags: HashMap<PathBuf, (Server, Vec<Diagnostic>)>,
     pending: Vec<Req>,
     spec: Option<SpecFn>,
+    mem_at: Option<Instant>,
     pub idle: Duration,
 }
 
@@ -153,15 +159,15 @@ pub fn java_modules(model: &Model) -> Vec<servers::JavaModule> {
 }
 
 /// The real servers: installed ones under Kiln's cache, jdtls fed from the model.
-pub fn real_spec(root: PathBuf, jdk: (PathBuf, u32), model: Option<Model>) -> SpecFn {
-    Box::new(move |server, file| {
+pub fn real_spec(root: PathBuf, jdk: (PathBuf, u32)) -> SpecFn {
+    Box::new(move |server, file, model| {
         let dir = servers::servers_dir();
         match servers::status(server, &dir, Some((&jdk.0, jdk.1))) {
             Status::Installed { .. } => {}
             Status::NeedsDownload { .. } => return Err(State::Missing(format!("not installed · kiln lsp install {}", server.name()))),
             Status::NoJdk { need } => return Err(State::Missing(format!("needs a JDK {need}"))),
         }
-        let java = (server == Server::Jdtls).then(|| servers::java_project(&model.as_ref().map(java_modules).unwrap_or_default()));
+        let java = (server == Server::Jdtls).then(|| servers::java_project(&model.map(java_modules).unwrap_or_default()));
         let launch = servers::Launch { heap_mb: None, java, trigger: Some(file.to_path_buf()) };
         servers::spec_with(server, &root, &dir, (&jdk.0, jdk.1), &launch).map_err(|e| State::Failed(format!("{e:#}")))
     })
@@ -174,12 +180,16 @@ impl Lsp {
             ui,
             sup: None,
             slots: Default::default(),
+            epoch: 0,
+            workers: Vec::new(),
+            model: None,
             docs: HashMap::new(),
             seen: HashMap::new(),
             wanted: HashSet::new(),
             diags: HashMap::new(),
             pending: Vec::new(),
             spec: None,
+            mem_at: None,
             idle: IDLE,
         }
     }
@@ -188,10 +198,6 @@ impl Lsp {
     pub fn configure(&mut self, root: &Path, spec: SpecFn) {
         self.root = root.to_path_buf();
         self.spec = Some(spec);
-    }
-
-    pub fn configured(&self) -> bool {
-        self.spec.is_some()
     }
 
     /// The user opened `path` (tree, Problems, definition, MCP): it attaches at the next sync.
@@ -221,10 +227,10 @@ impl Lsp {
 
     /// Bring the servers in line with the open buffers: didOpen new ones (starting a server when
     /// needed), didChange edited ones, didClose closed ones.
-    pub fn sync<'a>(&mut self, bufs: impl Iterator<Item = &'a mut Buffer>, model: Option<&Model>) {
+    pub fn sync<'a>(&mut self, bufs: impl Iterator<Item = &'a mut Buffer>) {
         let mut open = HashSet::new();
         for b in bufs {
-            let Some(server) = server_for(&b.path, model) else { continue };
+            let Some(server) = server_for(&b.path, self.model.as_ref()) else { continue };
             open.insert(b.path.clone());
             let edited = self.seen.insert(b.path.clone(), b.version).is_some_and(|v| v != b.version);
             if self.docs.contains_key(&b.path) && self.running(server) {
@@ -261,7 +267,7 @@ impl Lsp {
 
     fn start(&mut self, server: Server, file: &Path) -> bool {
         let Some(spec) = &self.spec else { return false };
-        let spec = match spec(server, file) {
+        let spec = match spec(server, file, self.model.as_ref()) {
             Ok(s) => s,
             Err(state) => {
                 eprintln!("kiln-app: {} {state:?}", server.name());
@@ -281,12 +287,15 @@ impl Lsp {
         };
         eprintln!("kiln-app: starting {} for {}", server.name(), file.display());
         let (tx, rx) = channel();
-        let (me, ui, root) = (tx.clone(), self.ui.clone(), self.root.clone());
-        let worker = thread::Builder::new().name(format!("lsp-{}", server.name())).spawn(move || work(server, spec, root, sup, rx, me, ui));
+        self.epoch += 1;
+        let (me, ui, root, epoch) = (tx.clone(), self.ui.clone(), self.root.clone(), self.epoch);
+        let worker = thread::Builder::new().name(format!("lsp-{}", server.name())).spawn(move || work(server, epoch, spec, root, sup, rx, me, ui));
+        self.workers.retain(|w| !w.is_finished());
         let slot = &mut self.slots[ix(server)];
         match worker {
             Ok(w) => {
-                *slot = Slot { state: Some(State::Starting), tx: Some(tx), worker: Some(w), used: Some(Instant::now()), ..Default::default() };
+                self.workers.push(w);
+                *slot = Slot { state: Some(State::Starting), tx: Some(tx), epoch, used: Some(Instant::now()), ..Default::default() };
                 true
             }
             Err(e) => {
@@ -319,7 +328,7 @@ impl Lsp {
         let (reply, rx) = channel();
         let params = kiln_lsp::position_params(&kiln_lsp::file_uri(&b.path), pos);
         self.send(server, Cmd::Request { method, params, timeout, reply });
-        self.pending.push(Req { ask, path: b.path.clone(), at, version: b.version, sent: Instant::now(), rx });
+        self.pending.push(Req { ask, path: b.path.clone(), at, version: b.version, rx });
         true
     }
 
@@ -341,14 +350,18 @@ impl Lsp {
     }
 
     pub fn on_event(&mut self, e: LspEv) {
+        let (LspEv::Up { server, epoch, .. } | LspEv::Event { server, epoch, .. } | LspEv::Down { server, epoch, .. }) = &e;
+        if *epoch != self.slots[ix(*server)].epoch {
+            return; // from a worker since stopped
+        }
         match e {
-            LspEv::Up { server, pid, full } => {
+            LspEv::Up { server, pid, full, .. } => {
                 eprintln!("kiln-app: {} up (pid {pid})", server.name());
                 let slot = &mut self.slots[ix(server)];
                 (slot.pid, slot.full) = (Some(pid), full);
                 slot.state = Some(if slot.progress.is_empty() { State::Ready } else { State::Indexing });
             }
-            LspEv::Event { server, ev } => match ev {
+            LspEv::Event { server, ev, .. } => match ev {
                 Event::Diagnostics { uri, diagnostics, .. } => {
                     if let Some(p) = kiln_lsp::uri_path(&uri) {
                         self.diags.insert(p, (server, diagnostics));
@@ -369,17 +382,9 @@ impl Lsp {
                 Event::Log { level: 1, message } => eprintln!("kiln-app: {}: {}", server.name(), message.lines().next().unwrap_or("")),
                 _ => {}
             },
-            LspEv::Down { server, error } => {
-                let slot = &mut self.slots[ix(server)];
-                if let Some(w) = slot.worker.take() {
-                    let _ = w.join();
-                }
-                let idle = slot.state == Some(State::Idle);
-                *slot = Slot { state: Some(match error {
-                    Some(e) => State::Failed(e),
-                    None if idle => State::Idle,
-                    None => State::Idle,
-                }), ..Default::default() };
+            LspEv::Down { server, error, .. } => {
+                let state = error.map_or(State::Idle, State::Failed);
+                self.slots[ix(server)] = Slot { state: Some(state), ..Default::default() };
                 self.forget(server);
             }
         }
@@ -389,17 +394,20 @@ impl Lsp {
     fn forget(&mut self, server: Server) {
         self.docs.retain(|_, s| *s != server);
         self.diags.retain(|_, (s, _)| *s != server);
-        self.pending.retain(|_| true);
     }
 
-    /// Every tick: stop servers idle for [`Self::idle`], and refresh their memory every ~2 s.
-    pub fn tick(&mut self, now: Instant, ticks: u32) {
+    /// Every tick: stop servers idle for [`Self::idle`], and refresh their memory every 2 s.
+    pub fn tick(&mut self, now: Instant) {
+        let mem = self.mem_at.is_none_or(|t| now.saturating_duration_since(t) >= Duration::from_secs(2));
+        if mem {
+            self.mem_at = Some(now);
+        }
         for s in Server::ALL {
             let slot = &mut self.slots[ix(s)];
             if slot.tx.is_some() && slot.used.is_some_and(|u| now.saturating_duration_since(u) >= self.idle) {
                 eprintln!("kiln-app: {} idle for {} s: stopping pid {:?}", s.name(), self.idle.as_secs(), slot.pid);
                 self.stop(s, State::Idle);
-            } else if ticks.is_multiple_of(40) {
+            } else if mem {
                 slot.footprint = slot.pid.and_then(kiln_proc::footprint);
             }
         }
@@ -411,7 +419,8 @@ impl Lsp {
         if let Some(tx) = slot.tx.take() {
             let _ = tx.send(Cmd::Stop);
         }
-        slot.state = Some(state);
+        // Its late reports are ignored from here on.
+        *slot = Slot { state: Some(state), ..Default::default() };
         self.forget(s);
     }
 
@@ -420,10 +429,8 @@ impl Lsp {
         for s in Server::ALL {
             self.stop(s, State::Idle);
         }
-        for slot in &mut self.slots {
-            if let Some(w) = slot.worker.take() {
-                let _ = w.join();
-            }
+        for w in self.workers.drain(..) {
+            let _ = w.join();
         }
         if let Some(sup) = self.sup.take() {
             sup.shutdown(Duration::from_secs(3));
@@ -478,8 +485,9 @@ fn ledger() -> PathBuf {
     std::env::temp_dir().join("kiln-lsp/app-ledger.json")
 }
 
-fn work(server: Server, spec: ServerSpec, root: PathBuf, sup: Arc<Supervisor>, rx: Receiver<Cmd>, me: Sender<Cmd>, ui: Sender<Ev>) {
-    let down = |error| drop(ui.send(Ev::Lsp(LspEv::Down { server, error })));
+#[allow(clippy::too_many_arguments)]
+fn work(server: Server, epoch: u64, spec: ServerSpec, root: PathBuf, sup: Arc<Supervisor>, rx: Receiver<Cmd>, me: Sender<Cmd>, ui: Sender<Ev>) {
+    let down = |error| drop(ui.send(Ev::Lsp(LspEv::Down { server, epoch, error })));
     let mut client = match Client::start(spec, &root, sup) {
         Ok(c) => c,
         Err(e) => {
@@ -488,7 +496,7 @@ fn work(server: Server, spec: ServerSpec, root: PathBuf, sup: Arc<Supervisor>, r
             return down(Some(msg.lines().next().unwrap_or("").to_string()));
         }
     };
-    let _ = ui.send(Ev::Lsp(LspEv::Up { server, pid: client.pid(), full: client.sync_kind() == 1 }));
+    let _ = ui.send(Ev::Lsp(LspEv::Up { server, epoch, pid: client.pid(), full: client.sync_kind() == 1 }));
     if let Some(events) = client.take_events() {
         thread::spawn(move || {
             for e in events {
@@ -514,7 +522,7 @@ fn work(server: Server, spec: ServerSpec, root: PathBuf, sup: Arc<Supervisor>, r
                 // Dropping the client runs the stop ladder on whatever is left.
                 return down(Some(format!("exited: {why}")));
             }
-            Cmd::Event(ev) => drop(ui.send(Ev::Lsp(LspEv::Event { server, ev }))),
+            Cmd::Event(ev) => drop(ui.send(Ev::Lsp(LspEv::Event { server, epoch, ev }))),
             Cmd::Stop => break,
         }
     }
@@ -534,32 +542,147 @@ pub fn char_col(line: &str, utf16: u32) -> usize {
     .count()
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use std::sync::mpsc::Receiver;
-
-    fn fake_spec(dir: &Path, script: Value) -> SpecFn {
-        let path = dir.join("script.json");
-        std::fs::write(&path, script.to_string()).unwrap();
-        // kiln-lsp's fake server binary, built for kiln-lsp's tests; cargo puts it beside ours.
-        let bin = std::env::current_exe().unwrap().parent().unwrap().parent().unwrap().join("kiln-fake-lsp");
-        Box::new(move |_, _| Ok(ServerSpec { name: "fake".into(), program: bin.clone(), args: vec![path.to_string_lossy().into_owned()], ..Default::default() }))
+/// `--lsp-check <file>:<line>:<col>`: open `file` through the hub, as the editor does, then
+/// print the first diagnostics, a hover and a completion at the position (1-based) with their
+/// timings; stop the server and check its pid is gone. 0 when all four held.
+pub fn check(project: &Path, file: &Path, at: (usize, usize), fake: Option<PathBuf>) -> i32 {
+    let t0 = Instant::now();
+    let ms = || t0.elapsed().as_secs_f64() * 1000.;
+    let (tx, rx) = channel();
+    let mut lsp = Lsp::new(tx);
+    lsp.model = kiln_android::sync::state(project).1;
+    let spec = match fake {
+        Some(script) => fake_spec(std::env::current_exe().unwrap_or_default(), script),
+        None => match kiln_android::env::detect(project) {
+            Ok(e) => real_spec(project.to_path_buf(), (e.java_home, e.java_version)),
+            Err(e) => {
+                eprintln!("kiln-app: no project JDK: {e:#}");
+                return 1;
+            }
+        },
+    };
+    lsp.configure(project, spec);
+    let mut b = match Buffer::open(file) {
+        Ok(b) => b,
+        Err(e) => {
+            eprintln!("kiln-app: {}: {e}", file.display());
+            return 1;
+        }
+    };
+    lsp.want(&b.path);
+    lsp.sync(std::iter::once(&mut b));
+    let Some(server) = server_for(&b.path, lsp.model.as_ref()) else {
+        eprintln!("kiln-app: no language server for {} (jdtls needs the file in a synced source set)", file.display());
+        return 1;
+    };
+    if lsp.state(server) != Some(&State::Starting) {
+        println!("{} {:?}", server.name(), lsp.state(server));
+        return 1;
     }
-
-    /// Feed worker events into the hub until `f` holds or 10 s pass.
-    fn pump(lsp: &mut Lsp, rx: &Receiver<Ev>, mut f: impl FnMut(&mut Lsp) -> bool) {
-        let end = Instant::now() + Duration::from_secs(10);
+    // Pump worker events until `f` holds; false on timeout or when the server went down.
+    let wait = |lsp: &mut Lsp, secs: u64, f: &mut dyn FnMut(&mut Lsp) -> bool| {
+        let end = Instant::now() + Duration::from_secs(secs);
         while !f(lsp) {
-            assert!(Instant::now() < end, "timed out");
-            if let Ok(Ev::Lsp(e)) = rx.recv_timeout(Duration::from_millis(50)) {
+            if Instant::now() > end || matches!(lsp.state(server), Some(State::Failed(_) | State::Idle)) {
+                return false;
+            }
+            if let Ok(Ev::Lsp(e)) = rx.recv_timeout(Duration::from_millis(20)) {
                 lsp.on_event(e);
             }
         }
+        true
+    };
+    let path = b.path.clone();
+    let mut ok = wait(&mut lsp, 300, &mut |l| l.diags.contains_key(&path));
+    let pid = lsp.pid(server);
+    println!("{} pid {}", server.name(), pid.map_or("-".into(), |p| p.to_string()));
+    match lsp.diags.get(&path) {
+        Some((_, d)) => {
+            println!("first diagnostics  {:>8.0} ms  {} item(s)", ms(), d.len());
+            for d in d.iter().take(5) {
+                println!("  {}:{} {}", d.range.start.line + 1, d.range.start.character + 1, d.message.lines().next().unwrap_or(""));
+            }
+        }
+        None => println!("first diagnostics  none ({:?})", lsp.state(server)),
+    }
+    let pos = (at.0.saturating_sub(1), at.1.saturating_sub(1));
+    for ask in [Ask::Hover, Ask::Completion] {
+        // While a server still indexes it may answer empty: ask again, for up to a minute.
+        let (asked, end) = (Instant::now(), Instant::now() + Duration::from_secs(60));
+        let mut got = None;
+        while got.is_none() && Instant::now() < end && lsp.ask(ask, &b, pos) {
+            let mut reply = None;
+            wait(&mut lsp, 10, &mut |l| {
+                reply = reply.take().or_else(|| l.replies().pop());
+                reply.is_some()
+            });
+            got = match reply.map(|(_, r)| r) {
+                Some(Ok(v)) if ask == Ask::Hover => kiln_lsp::hover_text(&v).map(|t| t.lines().find(|l| !l.trim().is_empty() && !l.starts_with("```")).unwrap_or("").to_string()),
+                Some(Ok(v)) => Some(kiln_lsp::completion_items(&v)).filter(|i| !i.is_empty()).map(|i| {
+                    let first: Vec<&str> = i.iter().take(5).map(|c| c.label.as_str()).collect();
+                    format!("{} item(s): {}", i.len(), first.join(", "))
+                }),
+                Some(Err(e)) => {
+                    eprintln!("kiln-app: {ask:?}: {e:#}");
+                    None
+                }
+                None => None,
+            };
+            if got.is_none() {
+                std::thread::sleep(Duration::from_millis(500));
+            }
+        }
+        let ms = asked.elapsed().as_secs_f64() * 1000.;
+        println!("{:<18} {:>8.0} ms  {}", format!("{ask:?}").to_lowercase(), ms, got.as_deref().unwrap_or("(none)"));
+        ok &= got.is_some();
+    }
+    let t = Instant::now();
+    lsp.shutdown();
+    let gone = pid.is_some_and(|p| kiln_proc::start_time(p).is_none());
+    println!("stopped            {:>8.0} ms  pid {}", t.elapsed().as_secs_f64() * 1000., if gone { "gone" } else { "STILL RUNNING" });
+    if ok && gone { 0 } else { 1 }
+}
+
+/// The scripted fake server as a spec: `kiln-app --fake-lsp <script>` (kiln-lsp's fake).
+pub fn fake_spec(app: PathBuf, script: PathBuf) -> SpecFn {
+    Box::new(move |_, _, _| {
+        Ok(ServerSpec { name: "fake".into(), program: app.clone(), args: vec!["--fake-lsp".into(), script.to_string_lossy().into_owned()], ..Default::default() })
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    /// This crate's app binary, which cargo builds for tests/lsp_check.rs, in the profile
+    /// directory above the unit tests' executable.
+    fn app() -> PathBuf {
+        let exe = std::env::current_exe().unwrap();
+        exe.ancestors().map(|d| d.join("kiln-app")).find(|p| p.is_file()).unwrap_or_default()
+    }
+
+    /// Feed worker events into the hub until `f` holds or 10 s pass. Returns the params of the
+    /// client notifications the fake server echoed back as `fake/received`.
+    fn pump(lsp: &mut Lsp, rx: &Receiver<Ev>, mut f: impl FnMut(&mut Lsp) -> bool) -> Vec<Value> {
+        let end = Instant::now() + Duration::from_secs(10);
+        let mut echoed = Vec::new();
+        while !f(lsp) {
+            assert!(Instant::now() < end, "timed out");
+            if let Ok(Ev::Lsp(e)) = rx.recv_timeout(Duration::from_millis(20)) {
+                if let LspEv::Event { ev: Event::Notification { method, params }, .. } = &e
+                    && method == "fake/received"
+                {
+                    echoed.push(params.clone());
+                }
+                lsp.on_event(e);
+            }
+        }
+        echoed
     }
 
     fn model_with(dir: &Path) -> Model {
-        let m: kiln_android::sync::Module = kiln_android::sync::Module {
+        let m = kiln_android::sync::Module {
             path: ":core".into(),
             kind: "LIBRARY".into(),
             namespace: None,
@@ -569,13 +692,12 @@ mod tests {
             manifest: None,
             source_sets: vec![],
         };
-        Model { agp: None, modules: vec![m], errors: vec![] }
+        Model { modules: vec![m], ..Default::default() }
     }
 
     #[test]
     fn which_server() {
-        let dir = Path::new("/p");
-        let model = model_with(dir);
+        let model = model_with(Path::new("/p"));
         assert_eq!(server_for(Path::new("/p/app/A.kt"), None), Some(Server::KotlinLsp));
         assert_eq!(server_for(Path::new("/p/core/src/main/java/a/B.java"), Some(&model)), Some(Server::Jdtls));
         assert_eq!(server_for(Path::new("/p/core/src/test/java/a/BTest.java"), Some(&model)), None, "not a model source set");
@@ -586,88 +708,92 @@ mod tests {
         assert_eq!(char_col("ab", 9), 2);
     }
 
-    /// The fake server: not started on a passive open, started on an explicit one; diagnostics
-    /// map to Problems; multi-cursor edits go out as ordered incremental changes; idle stops the
-    /// process by pid; the next edit restarts it and re-opens the buffer.
+    /// With the fake server: a passive open starts nothing and an explicit one does;
+    /// diagnostics map to Problems; two cursors' edits go out as ordered incremental changes;
+    /// idle stops the process by pid; the next edit restarts it and re-opens the buffer.
     #[test]
     fn lifecycle_with_the_fake_server() {
+        if !app().is_file() {
+            return eprintln!("skipped: {} not built", app().display());
+        }
         let dir = std::env::temp_dir().join(format!("kiln-app-lsp-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let file = dir.join("Main.kt");
         let uri = kiln_lsp::file_uri(&file);
-        let range = |l, a, b| serde_json::json!({"start": {"line": l, "character": a}, "end": {"line": l, "character": b}});
-        let diags = serde_json::json!({"uri": uri, "version": 0, "diagnostics": [
+        let range = |l, a, b| json!({"start": {"line": l, "character": a}, "end": {"line": l, "character": b}});
+        let diags = json!({"uri": uri, "version": 0, "diagnostics": [
             {"range": range(1, 4, 9), "severity": 1, "message": "Unresolved reference: greet", "source": "fake"},
             {"range": range(0, 0, 1), "severity": 3, "message": "info only"}]});
-        let script = serde_json::json!({"echo": true, "steps": [
+        let script = json!({"echo": true, "steps": [
             {"on": "initialize", "reply": {"capabilities": {"textDocumentSync": 2, "hoverProvider": true}}},
             {"on": "textDocument/didOpen", "notify": [{"method": "textDocument/publishDiagnostics", "params": diags}]},
             {"on": "textDocument/hover", "reply": {"contents": "fun greet()"}},
-            {"on": "shutdown", "reply": null},
-            {"on": "initialize", "reply": {"capabilities": {"textDocumentSync": 2}}},
             {"on": "shutdown", "reply": null}]});
+        std::fs::write(dir.join("script.json"), script.to_string()).unwrap();
         let (tx, rx) = channel();
         let mut lsp = Lsp::new(tx);
-        lsp.configure(&dir, fake_spec(&dir, script));
+        lsp.configure(&dir, fake_spec(app(), dir.join("script.json")));
         let mut b = Buffer::from_str(&file, "val x = 1\nval greet = 2\n");
 
-        // Opened at project open (never asked for): nothing starts, even on a later sync.
-        lsp.sync(std::iter::once(&mut b), None);
-        lsp.sync(std::iter::once(&mut b), None);
+        // Open but never asked for (the project's first file): nothing starts.
+        lsp.sync(std::iter::once(&mut b));
+        lsp.sync(std::iter::once(&mut b));
         assert_eq!(lsp.state(Server::KotlinLsp), None);
 
         lsp.want(&file);
-        lsp.sync(std::iter::once(&mut b), None);
+        lsp.sync(std::iter::once(&mut b));
         assert_eq!(lsp.state(Server::KotlinLsp), Some(&State::Starting));
         pump(&mut lsp, &rx, |l| l.state(Server::KotlinLsp) == Some(&State::Ready) && !l.problems().is_empty());
         let pid = lsp.pid(Server::KotlinLsp).unwrap();
         let p = lsp.problems();
-        assert_eq!(p.len(), 1, "the information item stays out of Problems");
+        assert_eq!(p.len(), 1, "information stays out of Problems: {p:?}");
         assert_eq!((p[0].line, p[0].col, p[0].source.as_str(), p[0].severity), (Some(2), Some(5), "kotlin-lsp", Severity::Error));
         assert!(lsp.chips()[0].0.starts_with("kotlin-lsp ready"), "{:?}", lsp.chips());
 
-        // Two cursors typing: the changes the server gets replay to the buffer's text.
-        let before = b.rope.to_string();
+        // Two cursors type: the later one first, each range as it stood before its edit.
         b.set_sels(&[(4, 4), (14, 14)]);
         b.command(Instant::now(), |b| b.insert("é"));
-        let sent: Vec<Change> = b.lsp_changes_peek();
-        lsp.sync(std::iter::once(&mut b), None);
-        assert_eq!(sent.len(), 2);
-        assert_eq!(sent[0].range.unwrap().start, Pos { line: 1, character: 4 }, "the later cursor first");
-        assert_eq!(sent[1].range.unwrap().start, Pos { line: 0, character: 4 });
-        assert_ne!(before, b.rope.to_string());
+        lsp.sync(std::iter::once(&mut b));
+        let t0 = Instant::now();
+        let echoed = pump(&mut lsp, &rx, |_| t0.elapsed() > Duration::from_millis(300));
+        let change = echoed.iter().find(|m| m["method"] == "textDocument/didChange").expect("didChange");
+        let cc = &change["params"]["contentChanges"];
+        assert_eq!(cc[0], json!({"range": range(1, 4, 4), "text": "é"}));
+        assert_eq!(cc[1], json!({"range": range(0, 4, 4), "text": "é"}));
+        assert_eq!(change["params"]["textDocument"]["version"], json!(b.version));
 
-        assert!(lsp.ask(Ask::Hover, &b, (1, 5)));
+        assert!(lsp.ask(Ask::Hover, &b, (1, 6)));
         let mut hover = None;
         pump(&mut lsp, &rx, |l| {
-            hover = l.replies().pop().or(hover.take());
+            hover = hover.take().or_else(|| l.replies().pop());
             hover.is_some()
         });
         let (req, v) = hover.unwrap();
-        assert_eq!((req.ask, req.at), (Ask::Hover, (1, 5)));
+        assert_eq!((req.ask, req.at), (Ask::Hover, (1, 6)));
         assert_eq!(kiln_lsp::hover_text(&v.unwrap()).as_deref(), Some("fun greet()"));
 
-        // Idle: stopped by pid, chip says so, buffers forgotten.
+        // Idle: stopped by pid; the chip says so; its diagnostics go.
         lsp.idle = Duration::ZERO;
-        lsp.tick(Instant::now(), 1);
-        assert_eq!(lsp.state(Server::KotlinLsp), Some(&State::Idle));
+        lsp.tick(Instant::now());
         lsp.idle = IDLE;
-        pump(&mut lsp, &rx, |l| l.slots[1].worker.is_none());
-        assert_eq!(kiln_proc::start_time(pid), None, "pid {pid} still running");
         assert_eq!(lsp.chips()[0].0, "kotlin-lsp idle · stopped");
         assert!(lsp.problems().is_empty());
+        let end = Instant::now() + Duration::from_secs(10);
+        while kiln_proc::start_time(pid).is_some() {
+            assert!(Instant::now() < end, "pid {pid} still running");
+            std::thread::sleep(Duration::from_millis(50));
+        }
 
-        // A cursor move does not restart it; an edit does, and the buffer is opened again.
-        lsp.sync(std::iter::once(&mut b), None);
+        // A sync without an edit leaves it stopped; an edit starts it and re-opens the buffer.
+        lsp.sync(std::iter::once(&mut b));
         assert_eq!(lsp.state(Server::KotlinLsp), Some(&State::Idle));
         b.command(Instant::now(), |b| b.insert("x"));
-        lsp.sync(std::iter::once(&mut b), None);
+        lsp.sync(std::iter::once(&mut b));
         assert_eq!(lsp.state(Server::KotlinLsp), Some(&State::Starting));
-        pump(&mut lsp, &rx, |l| l.state(Server::KotlinLsp) == Some(&State::Ready));
+        pump(&mut lsp, &rx, |l| l.state(Server::KotlinLsp) == Some(&State::Ready) && !l.problems().is_empty());
         let pid2 = lsp.pid(Server::KotlinLsp).unwrap();
         assert_ne!(pid, pid2);
-        assert!(lsp.docs.contains_key(&file));
         lsp.shutdown();
         assert_eq!(kiln_proc::start_time(pid2), None);
         let _ = std::fs::remove_dir_all(&dir);
@@ -677,14 +803,14 @@ mod tests {
     fn missing_server_chip() {
         let (tx, _rx) = channel();
         let mut lsp = Lsp::new(tx);
-        lsp.configure(Path::new("/p"), Box::new(|s, _| Err(State::Missing(format!("not installed · kiln lsp install {}", s.name())))));
+        lsp.configure(Path::new("/p"), Box::new(|s, _, _| Err(State::Missing(format!("not installed · kiln lsp install {}", s.name())))));
         let mut b = Buffer::from_str(Path::new("/p/A.kt"), "x");
-        lsp.want(&b.path.clone());
-        lsp.sync(std::iter::once(&mut b), None);
+        lsp.want(Path::new("/p/A.kt"));
+        lsp.sync(std::iter::once(&mut b));
         assert_eq!(lsp.chips(), [("kotlin-lsp not installed · kiln lsp install kotlin-lsp".to_string(), true)]);
         // Edits do not retry a missing server; only an open does.
         b.insert("y");
-        lsp.sync(std::iter::once(&mut b), None);
+        lsp.sync(std::iter::once(&mut b));
         assert!(lsp.docs.is_empty());
     }
 }

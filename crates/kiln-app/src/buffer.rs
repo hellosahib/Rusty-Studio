@@ -185,10 +185,6 @@ impl Buffer {
         self.lsp = Some(Vec::new());
     }
 
-    pub fn untrack_changes(&mut self) {
-        self.lsp = None;
-    }
-
     /// The edits since the last call, for `didChange`; empty when untracked.
     pub fn take_changes(&mut self) -> Vec<Change> {
         self.lsp.as_mut().map(std::mem::take).unwrap_or_default()
@@ -528,9 +524,7 @@ mod tests {
         let before = b.rope.to_string();
         b.reload("fresh 😀\n", t0);
         assert_eq!(replay(&before, &b.take_changes()), "fresh 😀\n");
-        b.untrack_changes();
-        b.insert("q");
-        assert!(b.take_changes().is_empty());
+        assert!(buf("q").take_changes().is_empty(), "untracked");
         assert_eq!(b.lsp_pos(b.rope.len_chars()), Pos { line: 1, character: 0 });
         assert_eq!(buf("x😀y").lsp_pos(2), Pos { line: 0, character: 3 });
     }

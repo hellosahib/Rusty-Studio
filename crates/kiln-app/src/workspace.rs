@@ -252,7 +252,10 @@ impl Workspace {
                 cx.set_global(Theme(palette_for(window)));
                 cx.notify();
             }),
-            cx.on_app_quit(|w, _| {
+            cx.on_app_quit(|w, cx| {
+                if let Some(e) = &w.editor {
+                    e.update(cx, |ed, _| ed.lsp.as_mut().map(crate::lsp::Lsp::shutdown));
+                }
                 w.shutdown();
                 async {}
             }),
@@ -717,6 +720,13 @@ impl Workspace {
                         self.module = o.ctx.project.app_module.clone().unwrap_or_default();
                     }
                     self.app_id = o.ctx.project.application_id.clone();
+                    if let Some(e) = &self.editor {
+                        let mut lsp = crate::lsp::Lsp::new(self.services.tx.clone());
+                        let root = o.ctx.project.root.clone();
+                        lsp.configure(&root, crate::lsp::real_spec(root.clone(), (o.ctx.env.java_home.clone(), o.ctx.env.java_version)));
+                        lsp.model = self.model.clone();
+                        e.update(cx, |ed, _| ed.lsp = Some(lsp));
+                    }
                     self.services.ctx = Some(o.ctx);
                     self.mcp = o.mcp;
                     self.status = Status::Ready;
@@ -745,6 +755,10 @@ impl Workspace {
                     }
                     self.sync = Some(state);
                     self.model = model;
+                    if let Some(e) = &self.editor {
+                        let m = self.model.clone();
+                        e.update(cx, |ed, _| ed.lsp.as_mut().map(|l| l.model = m));
+                    }
                     (self.module, self.variant) = pick(self.model.as_ref(), &self.module, self.variant.as_deref());
                     if self.kind == OutputKind::Aab && !self.aab_available() {
                         self.kind = OutputKind::Apk;
@@ -854,7 +868,20 @@ impl Workspace {
                 }
                 Ev::SdkLicence { id, text, reply } => self.on_sdk_licence(id, text, reply, window, cx),
                 Ev::SdkDone(res) => self.on_sdk_done(res, cx),
+                Ev::Lsp(e) => {
+                    if let Some(ed) = &self.editor {
+                        ed.update(cx, |ed, cx| {
+                            if let Some(l) = &mut ed.lsp {
+                                l.on_event(e);
+                                cx.notify();
+                            }
+                        });
+                    }
+                }
             }
+        }
+        if let Some(ed) = &self.editor {
+            ed.update(cx, |ed, cx| ed.lsp_tick(window, cx));
         }
         if new_logs && self.pane == Pane::Logcat {
             self.log_scroll.scroll_to_item(self.logs.len() + 1, ScrollStrategy::Bottom);
@@ -1498,7 +1525,7 @@ impl Workspace {
     // ---------------------------------------------------------------- console
 
     fn console(&self, p: &Palette, cx: &mut Context<Self>) -> impl IntoElement {
-        let errors = self.problems.iter().filter(|p| p.severity == Severity::Error).count();
+        let errors = self.all_problems(cx).iter().filter(|p| p.severity == Severity::Error).count();
         let seg = [("Logcat", Some(Pane::Logcat)), ("Build", Some(Pane::Build)), ("Problems", Some(Pane::Problems)), ("Tests", Some(Pane::Tests)), ("Debug", Some(Pane::Debug)), ("Terminal", None)];
         div()
             .h(px(210.))
@@ -1761,7 +1788,15 @@ impl Workspace {
             .collect()
     }
 
+    /// Build problems, then the language servers' (labelled by server).
+    fn all_problems(&self, cx: &gpui::App) -> Vec<Problem> {
+        let lsp = self.editor.as_ref().and_then(|e| e.read(cx).lsp.as_ref().map(|l| l.problems())).unwrap_or_default();
+        self.problems.iter().cloned().chain(lsp).collect()
+    }
+
     fn problems_view(&self, p: &Palette, cx: &mut Context<Self>) -> impl IntoElement {
+        let problems = self.all_problems(cx);
+        let none = problems.is_empty();
         div()
             .id("problems")
             .size_full()
@@ -1771,7 +1806,7 @@ impl Workspace {
             .gap(px(6.))
             .pt(px(4.))
             .text_size(px(13.))
-            .children(self.problems.iter().enumerate().map(|(ix, prob)| {
+            .children(problems.into_iter().enumerate().map(|(ix, prob)| {
                 let err = prob.severity == Severity::Error;
                 let mut place = prob.file.as_ref().map(|f| f.file_name().unwrap_or_default().to_string_lossy().into_owned()).unwrap_or_default();
                 for n in [prob.line, prob.col].into_iter().flatten() {
@@ -1795,7 +1830,7 @@ impl Workspace {
                     .child(div().ml_auto().flex_none().text_color(p.muted).child(source))
                     .child(div().flex_none().text_color(p.muted).child(place))
             }))
-            .child(div().px(px(10.)).text_color(p.muted).child(match (&self.status, self.problems.is_empty()) {
+            .child(div().px(px(10.)).text_color(p.muted).child(match (&self.status, none) {
                 (Status::Failed(_), _) => "The build failed. Fix the errors and run again.",
                 (_, true) => "No problems",
                 _ => "",
@@ -1804,8 +1839,9 @@ impl Workspace {
 
     // ---------------------------------------------------------------- footer
 
-    fn footer(&self, p: &Palette) -> impl IntoElement {
-        let errors = self.problems.iter().filter(|p| p.severity == Severity::Error).count();
+    fn footer(&self, p: &Palette, cx: &gpui::App) -> impl IntoElement {
+        let errors = self.all_problems(cx).iter().filter(|p| p.severity == Severity::Error).count();
+        let lsp = self.editor.as_ref().and_then(|e| e.read(cx).lsp.as_ref().map(|l| l.chips())).unwrap_or_default();
         let mut mem: Vec<(&str, &'static str, u64)> = Vec::new();
         for (kind, label, ic) in [(Kind::Emulator, "Emulator", "phone"), (Kind::Logcat, "logcat", "")] {
             let sum: u64 = self.mem.iter().filter(|(k, _)| *k == kind).map(|(_, b)| b).sum();
@@ -1850,6 +1886,7 @@ impl Workspace {
             })
             .when_some(self.note.clone(), |d, n| d.child(chip("", truncate(&n, 90), p.muted)))
             .child(div().flex_1())
+            .children(lsp.into_iter().map(|(text, bad)| chip("", truncate(&text, 60), if bad { p.err } else { p.muted })))
             .when_some(self.launch_ms, |d, ms| d.child(chip("", format!("Launched in {ms} ms"), p.muted)))
             .children(gradle)
             .children(mem.into_iter().map(|(label, ic, bytes)| chip(ic, format!("{label} {}", human(bytes)), p.muted)))
@@ -2082,7 +2119,7 @@ impl Render for Workspace {
                     )
                     .when(self.right_open, |d| d.child(self.right_panel(&p, cx))),
             )
-            .child(self.footer(&p))
+            .child(self.footer(&p, cx))
             .children(self.licence_dialog(&p, cx))
     }
 }
