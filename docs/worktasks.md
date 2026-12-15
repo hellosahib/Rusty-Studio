@@ -75,7 +75,12 @@ G2 not yet run cleanly (early figures in report "G2, early").
 - **Merge note:** main renamed user-visible "Kiln" to "Rusty Studio" and the CLI to `rusty`
   (D11, `3217a4a`, `b96ee07`, `7bea12e`); at merge, grep the branch's new strings for "Kiln" and
   `kiln <command>`.
-- **Next step (lead):** the owner's shared-or-cap call. When the agent reports: review the diff, merge into main, resolve the conflicts above, then the
+- **Phase 2: done** (agent finished; branch at `3ebc7b4`, 390 tests and clippy pass). A trial
+  merge with the rename reconciled is committed on local branch `trial-multiproject`, not on
+  main. Budgets: RSS 2–3 MB per extra idle window (met), footprint about 26 MB (missed, mostly
+  window drawing surfaces), reopen 49–55 ms (met, model and tree only).
+- **Next step (lead):** the owner's shared-or-cap call. With the cap: fast-forward main to
+  `trial-multiproject`; with a shared server: change the cap code first. Then, as when the agent reports: review the diff, merge into main, resolve the conflicts above, then the
   after-merge steps in AGENTS.md; rebuild Rusty Studio.app, ask the visual-check session to look at
   multi-window, and add the Compose-previews decision as the next free D-number (D13).
 
