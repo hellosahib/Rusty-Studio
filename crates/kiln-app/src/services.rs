@@ -408,8 +408,7 @@ impl Services {
         });
     }
 
-    /// AVDs with their running emulators (discovery files) and whether Kiln started them.
-/// Render one Compose preview off the UI thread (D13); its image or error comes back as
+    /// Render one Compose preview off the UI thread (D13); its image or error comes back as
     /// `Ev::Preview`. Ok is the command line it runs; Err says why it can't run.
     pub fn preview(&self, key: crate::workspace::PreviewKey, module: String, variant: Option<String>, pid: Arc<AtomicU32>) -> Result<String, String> {
         use kiln_android::preview;
@@ -456,6 +455,7 @@ impl Services {
         Ok(kiln_android::preview::renderer_present(Path::new(&std::env::var_os("HOME").unwrap_or_default())))
     }
 
+    /// AVDs with their running emulators (discovery files) and whether Kiln started them.
     pub fn avds(&self) {
         let (Some(ctx), None) = (self.ctx.clone(), self.mock) else { return };
         let tx = self.tx.clone();
