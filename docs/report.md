@@ -254,6 +254,35 @@ two daemon samples were taken at different points, so they are not comparable. R
 Found here and fixed in 2109ef5: with an included build, every KILN-TASK line was
 printed twice (the trace listener registered once per build of the composite).
 
+### G2, many projects: Rusty Studio's side (quiet machine)
+
+2026-12-15, Rusty Studio.app (release) from f7b4da6, emulator stopped, no Gradle daemon at the
+start. Projects: scratch copies of hello, multi, hello2 (hello), multi2 (multi), hello3 (hello),
+each synced once with `MainActivity.kt` open. Daemon heap from `~/.gradle/gradle.properties`
+(`-Xmx4g`) for every daemon. Family = the app's process tree plus every Gradle or Kotlin daemon
+started during the run (kotlin-lsp's import daemon is not the app's child). One sample per row,
+taken once every server's CPU stayed under 2% for 10 s. MB, macOS footprint / RSS.
+
+| Projects | Row | Family footprint | Family RSS | IDE only (no daemons) |
+|---|---|---|---|---|
+| 1 | one server | 1,446 | 1,929 | 932 / 1,376 |
+| 2 | cap, two live | 1,974 | 2,551 | 1,433 / 1,902 |
+| 2 | focused only (after 2 min) | 1,415 | 1,714 | 874 / 1,061 |
+| 5 | cap, two live | 2,665 | 4,040 | 1,935 / 3,202 |
+| 5 | focused only (after 2 min) | 1,953 | 2,584 | 1,224 / 1,743 |
+
+Per process at 5 projects: kiln-app 379 / 124, each `rusty index` child 10 / 14, each
+kotlin-lsp 731–793 / 1,487–1,549, the one Gradle daemon (kotlin-lsp's import) 730 / 838.
+kiln-app's footprint grows about 38 MB per window (174 at 1, 227 at 2, 379 at 5).
+
+Found here:
+- Fixed in f7b4da6: with the app in the background (another app in front) every window counted
+  as background, so after 2 minutes even the focused project's server stopped. The first
+  two-project run sampled no server at all in its "focused only" row; it is discarded.
+- Open (backlog, Leak): kotlin-lsp's import daemon outlives the app in every run.
+
+Android Studio's side, run by the review session the same way, and the verdict follow.
+
 ### G6, AGP 8 and 9
 
 **Passed.** The sync init script, the trace init script and `android describe` all work on AGP

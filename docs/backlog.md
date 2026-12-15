@@ -84,7 +84,12 @@ holds the open items in detail.
   the server and the app's quit (seen: pid 34240, `-Xmx4g`, parent 1, after a visual check). The
   cap and idle stop make this worse, since each restart can import again. Fix: before stopping a
   kotlin-lsp, adopt its child Gradle and Kotlin daemons into the ledger, and stop them with the
-  window unless another window builds on them.
+  window unless another window builds on them. Seen in every G2 run: one import daemon (about 540 MB footprint)
+  per first window, parent 1 after the quit.
+  One such daemon (no idle timeout of ours, so Gradle's 3-hour default) served 48 imports
+  across two app sessions, three server stops and two quits. Fix options: record daemons that
+  appear in `~/.gradle/daemon/<v>/` during a server's import; give kotlin-lsp's Gradle a short
+  idle timeout; stop them when the last kotlin-lsp exits.
 - The cap's two live servers can exceed 2 GB on real projects: multi's kotlin-lsp reached
   1.40 GB RSS once indexed, hello's 528–821 MB (visual check, warm cache). A per-server heap cap
   or a one-server cap for low-memory Macs may be worth a setting.
