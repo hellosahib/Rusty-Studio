@@ -107,7 +107,8 @@ agent deletes when done. Live language-server checks use `~/Library/Caches/kiln/
 ## Debugging
 
 - `open "target/Rusty Studio.app" --stderr <file>` captures Rusty Studio's `kiln-app:` stderr lines.
-- `--env KILN_LSP_TRACE=<file>` writes every language-server message.
+- `--env KILN_LSP_TRACE=<file>` writes every language-server message. Keep the file (and the
+  `--stderr` file) outside the project: kotlin-lsp re-indexes on each write there, a loop.
 - App arguments (after `--args`): `--project <dir>`, `--appearance dark|light`,
   `--nav files|devices|screen|sdk|git`.
 

@@ -73,19 +73,18 @@ holds the open items in detail.
 
 - While a string's closing quote is not typed yet, the parser may not see a string, so
   completion can open there (a864746 skips strings and comments; both seen on screen).
-- Completion on a synced Compose project never reaches kotlin-lsp, and the index has no Compose
-  names, so ec69a49 (mangled names, imports first) can't show in the app. Seen with a trace:
-  - **kotlin-lsp never settles.** After its Gradle import of a synced project it loops `$/progress`
-    Indexing begin → 100% → end → a new `workDoneProgress/create`, about 55 a second, for 5+
-    minutes at about 130% CPU and 1–1.2 GB RSS; we answer every create at once. The Ready rule
-    never fires, so no `textDocument/completion` is sent. Unsynced projects settle in 12–19 s and
-    complete from kotlin-lsp, Compose `Text` first. Cause unknown (kotlin-lsp, or something in
-    a synced project it keeps re-reading).
-  - **The app never records library jars.** The index takes them only from `.kiln/deps-*.json`,
-    which only `rusty deps` (and the Dependencies view) writes; Sync and Build don't.
-  - **`rusty deps` runs out of heap on the stock Compose template** (`KILN-MODEL-ERROR :app
-    VariantDependencies-debug: Java heap space`, in 3 s, daemon at -Xmx4g). Likely
-    `JsonOutput.toJson` expanding the shared dependency graph into a full tree; unconfirmed.
+- Completion before kotlin-lsp is ready comes from the index: it is asked only when the file is
+  attached and the server Ready (settled for a moment after its last `$/progress`), so the first
+  ~20 s after a start, and after a 2-minute background stop, are the index's. Since 32f1c0c a
+  good sync records the classpath, so the index has the library jars (76 on the Compose
+  template) and Compose `Text` first when imported (ec69a49). Before the first sync it has
+  android.jar only. Not seen on screen yet.
+- The "kotlin-lsp never settles" loop seen with a trace was the trace itself: a `KILN_LSP_TRACE`
+  file inside the project is a write per message, which kotlin-lsp re-indexes (10,067 Indexing
+  runs in 4 minutes, no diagnostics; 3 runs and diagnostics at 16 s with the trace elsewhere).
+  Keep traces and `--stderr` outside the project.
+- `rusty deps` on AGP 9 is untried (no AGP 9 in the Gradle cache): the dump reads the v2 model by
+  getter name (`getKey`, `getDependencies`, `getLibraryInfo`, …).
 - File > Save is disabled while the app is in the background, so ⌘S sent to a background
   window is refused (on-screen checks need full control for saves).
 - A click maps x to a column with one fixed character width: wrong after a tab or a
