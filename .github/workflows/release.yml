@@ -74,6 +74,10 @@ jobs:
 
       - name: Build DMG
         run: |
+          # The tag names the version (v1.2.3 → 1.2.3); a manual run off a branch keeps Cargo.toml's.
+          if [ "${{ github.event_name }}" != workflow_dispatch ] || [ "${{ github.ref_type }}" = tag ]; then
+            export KILN_VERSION="${TAG#v}"
+          fi
           DMG=$(scripts/dmg.sh | tail -1)
           echo "DMG=$DMG" >> "$GITHUB_ENV"
           ls -l "$DMG"

@@ -7,7 +7,8 @@ cd "$(dirname "$0")/../.."
 # A separate target dir, so the remap flags don't invalidate the everyday release build.
 # The remap keeps the builder's home path out of binaries that leave this Mac.
 TARGET=target-dist
-VERSION=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+# KILN_VERSION (set by the release workflow from the tag) wins over Cargo.toml's version.
+VERSION=${KILN_VERSION:-$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)}
 RUSTFLAGS="--remap-path-prefix=$HOME=~ --remap-path-prefix=$PWD=." \
   CARGO_TARGET_DIR=$TARGET cargo build --release -p kiln-app -p kiln-cli
 APP=target/Kiln.app

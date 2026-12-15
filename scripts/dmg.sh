@@ -6,7 +6,8 @@
 set -eu
 cd "$(dirname "$0")/.."
 crates/kiln-app/bundle.sh
-VERSION=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+# KILN_VERSION (set by the release workflow from the tag) wins over Cargo.toml's version.
+VERSION=${KILN_VERSION:-$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)}
 DMG="target/Kiln-$VERSION-arm64.dmg"
 STAGE=$(mktemp -d)
 trap 'rm -rf "$STAGE"' EXIT
