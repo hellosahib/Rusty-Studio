@@ -75,4 +75,42 @@ mod tests {
         assert_eq!(mark_at(&[], 0, 1), None);
         assert_eq!(mark_at(&[h(Deleted, 0, 4)], 0, 0), Some(Deleted));
     }
+
+    struct Host(gpui::Entity<Editor>);
+
+    impl Render for Host {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().size_full().flex().flex_col().child(self.0.clone())
+        }
+    }
+
+    /// After a branch switch: clean tabs take the disk's text, a tab with unsaved edits keeps
+    /// them.
+    #[gpui::test]
+    fn reload_clean_skips_dirty_tabs(cx: &mut gpui::TestAppContext) {
+        let dir = std::env::temp_dir().join(format!("kiln-app-reload-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (a, b) = (dir.join("A.kt"), dir.join("B.kt"));
+        std::fs::write(&a, "a\n").unwrap();
+        std::fs::write(&b, "b\n").unwrap();
+        cx.update(|cx| cx.set_global(crate::theme::Theme(crate::theme::Palette::light())));
+        let ed = cx.new(|cx| Editor::new(dir.clone(), cx));
+        let (_host, cx) = cx.add_window_view(|_, _| Host(ed.clone()));
+        ed.update_in(cx, |ed, w, cx| {
+            ed.open(&a, None, w, cx);
+            ed.open(&b, None, w, cx);
+        });
+        cx.simulate_input("x"); // B.kt, the active tab, now has an unsaved edit
+        std::fs::write(&a, "a on the other branch\n").unwrap();
+        std::fs::write(&b, "b on the other branch\n").unwrap();
+        let text = |ed: &Editor, i: usize| ed.tabs[i].buf.rope.to_string();
+        let n = ed.update(cx, |ed, cx| ed.reload_clean(cx));
+        ed.read_with(cx, |ed, _| {
+            assert_eq!(n, 1);
+            assert_eq!(text(ed, 0), "a on the other branch\n");
+            assert_eq!(text(ed, 1), "xb\n");
+            assert!(!ed.tabs[0].buf.dirty && ed.tabs[1].buf.dirty);
+        });
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }

@@ -106,22 +106,22 @@ impl Repo {
         Ok(Repo { top: PathBuf::from(top.trim_end_matches('\n')), git: probe.git })
     }
 
-    /// `path` relative to the top level. Absolute paths are matched after resolving symlinks
-    /// (macOS's /var is /private/var); relative paths are taken as already top-relative.
+    /// `path` relative to the top level. Relative paths are taken as already top-relative. An
+    /// absolute path outside the top level is retried with its folder's symlinks resolved
+    /// (macOS's /var is /private/var); the file itself is never resolved, so a symlink stays
+    /// itself rather than becoming its target.
     pub fn rel(&self, path: &Path) -> io::Result<PathBuf> {
         if path.is_relative() {
             return Ok(path.to_path_buf());
         }
-        // A deleted file can't be canonicalized; its folder usually can.
-        let real = path
-            .canonicalize()
-            .ok()
-            .or_else(|| Some(path.parent()?.canonicalize().ok()?.join(path.file_name()?)))
-            .unwrap_or_else(|| path.to_path_buf());
-        real.strip_prefix(&self.top)
-            .or_else(|_| path.strip_prefix(&self.top))
+        if let Ok(r) = path.strip_prefix(&self.top) {
+            return Ok(r.to_path_buf());
+        }
+        let real = path.parent().and_then(|d| d.canonicalize().ok()).zip(path.file_name()).map(|(d, n)| d.join(n));
+        real.as_deref()
+            .and_then(|r| r.strip_prefix(&self.top).ok())
             .map(Path::to_path_buf)
-            .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, format!("{} is outside the repository {}", path.display(), self.top.display())))
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, format!("{} is outside the repository {}", path.display(), self.top.display())))
     }
 
     fn rels(&self, paths: &[PathBuf]) -> io::Result<Vec<PathBuf>> {
@@ -597,6 +597,9 @@ mod tests {
         let alias = PathBuf::from(t.0.to_string_lossy().replacen("/private/var/", "/var/", 1));
         assert_eq!(r.rel(&alias.join("proj/gone.kt")).unwrap(), Path::new("proj/gone.kt"));
         assert!(r.rel(Path::new("/etc/hosts")).is_err());
+        // A symlink is staged as itself, not as its target.
+        std::os::unix::fs::symlink("app/A.kt", t.0.join("proj/link.kt")).unwrap();
+        assert_eq!(r.rel(&alias.join("proj/link.kt")).unwrap(), Path::new("proj/link.kt"));
         assert_eq!(r.status().unwrap().files[0].path, Path::new("proj/app/A.kt"));
     }
 }

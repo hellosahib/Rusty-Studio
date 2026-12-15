@@ -69,10 +69,11 @@ fn parse(mut a: Vec<String>) -> Result<Cmd, String> {
 }
 
 fn run(cmd: Cmd, project: Option<PathBuf>) -> std::io::Result<()> {
-    let cwd = std::env::current_dir()?;
-    let repo = Repo::open(&project.unwrap_or_else(|| cwd.clone()))?;
-    // Paths on the command line are relative to the current directory, as in git.
-    let abs = |ps: Vec<PathBuf>| ps.into_iter().map(|p| cwd.join(p)).collect::<Vec<_>>();
+    // Paths on the command line are relative to --project when given, else to the current
+    // directory, as in git.
+    let base = std::env::current_dir()?.join(project.unwrap_or_default());
+    let repo = Repo::open(&base)?;
+    let abs = |ps: Vec<PathBuf>| ps.into_iter().map(|p| base.join(p)).collect::<Vec<_>>();
     match cmd {
         Cmd::Status => {
             let s = repo.status()?;
@@ -91,7 +92,7 @@ fn run(cmd: Cmd, project: Option<PathBuf>) -> std::io::Result<()> {
         }
         Cmd::Diff(p) => {
             // 1-based line ranges, as the editor's gutter shows them.
-            for h in repo.diff_hunks(&cwd.join(p))? {
+            for h in repo.diff_hunks(&base.join(p))? {
                 match h.change {
                     Change::Deleted => println!("deleted {} line(s) above line {}", h.len, h.start + 1),
                     c => println!("{} {}-{}", if c == Change::Added { "added" } else { "modified" }, h.start + 1, h.start + h.len),

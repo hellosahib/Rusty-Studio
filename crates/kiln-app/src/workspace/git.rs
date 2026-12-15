@@ -138,7 +138,12 @@ pub struct GitUi {
 impl GitUi {
     pub fn new(cx: &mut Context<Workspace>) -> Self {
         let message = cx.new(|cx| LineInput::new("", "Commit message", cx));
-        let _sub = cx.subscribe(&message, |w, _, Submitted(_), cx| w.git_commit(cx));
+        // Escape clears the field and submits it empty: not a commit.
+        let _sub = cx.subscribe(&message, |w, _, Submitted(text), cx| {
+            if !text.is_empty() {
+                w.git_commit(cx)
+            }
+        });
         let (tx, rx) = channel();
         Self {
             message,
@@ -160,9 +165,12 @@ impl GitUi {
         }
     }
 
-    /// A project opened: forget the last one's repository.
+    /// A project opened: forget the last one's repository. A fresh channel, so a poll or write
+    /// still running for the old project can't bring its repository back.
     pub fn reset(&mut self) {
         (self.repo, self.status, self.problem, self.output, self.last, self.hunks_for) = (None, None, None, None, None, None);
+        (self.polling, self.working, self.due) = (false, None, false);
+        (self.tx, self.rx) = channel();
         self.marks.clear();
         self.branches.clear();
     }
@@ -606,10 +614,14 @@ mod tests {
         std::fs::write(dir.join("app/A.kt"), "val a = 1\nval b = 2\n").unwrap();
         git(&["add", "."]);
         git(&["commit", "-q", "-m", "init"]);
+        git(&["branch", "other"]);
         std::fs::write(dir.join("app/A.kt"), "val a = 1\nval b = 3\nval c = 4\n").unwrap();
         std::fs::write(dir.join("app/New.kt"), "x\n").unwrap();
 
-        cx.update(|cx| cx.set_global(Theme(Palette::light())));
+        cx.update(|cx| {
+            cx.set_global(Theme(Palette::light()));
+            cx.bind_keys(crate::editor::bindings());
+        });
         let (w, cx) = cx.add_window_view(|window, cx| Workspace::new(Some(dir.clone()), Auto::default(), Some(Mock::Ok), None, window, cx));
         let settle = |cx: &mut gpui::VisualTestContext, done: &dyn Fn(&Workspace) -> bool| {
             for _ in 0..300 {
@@ -650,6 +662,29 @@ mod tests {
         assert!(out.is_some_and(|(ok, t)| ok && t.ends_with("change b")));
         assert_eq!(msg, "");
         assert_eq!(files.len(), 1); // New.kt, still untracked
+
+        // Switching: refused while a buffer is unsaved, then by git while A.kt has a change
+        // `other` would overwrite; with the file back as committed, it switches.
+        cx.simulate_input("z");
+        w.update(cx, |w, cx| w.switch_branch("other".into(), cx));
+        let refused = w.read_with(cx, |w, _| (w.git.working, w.git.output.clone()));
+        assert!(refused.0.is_none() && refused.1.is_some_and(|(ok, t)| !ok && t.starts_with("Save or close")));
+        cx.simulate_keystrokes("cmd-s");
+        settle(cx, &|w| w.git.status.as_ref().is_some_and(|s| s.files.len() == 2) && !w.git.polling);
+        w.update(cx, |w, cx| w.switch_branch("other".into(), cx));
+        settle(cx, &|w| w.git.working.is_none());
+        let out = w.read_with(cx, |w, _| w.git.output.clone().unwrap());
+        assert!(!out.0 && out.1.contains("would be overwritten"), "{out:?}");
+        std::fs::write(dir.join("app/A.kt"), "val a = 1\nval b = 3\nval c = 4\n").unwrap();
+        w.update(cx, |w, cx| w.switch_branch("other".into(), cx));
+        settle(cx, &|w| w.git.working.is_none() && !w.git.polling && w.branch.as_deref() == Some("other"));
+        let out = w.read_with(cx, |w, _| w.git.output.clone().unwrap());
+        assert!(out.0 && out.1.contains("Switched to branch 'other'"), "{out:?}");
+        assert_eq!(std::fs::read_to_string(dir.join("app/A.kt")).unwrap(), "val a = 1\nval b = 2\n");
+        // The open tab took the branch's text: nothing unsaved, and saving changes nothing.
+        cx.simulate_keystrokes("cmd-s");
+        assert!(w.read_with(cx, |w, cx| !w.editor.as_ref().unwrap().read(cx).has_unsaved()));
+        assert_eq!(std::fs::read_to_string(dir.join("app/A.kt")).unwrap(), "val a = 1\nval b = 2\n");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }
