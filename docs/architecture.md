@@ -17,7 +17,8 @@ kiln-debug    JDWP client: breakpoints, step, frames, locals              (no Ki
 kiln-lsp      LSP client over stdio, fake server, jdtls/kotlin-lsp hosting,
               verified downloads into ~/Library/Caches/kiln/servers   -> proc
 kiln-mcp      MCP over stdio and loopback HTTP                            -> android, proc, trace
-kiln-cli      the `kiln` binary                                           -> android, debug, lsp, mcp, proc, trace
+kiln-git      Git through the git CLI: status, hunks, stage, commit, switch (no Kiln deps)
+kiln-cli      the `kiln` binary                                           -> android, debug, git, lsp, mcp, proc, trace
 kiln-app      the `kiln-app` binary (gpui)                                -> android, mcp, proc
 ```
 
@@ -174,6 +175,15 @@ a line containing the text arrives, so scripts and tests terminate.
 - The right panel stays closed (reserved for previews).
 - States from the design: building (progress in the capsule, Stop active), failed (Problems
   badge), no device, and welcome.
+- Git (`kiln-git`, `workspace/git.rs`, `editor/git.rs`): `git` on PATH (else /usr/bin/git), one
+  short process per call with `LC_ALL=C`, `GIT_TERMINAL_PROMPT=0`, no pager or prompts; reads use
+  `--no-optional-locks`. Status (`--porcelain=v2 -z --branch`) every 3 s while the window is
+  active and on focus, save and tab change; names in the tree carry M/A/D/U/? marks with folder
+  roll-up; the gutter marks lines changed against HEAD on disk. The Source Control tab stages,
+  unstages and commits (message required; hooks run; their output is shown on failure). The
+  branch pill switches local branches with `git switch --no-guess`, refused while a buffer is
+  unsaved and whenever git refuses. A held `index.lock` is retried for 1 s, then reported, never
+  deleted. Never push, force, reset a branch, amend or skip hooks.
 - Start screen: New Project, Open Folder and Recent (`~/Library/Application Support/Kiln/
   recent.json`, at most 10, written on every successful open; missing folders greyed with a
   remove button). Clone Repository stays hidden until Git lands. A folder with no settings or

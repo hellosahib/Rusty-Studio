@@ -48,6 +48,7 @@ kiln devices                   # online devices with API level and ABI
 kiln emulator start <avd> --headless
 kiln build                     # assembleDebug; prints tasks, problems, APK and trace path
 kiln run                       # build, install (skipped when unchanged), launch, TotalTime
+kiln git status|diff <f>|stage <f>|unstage <f>|commit -m <msg>|branches|switch <b>   # never pushes
 kiln new --name Demo --template compose|views|none --package dev.demo --min-sdk 24 ~/dev/Demo
 kiln logcat --until onCreate --timeout 30
 kiln trace                     # the ten slowest steps of the newest run
