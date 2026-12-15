@@ -613,6 +613,10 @@ mod tests {
         // Client allows, user denies.
         assert!(text(forward(&dir, &root, all, Some("cc"), &create, &here)).contains("not approved in Kiln"));
         assert!(!target.exists());
+        // Read-only and the app's: open_file reaches the window's hook over the socket.
+        let open = json!({"jsonrpc": "2.0", "id": 6, "method": "tools/call", "params": {"name": "open_file", "arguments": {"path": "settings.gradle.kts"}}});
+        let r = forward(&dir, &root, Allow::default(), None, &open, &here).unwrap();
+        assert_eq!(r["result"]["structuredContent"], json!({"shown": true}));
         // Client allows, user allows once: it runs (whatever create_project itself then says).
         *answer.lock().unwrap() = Answer::Once;
         assert!(!text(forward(&dir, &root, all, Some("cc"), &create, &here)).contains("not approved"));

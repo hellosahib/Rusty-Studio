@@ -545,8 +545,8 @@ impl Drop for Lsp {
 }
 
 /// Only without a project's supervisor (tests, `--lsp-check`): the window hands its servers the
-/// shared ledger with [`Lsp::use_supervisor`], now that every Kiln binary reads
-/// Kind::LanguageServer (older ones set a ledger holding one aside as corrupt).
+/// shared ledger with [`Lsp::use_supervisor`], now that Kiln reads Kind::LanguageServer
+/// (binaries built before it set a ledger holding one aside as corrupt).
 fn ledger() -> PathBuf {
     std::env::temp_dir().join("kiln-lsp/app-ledger.json")
 }

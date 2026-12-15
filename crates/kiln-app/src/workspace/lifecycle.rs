@@ -220,6 +220,18 @@ mod tests {
         let ed = w.read_with(vcx, |w, _| w.editor.clone().unwrap());
         ed.update_in(vcx, |ed, window, cx| ed.open(&base.join("one/A.kt"), Some((0, 0)), window, cx));
         vcx.simulate_input("x");
+        // A call waiting on the approval card when the project goes.
+        let (tx, waiting) = std::sync::mpsc::channel();
+        let ask = kiln_mcp::Ask {
+            tool: "tap".into(),
+            what: "tap at 1, 2".into(),
+            device: None,
+            first_build: false,
+            client: None,
+            session_ok: true,
+            deadline: std::time::Instant::now() + std::time::Duration::from_secs(60),
+        };
+        w.update_in(vcx, |w, window, cx| w.on_approve(ask, tx, window, cx));
         // The same project: nothing to ask, it stays.
         w.update_in(vcx, |w, window, cx| w.open_request(&base.join("one"), window, cx));
         assert!(!vcx.has_pending_prompt());
@@ -228,6 +240,7 @@ mod tests {
         vcx.simulate_prompt_answer("Don't Save");
         vcx.run_until_parked();
         assert_eq!(w.read_with(vcx, |w, _| w.root.clone()), Some(base.join("two")));
+        assert!(matches!(waiting.try_recv(), Err(std::sync::mpsc::TryRecvError::Disconnected)), "refused with the old project");
         let _ = std::fs::remove_dir_all(&base);
     }
 

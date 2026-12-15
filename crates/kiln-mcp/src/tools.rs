@@ -310,7 +310,7 @@ impl Call {
                 plain(&s.name, 80),
                 s.package,
                 s.min_sdk,
-                s.dir.display()
+                plain(&s.dir.display().to_string(), 200)
             ),
             other => format!("{other:?}"),
         }
@@ -319,7 +319,7 @@ impl Call {
 
 /// `s` on one line, at most `max` characters: control and bidi/zero-width characters are
 /// escaped, so untrusted text can't hide or reorder what the card says.
-fn plain(s: &str, max: usize) -> String {
+pub(crate) fn plain(s: &str, max: usize) -> String {
     let hidden = |c: char| c.is_control() || matches!(c, '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}' | '\u{feff}');
     let mut out = String::new();
     for (i, c) in s.chars().enumerate() {

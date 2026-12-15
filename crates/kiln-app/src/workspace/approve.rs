@@ -1,6 +1,7 @@
 //! The MCP approval card: a call an agent made that Kiln's flags don't cover waits here for the
 //! user (kiln-mcp's `Approver`, which refuses it after 60 s). Non-modal, top right. Deny has the
-//! focus, so Return and Escape both deny; allowing takes a click or Tab first.
+//! focus, so Return and Escape both deny; allowing takes a click or Tab first, and neither counts
+//! in the card's first second, so keys typed for the editor can't approve.
 
 use std::collections::VecDeque;
 use std::sync::mpsc::Sender;
@@ -32,13 +33,18 @@ pub(super) struct Approvals {
     /// The focused button: 0 Deny, 1 Allow Once, 2 Allow for This Session.
     choice: usize,
     focus: FocusHandle,
+    /// When the card on top appeared: allowing, by key or click, waits out [`GRACE`].
+    shown: Instant,
 }
+
+/// The card takes the keyboard from whatever had it; this long, only denying counts.
+const GRACE: std::time::Duration = std::time::Duration::from_secs(1);
 
 const CHOICES: [Answer; 3] = [Answer::Deny, Answer::Once, Answer::Session];
 
 impl Approvals {
     pub fn new(focus: FocusHandle) -> Self {
-        Approvals { queue: VecDeque::new(), choice: 0, focus }
+        Approvals { queue: VecDeque::new(), choice: 0, focus, shown: Instant::now() }
     }
 }
 
@@ -48,6 +54,7 @@ impl Workspace {
         self.approvals.queue.push_back((ask, reply));
         if self.approvals.queue.len() == 1 {
             self.approvals.choice = 0;
+            self.approvals.shown = Instant::now();
             window.focus(&self.approvals.focus, cx);
         }
         cx.notify();
@@ -55,6 +62,9 @@ impl Workspace {
 
     /// Answer the card on top. Allowing a tool for the session answers its other cards too.
     pub(super) fn answer_approval(&mut self, answer: Answer, window: &mut Window, cx: &mut Context<Self>) {
+        if answer != Answer::Deny && self.approvals.shown.elapsed() < GRACE {
+            return;
+        }
         let Some((ask, reply)) = self.approvals.queue.pop_front() else { return };
         eprintln!("kiln-app: MCP {} {}", ask.tool, match answer {
             Answer::Once => "allowed once",
@@ -92,6 +102,7 @@ impl Workspace {
                 None => window.focus(&self.focus, cx),
             }
         } else {
+            self.approvals.shown = Instant::now();
             window.focus(&self.approvals.focus, cx);
         }
         cx.notify();
@@ -111,6 +122,9 @@ impl Workspace {
     }
 
     fn move_choice(&mut self, step: usize, cx: &mut Context<Self>) {
+        if self.approvals.shown.elapsed() < GRACE {
+            return;
+        }
         let n = self.choices();
         self.approvals.choice = (self.approvals.choice + step) % n;
         cx.notify();
@@ -258,6 +272,8 @@ mod tests {
             vcx.run_until_parked();
             rx
         }
+        // As if the card has been up for a while.
+        let settle = |w: &gpui::Entity<Workspace>, vcx: &mut gpui::VisualTestContext| w.update(vcx, |w, _| w.approvals.shown -= GRACE);
         let long = Duration::from_secs(60);
 
         let rx = show(&w, vcx, "tap", long);
@@ -271,21 +287,33 @@ mod tests {
         vcx.simulate_keystrokes("escape");
         assert_eq!(rx.try_recv(), Ok(Answer::Deny));
 
+        // Typed the moment it appears (keys meant for the editor): Tab is ignored, Return denies.
         let rx = show(&w, vcx, "run_gradle_task", long);
+        vcx.simulate_keystrokes("tab enter");
+        assert_eq!(rx.try_recv(), Ok(Answer::Deny));
+
+        let rx = show(&w, vcx, "run_gradle_task", long);
+        settle(&w, vcx);
         vcx.simulate_keystrokes("tab enter");
         assert_eq!(rx.try_recv(), Ok(Answer::Once));
         // No session choice for Gradle tasks: Tab twice wraps back to Deny.
         let rx = show(&w, vcx, "run_gradle_task", long);
+        settle(&w, vcx);
         vcx.simulate_keystrokes("tab tab enter");
         assert_eq!(rx.try_recv(), Ok(Answer::Deny));
 
         // Two taps and a task wait; the session answer covers both taps, the task still waits.
         let (a, b, c) = (show(&w, vcx, "tap", long), show(&w, vcx, "run_gradle_task", long), show(&w, vcx, "tap", long));
+        settle(&w, vcx);
         vcx.simulate_keystrokes("shift-tab enter");
         assert_eq!((a.try_recv(), c.try_recv()), (Ok(Answer::Session), Ok(Answer::Session)));
         assert!(b.try_recv().is_err());
         assert_eq!(w.read_with(vcx, |w, _| w.approvals.queue.len()), 1);
+        // The next card has its own second: an instant click on Allow Once does nothing.
         let once = vcx.debug_bounds("approval-once").unwrap();
+        vcx.simulate_click(once.center(), gpui::Modifiers::default());
+        assert!(b.try_recv().is_err());
+        settle(&w, vcx);
         vcx.simulate_click(once.center(), gpui::Modifiers::default());
         assert_eq!(b.try_recv(), Ok(Answer::Once));
 

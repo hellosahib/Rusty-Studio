@@ -466,6 +466,13 @@ impl Workspace {
             }
             self.quit_armed = false;
             self.persist_close(cx);
+            // The old project's MCP side goes with it: waiting calls are refused, and its server
+            // stops so no card of its can show over the new project.
+            self.drop_approvals();
+            *crate::instance::FORWARD.lock().unwrap_or_else(|e| e.into_inner()) = None;
+            if let Some(m) = self.mcp.take() {
+                m.stop();
+            }
             (self.recovered, self.session_saved) = (Vec::new(), None);
         }
         self.name = root.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();

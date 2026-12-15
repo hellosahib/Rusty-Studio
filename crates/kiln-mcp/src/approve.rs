@@ -16,7 +16,7 @@ use std::sync::Mutex;
 use std::sync::mpsc::{RecvTimeoutError, Sender, channel};
 use std::time::{Duration, Instant};
 
-use crate::tools::{Allow, Call, gate, read_only};
+use crate::tools::{Allow, Call, gate, plain, read_only};
 
 /// The user's answer on the card.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -82,7 +82,7 @@ impl Approver {
             what: call.describe(),
             device: call.device().map(|d| d.map(str::to_string)),
             first_build,
-            client,
+            client: client.map(|c| plain(&c, 60)),
             session_ok,
             deadline: Instant::now() + self.timeout,
         };
