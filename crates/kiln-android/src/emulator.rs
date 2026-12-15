@@ -104,6 +104,9 @@ fn details(name: String, dir: PathBuf, ini: &str, config: &str) -> Avd {
 }
 
 fn boot_args(avd: &str, port: u16, headless: bool) -> Vec<String> {
+    // A headless emulator starts no gRPC server unless asked for a port (Studio's convention:
+    // console 5554 → gRPC 8554). If that port is taken it starts without one; screencap remains.
+    let grpc = (port + 3000).to_string();
     let port = port.to_string();
     let mut a = vec![
         "-avd",
@@ -114,6 +117,8 @@ fn boot_args(avd: &str, port: u16, headless: bool) -> Vec<String> {
         "none",
         "-netspeed",
         "full",
+        "-grpc",
+        &grpc,
         "-grpc-use-token",
     ];
     if headless {
@@ -133,7 +138,7 @@ fn serial_port(serial: &str) -> Option<u16> {
     serial.strip_prefix("emulator-")?.parse().ok()
 }
 
-/// Boot `-avd <name> -port <free> -netdelay none -netspeed full -grpc-use-token` (plus
+/// Boot `-avd <name> -port <free> -netdelay none -netspeed full -grpc <port+3000> -grpc-use-token` (plus
 /// `-no-window -read-only` when headless) through the supervisor as Kind::Emulator, wait until
 /// sys.boot_completed is 1 (180 s), and return the serial. The serial comes from the emulator's
 /// discovery file, matched by `avd.id`; `-port` stays as the fallback, because an emulator that
@@ -183,7 +188,7 @@ pub fn boot(ctx: &Ctx, avd: &str, headless: bool) -> anyhow::Result<String> {
     Ok(serial)
 }
 
-/// A running emulator's discovery file, `pid_<pid>.ini`.
+/// A running emulator's discovery file, `pid_<pid>_info.ini` (`pid_<pid>.ini` also read).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Running {
     pub pid: u32,
@@ -227,6 +232,12 @@ fn ours<'a>(running: &'a [Running], avd: &str, child: u32, before: &[u32]) -> Op
 /// Discovery files of live emulators. The emulator writes them under `$XDG_RUNTIME_DIR` when
 /// that is set, else `~/Library/Caches/TemporaryItems`; both are read. A file whose pid is gone
 /// is stale and skipped.
+/// `pid_<pid>_info` (emulator 36) or `pid_<pid>` → the pid.
+fn discovery_pid(stem: &str) -> Option<u32> {
+    let s = stem.strip_prefix("pid_")?;
+    s.strip_suffix("_info").unwrap_or(s).parse().ok()
+}
+
 pub fn running(env: &crate::env::Env) -> Vec<Running> {
     let xdg = env
         .vars
@@ -241,9 +252,7 @@ pub fn running(env: &crate::env::Env) -> Vec<Running> {
     for dir in dirs {
         let Ok(rd) = fs::read_dir(dir) else { continue };
         for p in rd.filter_map(|e| Some(e.ok()?.path())) {
-            let pid = p
-                .file_stem()
-                .and_then(|s| s.to_str()?.strip_prefix("pid_")?.parse().ok());
+            let pid = p.file_stem().and_then(|s| discovery_pid(s.to_str()?));
             let Some(r) = pid.and_then(|pid| parse_discovery(pid, &fs::read_to_string(&p).ok()?))
             else {
                 continue;
@@ -297,7 +306,7 @@ mod tests {
     fn args() {
         assert_eq!(
             boot_args("Some_AVD", 5556, false).join(" "),
-            "-avd Some_AVD -port 5556 -netdelay none -netspeed full -grpc-use-token"
+            "-avd Some_AVD -port 5556 -netdelay none -netspeed full -grpc 8556 -grpc-use-token"
         );
         assert!(boot_args("a", 5554, true).ends_with(&["-no-window".into(), "-read-only".into()]));
         assert_eq!(free_port(&[]), Some(5554));
@@ -361,6 +370,13 @@ mod tests {
             (Some((1080, 2400, 420)), Some(2048), true)
         );
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn discovery_file_names() {
+        assert_eq!(discovery_pid("pid_60971_info"), Some(60971));
+        assert_eq!(discovery_pid("pid_42"), Some(42));
+        assert_eq!(discovery_pid("other_1"), None);
     }
 
     #[test]
