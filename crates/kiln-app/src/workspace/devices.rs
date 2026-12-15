@@ -6,7 +6,7 @@ use std::time::Instant;
 
 use gpui::{Bounds, Context, FontWeight, ImageSource, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, Window, canvas, div, img, point, prelude::*, px};
 
-use super::{Nav, Workspace, device_label, pill};
+use super::{Nav, RightTab, Workspace, device_label, pill};
 use crate::icons::icon;
 use crate::services::{AvdRow, FRAME_WIDTH, Pointer};
 use kiln_android::emulator::Avd;
@@ -83,12 +83,7 @@ impl Workspace {
     /// The right-hand panel holds Running Devices; frames flow only while it is open.
     pub(super) fn toggle_right(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.right_open = !self.right_open;
-        if self.right_open {
-            self.start_frames();
-        } else {
-            self.stop_frames(window);
-        }
-        cx.notify();
+        self.set_right_tab(self.preview.tab, window, cx);
     }
 
     /// The board's right panel (ApplePreview's aside): 340 px, glass, scrolls when the screen
@@ -108,8 +103,20 @@ impl Workspace {
             .border_color(p.hair)
             .rounded(px(16.))
             .shadow(p.shadow())
-            .child(div().text_size(px(13.)).font_weight(FontWeight::SEMIBOLD).child("Running Devices"))
-            .child(self.running_devices(p, cx))
+            .child(div().flex().gap(px(12.)).text_size(px(13.)).children([(RightTab::Devices, "Running Devices"), (RightTab::Preview, "Preview")].map(|(tab, label)| {
+                let on = self.preview.tab == tab;
+                div()
+                    .id(label)
+                    .cursor_pointer()
+                    .font_weight(if on { FontWeight::SEMIBOLD } else { FontWeight::NORMAL })
+                    .text_color(if on { p.text } else { p.muted })
+                    .child(label)
+                    .on_click(cx.listener(move |w, _, window, cx| w.set_right_tab(tab, window, cx)))
+            })))
+            .child(match self.preview.tab {
+                RightTab::Devices => self.running_devices(p, cx).into_any_element(),
+                RightTab::Preview => self.preview_panel(p, cx).into_any_element(),
+            })
     }
 
     /// Frames flow only while Running Devices is the visible tab.

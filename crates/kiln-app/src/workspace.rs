@@ -9,6 +9,7 @@ mod git;
 mod lifecycle;
 mod newproject;
 mod prefs;
+mod preview;
 mod project_search;
 mod restore;
 mod sdk;
@@ -19,6 +20,8 @@ pub use sdk::{print_sdk, sdk_view};
 pub use lifecycle::{NewProject, OpenRecent};
 pub use newproject::bindings as sheet_bindings;
 pub use approve::bindings as approval_bindings;
+pub use preview::{Key as PreviewKey, PREVIEW_WIDTH};
+use preview::RightTab;
 
 use std::cell::Cell;
 use std::collections::VecDeque;
@@ -222,8 +225,10 @@ pub struct Workspace {
     focused_at: Instant,
     /// Holds focus when no editor or field does, so menu actions still reach the workspace.
     focus: gpui::FocusHandle,
-    /// The right-hand panel (Running Devices); frames flow only while it is open.
+    /// The right-hand panel (Running Devices, Preview); frames flow only while it is open.
     right_open: bool,
+    /// The right panel's Preview tab (D13).
+    preview: preview::PreviewUi,
     /// Don't Save was chosen: unsaved files no longer hold up quit, close or a switch.
     quit_armed: bool,
     /// The Save / Don't Save / Cancel dialog is up.
@@ -436,6 +441,7 @@ impl Workspace {
             focus: cx.focus_handle(),
             focused_at: Instant::now(),
             right_open: false,
+            preview: preview::PreviewUi::default(),
             quit_armed: false,
             asking: false,
             note: None,
@@ -514,6 +520,7 @@ impl Workspace {
                 m.stop();
             }
             self.terminal = None;
+            self.preview_stop(Some(window));
             (self.recovered, self.session_saved) = (Vec::new(), None);
         }
         self.name = root.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
@@ -526,6 +533,7 @@ impl Workspace {
         let editor = cx.new(|cx| Editor::new(root.clone(), cx));
         cx.observe(&editor, |w, _, cx| {
             w.maybe_load_xml(cx);
+            w.preview_editor_changed(cx);
             cx.notify()
         })
         .detach();
@@ -538,6 +546,7 @@ impl Workspace {
             if w.xml_requested && path.components().any(|c| c.as_os_str() == "res") {
                 w.services.load_xml();
             }
+            w.preview_saved(path, cx);
         })
         .detach();
         self.tree = Some(node);
@@ -905,6 +914,7 @@ impl Workspace {
         self.drop_approvals();
         // Its Drop hangs up the shell (SIGHUP, then SIGKILL after 3 s).
         self.terminal = None;
+        self.preview_stop(None);
     }
 
     /// Show the Terminal tab's shell, starting it the first time, and give it the keys.
@@ -1023,6 +1033,7 @@ impl Workspace {
                     self.avds = rows;
                 }
                 Ev::Frame(image, w, h) => self.on_frame(image, w, h, window, cx),
+                Ev::Preview(key, res, done) => self.on_preview(key, res, done, window, cx),
                 Ev::Xml(intel) => {
                     if let Some(ed) = &self.editor {
                         ed.update(cx, |ed, _| ed.xml = Some(intel));
@@ -1045,7 +1056,7 @@ impl Workspace {
                         self.services.avds();
                     }
                     self.devices = d;
-                    if self.right_open && self.frame_stop.is_none() {
+                    if self.right_open && self.preview.tab == RightTab::Devices && self.frame_stop.is_none() {
                         self.start_frames();
                     }
                 }

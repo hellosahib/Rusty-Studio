@@ -1,0 +1,671 @@
+//! The right panel's Preview tab (D13): the active Kotlin file's `@Preview`, rendered to a PNG by
+//! the Android CLI out of process. Only the preview on screen renders, one render at a time per
+//! window (latest request wins). Switching files shows the last image at once (memory, else the
+//! PNG on disk) under an "Updating preview" banner while it re-renders.
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
+
+use gpui::{Context, FontWeight, ImageSource, RenderImage, Window, div, img, prelude::*, px};
+
+use super::{Workspace, pill};
+use crate::theme::Palette;
+
+/// The in-memory cache's cap, counted as decoded bytes (width × height × 4).
+pub const CACHE_BYTES: usize = 10 << 20;
+/// Previews are scaled down to this width before they are cached: the panel's 314 px view at 2×.
+pub const PREVIEW_WIDTH: u32 = 628;
+
+/// (Kotlin file, preview FQN).
+pub type Key = (PathBuf, String);
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum RightTab {
+    #[default]
+    Devices,
+    Preview,
+}
+
+/// Decoded previews, least recently used first. Past [`CACHE_BYTES`] the oldest go, never the
+/// newest (the one on screen), even when it alone is over the cap.
+#[derive(Default)]
+pub struct Cache {
+    items: Vec<(Key, Arc<RenderImage>)>,
+    bytes: usize,
+}
+
+fn bytes(i: &RenderImage) -> usize {
+    i.as_bytes(0).map_or(0, <[u8]>::len)
+}
+
+impl Cache {
+    pub fn peek(&self, k: &Key) -> Option<&Arc<RenderImage>> {
+        self.items.iter().find(|(key, _)| key == k).map(|(_, i)| i)
+    }
+
+    /// Mark `k` most recently used.
+    pub fn touch(&mut self, k: &Key) -> bool {
+        let Some(ix) = self.items.iter().position(|(key, _)| key == k) else { return false };
+        let it = self.items.remove(ix);
+        self.items.push(it);
+        true
+    }
+
+    /// Insert or replace `k` as the most recently used; returns the images to release
+    /// (`window.drop_image`): the one replaced and the ones evicted.
+    pub fn put(&mut self, k: Key, image: Arc<RenderImage>) -> Vec<Arc<RenderImage>> {
+        let mut out = Vec::new();
+        if let Some(ix) = self.items.iter().position(|(key, _)| *key == k) {
+            let (_, old) = self.items.remove(ix);
+            self.bytes -= bytes(&old);
+            out.push(old);
+        }
+        self.bytes += bytes(&image);
+        self.items.push((k, image));
+        while self.bytes > CACHE_BYTES && self.items.len() > 1 {
+            let (_, old) = self.items.remove(0);
+            self.bytes -= bytes(&old);
+            out.push(old);
+        }
+        out
+    }
+
+    #[cfg(test)]
+    pub fn bytes(&self) -> usize {
+        self.bytes
+    }
+
+    #[cfg(test)]
+    pub fn keys(&self) -> impl Iterator<Item = &Key> {
+        self.items.iter().map(|(k, _)| k)
+    }
+
+    pub fn clear(&mut self) -> Vec<Arc<RenderImage>> {
+        self.bytes = 0;
+        self.items.drain(..).map(|(_, i)| i).collect()
+    }
+}
+
+/// The `@Preview` functions of a Kotlin file, as the Android CLI names them: the package, then
+/// `<File>Kt` (or the `@file:JvmName`) for a top-level function, the class or object for a member
+/// (`Outer.Inner` when nested). Annotations named `Preview…` count (`@PreviewLightDark` and the
+/// like). A scan of the text with comments and strings blanked: tree-sitter-kotlin-ng 1.1 reads
+/// `@Preview @Composable private fun A() {}` followed by another annotated function as an
+/// expression.
+/// ponytail: companion-object previews are skipped; nested classes are unchecked against the CLI.
+pub fn previews(path: &Path, src: &str) -> Vec<String> {
+    let stem = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+    let facade = regex::Regex::new(r#"@file\s*:\s*JvmName\s*\(\s*"([^"]+)""#)
+        .ok()
+        .and_then(|r| Some(r.captures(src)?[1].to_string()))
+        .unwrap_or_else(|| format!("{}Kt", upper_first(&stem)));
+    let code = blank(src);
+    let toks = tokens(&code);
+    let ident = |t: &str| t.starts_with(|c: char| c.is_alphabetic() || c == '_');
+    let (mut out, mut pkg) = (Vec::new(), String::new());
+    // One entry per open `{`: the class or object it is the body of, else None.
+    let mut scopes: Vec<Option<&str>> = Vec::new();
+    let (mut class, mut preview, mut i) = (None::<Option<&str>>, false, 0);
+    while i < toks.len() {
+        match toks[i] {
+            "package" if scopes.is_empty() => {
+                let mut j = i + 1;
+                while toks.get(j).is_some_and(|t| ident(t)) {
+                    pkg.push_str(toks[j]);
+                    pkg.push('.');
+                    j += 1;
+                    if toks.get(j) != Some(&".") {
+                        break;
+                    }
+                    j += 1;
+                }
+                i = j;
+                continue;
+            }
+            "@" => {
+                // `@a.b.Name` and its arguments.
+                let mut j = i + 1;
+                let mut name = "";
+                while toks.get(j).is_some_and(|t| ident(t)) {
+                    name = toks[j];
+                    j += 1;
+                    if toks.get(j) != Some(&".") {
+                        break;
+                    }
+                    j += 1;
+                }
+                preview |= name.starts_with("Preview");
+                if toks.get(j) == Some(&"(") {
+                    let mut depth = 0;
+                    while j < toks.len() {
+                        depth += (toks[j] == "(") as i32 - (toks[j] == ")") as i32;
+                        j += 1;
+                        if depth == 0 {
+                            break;
+                        }
+                    }
+                }
+                i = j;
+                continue;
+            }
+            "class" | "object" | "interface" => {
+                class = Some(toks.get(i + 1).copied().filter(|t| ident(t)));
+                preview = false;
+            }
+            "fun" => {
+                // The name is the identifier right before the parameters (after `<T>`, `Receiver.`).
+                let name = (i + 1..toks.len()).find(|&j| toks[j] == "(").map(|j| toks[j - 1]).filter(|n| ident(n));
+                if preview
+                    && let Some(name) = name
+                    && scopes.iter().all(Option::is_some)
+                {
+                    let owner = if scopes.is_empty() { facade.clone() } else { scopes.iter().flatten().copied().collect::<Vec<_>>().join(".") };
+                    out.push(format!("{pkg}{owner}.{name}"));
+                }
+                (preview, class) = (false, None);
+            }
+            "{" => scopes.push(class.take().flatten()),
+            "}" => {
+                scopes.pop();
+                preview = false;
+            }
+            "val" | "var" | "typealias" => preview = false,
+            _ => {}
+        }
+        i += 1;
+    }
+    out
+}
+
+/// `src` with comments removed and string and char literals emptied, so braces in them don't count.
+fn blank(src: &str) -> String {
+    let b = src.as_bytes();
+    let (mut out, mut i) = (Vec::with_capacity(b.len()), 0);
+    while i < b.len() {
+        let rest = &b[i..];
+        if rest.starts_with(b"//") {
+            i += rest.iter().position(|&c| c == b'\n').unwrap_or(rest.len());
+        } else if rest.starts_with(b"/*") {
+            i += rest.windows(2).position(|w| w == b"*/").map_or(rest.len(), |p| p + 2);
+            out.push(b' ');
+        } else if rest.starts_with(b"\"\"\"") {
+            i += 3 + rest[3..].windows(3).position(|w| w == b"\"\"\"").map_or(rest.len() - 3, |p| p + 3);
+            out.extend_from_slice(b"\"\"");
+        } else if b[i] == b'"' || b[i] == b'\'' {
+            let q = b[i];
+            i += 1;
+            while i < b.len() && b[i] != q && b[i] != b'\n' {
+                i += if b[i] == b'\\' { 2 } else { 1 };
+            }
+            i += 1;
+            out.extend_from_slice(&[q, q]);
+        } else {
+            out.push(b[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// Identifiers (and keywords) and single punctuation characters.
+fn tokens(code: &str) -> Vec<&str> {
+    let mut out = Vec::new();
+    let mut start = None;
+    for (i, c) in code.char_indices() {
+        let word = c.is_alphanumeric() || c == '_';
+        if !word && let Some(s) = start.take() {
+            out.push(&code[s..i]);
+        }
+        if word {
+            start.get_or_insert(i);
+        } else if !c.is_whitespace() {
+            out.push(&code[i..i + c.len_utf8()]);
+        }
+    }
+    out.extend(start.map(|s| &code[s..]));
+    out
+}
+
+fn upper_first(s: &str) -> String {
+    let mut c = s.chars();
+    c.next().map(|f| f.to_uppercase().chain(c).collect()).unwrap_or_default()
+}
+
+/// The Preview tab's state.
+#[derive(Default)]
+pub struct PreviewUi {
+    pub tab: RightTab,
+    /// The Kotlin file shown and its previews.
+    pub file: Option<PathBuf>,
+    pub fqns: Vec<String>,
+    /// The preview picked per file, for the window's life.
+    pub picked: HashMap<PathBuf, String>,
+    pub cache: Cache,
+    pub running: Option<Key>,
+    pub queued: Option<Key>,
+    /// The last render of a preview failed: its first compiler error line. Its image is stale.
+    pub errors: HashMap<Key, String>,
+    /// The command of the latest render, shown under the image.
+    pub command: Option<String>,
+    /// Why nothing renders (no Android CLI, still opening), shown instead of the image.
+    pub blocked: Option<String>,
+    /// The CLI's renderer is downloaded (None: not looked yet). Without it the tab asks first.
+    pub renderer: Option<bool>,
+    /// The running render's pid (0: none), so the window's close stops it.
+    pub pid: Arc<AtomicU32>,
+}
+
+impl PreviewUi {
+    /// The preview on screen.
+    pub fn key(&self) -> Option<Key> {
+        let file = self.file.clone()?;
+        let fqn = self.picked.get(&file).filter(|f| self.fqns.contains(f)).or(self.fqns.first())?.clone();
+        Some((file, fqn))
+    }
+
+    pub fn updating(&self) -> bool {
+        let k = self.key();
+        k.is_some() && (self.running == k || self.queued == k)
+    }
+}
+
+impl Workspace {
+    pub(super) fn preview_visible(&self) -> bool {
+        self.right_open && self.preview.tab == RightTab::Preview
+    }
+
+    /// Running Devices or Preview: frames flow only under the first, renders only under the second.
+    pub(super) fn set_right_tab(&mut self, tab: RightTab, window: &mut Window, cx: &mut Context<Self>) {
+        self.preview.tab = tab;
+        if tab == RightTab::Devices && self.right_open {
+            self.start_frames();
+        } else {
+            self.stop_frames(window);
+        }
+        if self.preview_visible() {
+            self.preview_refresh(cx);
+        } else {
+            self.preview.queued = None;
+        }
+        cx.notify();
+    }
+
+    /// The editor changed: a new active file re-renders (only while the tab shows).
+    pub(super) fn preview_editor_changed(&mut self, cx: &mut Context<Self>) {
+        let active = self.editor.as_ref().and_then(|e| e.read(cx).active_path().map(Path::to_path_buf));
+        if self.preview_visible() && active != self.preview.file {
+            self.preview_refresh(cx);
+        }
+    }
+
+    /// A Kotlin file of the project was saved: re-read the shown file's previews and re-render.
+    pub(super) fn preview_saved(&mut self, path: &Path, cx: &mut Context<Self>) {
+        if self.preview_visible() && path.extension().is_some_and(|e| e == "kt") {
+            self.preview_refresh(cx);
+        }
+    }
+
+    /// Show the active Kotlin file's picked preview: its last image at once, then a render.
+    pub(super) fn preview_refresh(&mut self, cx: &mut Context<Self>) {
+        let active = self.editor.as_ref().and_then(|e| e.read(cx).active_path().map(Path::to_path_buf));
+        let file = active.filter(|p| p.extension().is_some_and(|e| e == "kt"));
+        self.preview.fqns = file.as_ref().map(|f| previews(f, &std::fs::read_to_string(f).unwrap_or_default())).unwrap_or_default();
+        self.preview.file = file;
+        let Some(key) = self.preview.key() else {
+            self.preview.queued = None;
+            return cx.notify();
+        };
+        if !self.preview.cache.touch(&key)
+            && let Some(root) = &self.root
+        {
+            self.services.preview_from_disk(key.clone(), kiln_android::preview::latest_png(&kiln_android::preview::out_dir(root), &key.1));
+        }
+        self.preview_request(key, cx);
+    }
+
+    /// One render at a time: a request during one replaces any queued one.
+    fn preview_request(&mut self, key: Key, cx: &mut Context<Self>) {
+        if !self.preview_visible() {
+            return;
+        }
+        if self.preview.running.is_some() {
+            self.preview.queued = Some(key);
+        } else {
+            self.preview_start(key, cx);
+        }
+        cx.notify();
+    }
+
+    fn preview_start(&mut self, key: Key, cx: &mut Context<Self>) {
+        self.preview.queued = None;
+        if self.preview.renderer.is_none() {
+            self.preview.renderer = Some(self.services.preview_renderer());
+        }
+        if self.preview.renderer == Some(false) {
+            return cx.notify(); // the tab asks before the first (300 MB) download
+        }
+        let (module, variant) = self.preview_target(&key.0);
+        match self.services.preview(key.clone(), module, variant, self.preview.pid.clone()) {
+            Ok(line) => {
+                eprintln!("kiln-app: preview {}: {line}", key.1);
+                self.preview.command = Some(line);
+                self.preview.blocked = None;
+                self.preview.running = Some(key);
+            }
+            Err(why) => self.preview.blocked = Some(why),
+        }
+        cx.notify();
+    }
+
+    /// The module whose sources hold `file`, and the variant to render: the selected one when it
+    /// compiles the file, else the module's first debuggable one. Without a model, the run
+    /// configuration's module and variant.
+    fn preview_target(&self, file: &Path) -> (String, Option<String>) {
+        let found = self.model.as_ref().and_then(|m| m.modules.iter().find(|m| m.all_sources().any(|d| file.starts_with(d))));
+        let Some(m) = found else {
+            let module = if self.module.is_empty() { ":app".to_string() } else { self.module.clone() };
+            return (module, self.variant.clone());
+        };
+        let vs = m.variants_for(file);
+        let picked = self.variant.as_deref().filter(|_| m.path == self.module).and_then(|v| vs.iter().find(|x| x.name == v));
+        let v = picked.or(vs.iter().find(|v| v.debuggable)).or(vs.first()).map(|v| v.name.clone());
+        (m.path.clone(), v)
+    }
+
+    /// A render ended (or a PNG from disk was decoded, `done` false).
+    pub(super) fn on_preview(&mut self, key: Key, res: Result<Arc<RenderImage>, String>, done: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if done && self.preview.running.as_ref() == Some(&key) {
+            self.preview.running = None;
+        }
+        match res {
+            // A render's image wins over the disk's, which may arrive after it.
+            Ok(image) if done || self.preview.cache.peek(&key).is_none() => {
+                if done {
+                    self.preview.errors.remove(&key);
+                    self.preview.renderer = Some(true);
+                }
+                for old in self.preview.cache.put(key, image) {
+                    let _ = window.drop_image(old);
+                }
+                // The shown one stays most recently used, so an eviction never takes it.
+                if let Some(k) = self.preview.key() {
+                    self.preview.cache.touch(&k);
+                }
+            }
+            Ok(_) => {}
+            Err(e) if done && e != "stopped" => {
+                eprintln!("kiln-app: preview {} failed: {e}", key.1);
+                self.preview.errors.insert(key, e);
+            }
+            Err(_) => {}
+        }
+        if done
+            && self.preview.running.is_none()
+            && let Some(next) = self.preview.queued.take()
+        {
+            self.preview_start(next, cx);
+        }
+        cx.notify();
+        window.refresh();
+    }
+
+    /// The window closes or switches project: stop the render by pid, off the UI thread, and
+    /// release the images.
+    pub(super) fn preview_stop(&mut self, window: Option<&mut Window>) {
+        let pid = self.preview.pid.swap(0, Ordering::Relaxed);
+        if pid != 0
+            && let Some(ctx) = self.services.ctx.clone()
+        {
+            std::thread::spawn(move || ctx.sup.stop(pid, kiln_proc::TERM_LADDER));
+        }
+        let images = self.preview.cache.clear();
+        if let Some(window) = window {
+            for i in images {
+                let _ = window.drop_image(i);
+            }
+        }
+        let tab = self.preview.tab;
+        self.preview = PreviewUi { tab, ..Default::default() };
+    }
+
+    pub(super) fn preview_panel(&self, p: &Palette, cx: &mut Context<Self>) -> impl IntoElement {
+        let muted = |t: String| div().p(px(8.)).text_size(px(13.)).text_color(p.muted).child(t);
+        let ui = &self.preview;
+        if ui.file.is_none() {
+            return muted("Open a Kotlin file to preview it".into()).into_any_element();
+        }
+        let Some(key) = ui.key() else {
+            return muted("No previews in this file".into()).into_any_element();
+        };
+        if let Some(why) = &ui.blocked {
+            return muted(why.clone()).into_any_element();
+        }
+        if ui.renderer == Some(false) {
+            return div()
+                .flex()
+                .flex_col()
+                .gap(px(8.))
+                .p(px(8.))
+                .text_size(px(12.))
+                .text_color(p.muted)
+                .child("The Android CLI downloads its preview renderer the first time it renders.")
+                .child(pill("preview-download", p).text_size(px(12.)).text_color(p.text).child("Download renderer (about 300 MB)").on_click(cx.listener(
+                    |w, _, _, cx| {
+                        w.preview.renderer = Some(true);
+                        w.preview_refresh(cx);
+                    },
+                )))
+                .into_any_element();
+        }
+        let picker = (ui.fqns.len() > 1).then(|| {
+            div().flex().flex_wrap().gap(px(4.)).children(ui.fqns.iter().enumerate().map(|(ix, fqn)| {
+                let on = *fqn == key.1;
+                let (file, f) = (key.0.clone(), fqn.clone());
+                div()
+                    .id(("preview-pick", ix))
+                    .px(px(8.))
+                    .py(px(2.))
+                    .rounded(px(6.))
+                    .text_size(px(11.))
+                    .bg(if on { p.accent } else { p.ctl })
+                    .text_color(if on { p.on_accent } else { p.text })
+                    .child(fqn.rsplit('.').next().unwrap_or(fqn).to_string())
+                    .on_click(cx.listener(move |w, _, _, cx| {
+                        w.preview.picked.insert(file.clone(), f.clone());
+                        w.preview_refresh(cx);
+                    }))
+            }))
+        });
+        let error = ui.errors.get(&key);
+        let image = ui.cache.peek(&key).map(|i| {
+            let s = i.size(0);
+            let (w, h) = (s.width.0 as f32, s.height.0 as f32);
+            // Drawn at 2× (PREVIEW_WIDTH is the view at 2×), never wider than the view.
+            let view_w = (w / 2.).min(314.);
+            div()
+                .debug_selector(|| "preview-image".into())
+                .w(px(view_w))
+                .h(px(view_w * h / w.max(1.)))
+                .when(error.is_some(), |d| d.opacity(0.5))
+                .child(img(ImageSource::Render(i.clone())).size_full())
+        });
+        let banner = ui.updating().then(|| {
+            div()
+                .debug_selector(|| "preview-updating".into())
+                .absolute()
+                .top_0()
+                .left_0()
+                .right_0()
+                .py(px(4.))
+                .flex()
+                .justify_center()
+                .bg(p.glass)
+                .text_size(px(11.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .child("Updating preview")
+        });
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(8.))
+            .text_size(px(12.))
+            .children(picker)
+            .child(
+                div()
+                    .relative()
+                    .min_h(px(40.))
+                    .flex()
+                    .justify_center()
+                    .children(image)
+                    .when(ui.cache.peek(&key).is_none() && !ui.updating(), |d| d.child(div().text_color(p.muted).child("No image yet")))
+                    .children(banner),
+            )
+            .children(error.map(|e| div().debug_selector(|| "preview-error".into()).text_color(p.err).child(e.clone())))
+            .children(ui.command.clone().map(|c| div().text_size(px(10.)).text_color(p.muted).font_family(crate::theme::MONO_FONT).child(c)))
+            .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fqns_from_source() {
+        let src = "package com.example.app\n\nimport androidx.compose.ui.tooling.preview.Preview\n\n@Preview(showBackground = true)\n@Composable\nfun GreetingPreview() {\n    Text(\"{ not a brace }\")\n}\n\n@Composable\nfun NotAPreview() {}\n\n@androidx.compose.ui.tooling.preview.Preview\n@Composable\nprivate fun Second() {}\n\n@PreviewLightDark\n@Composable\nfun Third() {}\n\nobject Samples {\n    @Preview(name = \"o\")\n    @Composable\n    fun InObject() {}\n}\n\nclass Holder {\n    @Preview\n    @Composable\n    fun Member() {}\n}\n";
+        assert_eq!(
+            previews(Path::new("/p/MainActivity.kt"), src),
+            [
+                "com.example.app.MainActivityKt.GreetingPreview",
+                "com.example.app.MainActivityKt.Second",
+                "com.example.app.MainActivityKt.Third",
+                "com.example.app.Samples.InObject",
+                "com.example.app.Holder.Member",
+            ]
+        );
+        // Lowercase file names are capitalised (`utils.kt` → `UtilsKt`), as the CLI lists them.
+        assert_eq!(previews(Path::new("/p/utils.kt"), "package a.b\n@Preview\n@Composable\nfun P() {}\n"), ["a.b.UtilsKt.P"]);
+        assert!(previews(Path::new("/p/A.kt"), "package a\nfun f() {}\n").is_empty());
+    }
+
+    /// The shapes tree-sitter-kotlin-ng misreads, and braces in strings and comments.
+    #[test]
+    fn private_previews_and_braces() {
+        let src = "package a\n\n@Preview\n@Composable\nprivate fun First() {\n    Text(\"}\") // }\n    /* { */ Text(\"\"\"{\"\"\")\n}\n\n@PreviewLightDark\n@Composable\ninternal fun Second() = Text('}')\n\n@Composable\nfun Host() {\n    @Preview @Composable fun Local() {}\n}\n\n@Preview\n@Composable\nfun <T> Third() {}\n";
+        assert_eq!(previews(Path::new("/p/A.kt"), src), ["a.AKt.First", "a.AKt.Second", "a.AKt.Third"]);
+    }
+
+    #[test]
+    fn file_jvm_name() {
+        let src = "@file:JvmName(\"CardPreviews\")\n\npackage com.example\n\n@Preview\n@Composable\nfun CardPreview() {}\n";
+        assert_eq!(previews(Path::new("/p/Cards.kt"), src), ["com.example.CardPreviews.CardPreview"]);
+    }
+
+    fn image(w: u32, h: u32) -> Arc<RenderImage> {
+        Arc::new(RenderImage::new(vec![image::Frame::new(image::RgbaImage::new(w, h))]))
+    }
+
+    fn key(n: &str) -> Key {
+        (PathBuf::from(format!("/p/{n}.kt")), format!("p.{n}Kt.P"))
+    }
+
+    #[test]
+    fn cache_evicts_least_recently_used_past_10_mb() {
+        let mut c = Cache::default();
+        // 1000 × 1000 × 4 = 4 MB each.
+        assert!(c.put(key("a"), image(1000, 1000)).is_empty());
+        assert!(c.put(key("b"), image(1000, 1000)).is_empty());
+        assert_eq!(c.bytes(), 8_000_000);
+        assert!(c.touch(&key("a")));
+        let gone = c.put(key("c"), image(1000, 1000));
+        assert_eq!(gone.len(), 1, "12 MB is over 10 MB: one goes");
+        assert_eq!(c.keys().cloned().collect::<Vec<_>>(), [key("a"), key("c")], "b was the least recently used");
+        assert_eq!(c.bytes(), 8_000_000);
+        // Replacing an entry releases the old image and counts the new one.
+        let gone = c.put(key("a"), image(500, 500));
+        assert_eq!(gone.len(), 1);
+        assert_eq!(c.bytes(), 5_000_000);
+        // One image over the cap alone stays (it is on screen); the rest go.
+        let gone = c.put(key("d"), image(2000, 1500));
+        assert_eq!(gone.len(), 2);
+        assert_eq!(c.keys().cloned().collect::<Vec<_>>(), [key("d")]);
+        assert_eq!(c.bytes(), 12_000_000);
+        assert_eq!(c.clear().len(), 1);
+        assert_eq!(c.bytes(), 0);
+    }
+
+    /// Switching to a file with a cached image shows it at once under the banner, then the
+    /// rendered one without it; a failed render keeps the image and shows the error; requests
+    /// during a render collapse to one, the latest.
+    #[gpui::test]
+    fn cached_image_banner_error_and_queue(cx: &mut gpui::TestAppContext) {
+        use crate::services::Mock;
+        use crate::theme::Theme;
+        use crate::workspace::Auto;
+        let root = std::env::temp_dir().join(format!("kiln-app-preview-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("settings.gradle.kts"), "rootProject.name = \"r\"\n").unwrap();
+        let file = |n: &str| {
+            let f = root.join(format!("{n}.kt"));
+            std::fs::write(&f, format!("package p\n\n@Preview\n@Composable\nfun {n}Preview() {{}}\n")).unwrap();
+            (f.clone(), (f, format!("p.{n}Kt.{n}Preview")))
+        };
+        let ((a, ka), (b, kb), (c, kc)) = (file("A"), file("B"), file("C"));
+        cx.update(|cx| cx.set_global(Theme(Palette::light())));
+        let (w, vcx) = cx.add_window_view(|window, cx| Workspace::new(Some(root.clone()), Auto::default(), Some(Mock::Ok), None, window, cx));
+        vcx.run_until_parked();
+        let ed = w.read_with(vcx, |w, _| w.editor.clone().unwrap());
+        let open = |f: &PathBuf, vcx: &mut gpui::VisualTestContext| {
+            ed.update_in(vcx, |ed, window, cx| ed.open(f, None, window, cx));
+            vcx.run_until_parked();
+        };
+        let requested = |vcx: &mut gpui::VisualTestContext| w.read_with(vcx, |w, _| w.services.previews.lock().unwrap().clone());
+        let shown = |vcx: &mut gpui::VisualTestContext, k: &Key| w.read_with(vcx, |w, _| w.preview.cache.peek(k).cloned());
+        let (old, new) = (image(20, 10), image(40, 20));
+
+        // A has an image from earlier; the Preview tab opens on it.
+        open(&a, vcx);
+        w.update_in(vcx, |w, window, cx| {
+            let _ = w.preview.cache.put(ka.clone(), old.clone());
+            w.right_open = true;
+            w.set_right_tab(RightTab::Preview, window, cx);
+        });
+        vcx.run_until_parked();
+        assert_eq!(requested(vcx), std::slice::from_ref(&ka), "one render, of the preview shown");
+        assert!(shown(vcx, &ka).is_some_and(|i| Arc::ptr_eq(&i, &old)));
+        assert!(vcx.debug_bounds("preview-image").is_some(), "the cached image shows at once");
+        assert!(vcx.debug_bounds("preview-updating").is_some(), "under the banner");
+
+        // The render ends: its image replaces the old one, and the banner goes.
+        w.update_in(vcx, |w, window, cx| w.on_preview(ka.clone(), Ok(new.clone()), true, window, cx));
+        vcx.run_until_parked();
+        assert!(shown(vcx, &ka).is_some_and(|i| Arc::ptr_eq(&i, &new)));
+        assert!(vcx.debug_bounds("preview-updating").is_none());
+        assert!(vcx.debug_bounds("preview-error").is_none());
+
+        // A save re-renders; a failure keeps the image and shows the compiler's line.
+        w.update(vcx, |w, cx| w.preview_saved(&a, cx));
+        let err = "e: file:///p/A.kt:5:1 Unresolved reference 'nope'.";
+        w.update_in(vcx, |w, window, cx| w.on_preview(ka.clone(), Err(err.into()), true, window, cx));
+        vcx.run_until_parked();
+        assert_eq!(requested(vcx).len(), 2);
+        assert!(shown(vcx, &ka).is_some_and(|i| Arc::ptr_eq(&i, &new)), "the last image stays");
+        assert!(vcx.debug_bounds("preview-image").is_some() && vcx.debug_bounds("preview-error").is_some());
+        assert_eq!(w.read_with(vcx, |w, _| w.preview.errors.get(&ka).cloned()), Some(err.to_string()));
+
+        // During a render, switching to B then C queues only C, which runs when A's ends.
+        w.update(vcx, |w, cx| w.preview_saved(&a, cx));
+        open(&b, vcx);
+        open(&c, vcx);
+        assert_eq!(requested(vcx), [ka.clone(), ka.clone(), ka.clone()], "nothing starts during a render");
+        w.update_in(vcx, |w, window, cx| w.on_preview(ka.clone(), Ok(image(40, 20)), true, window, cx));
+        vcx.run_until_parked();
+        assert_eq!(requested(vcx), [ka.clone(), ka.clone(), ka.clone(), kc.clone()], "B never renders");
+        assert!(!requested(vcx).contains(&kb));
+        assert!(w.read_with(vcx, |w, _| w.preview.running == Some(kc.clone()) && w.preview.queued.is_none()));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+}
