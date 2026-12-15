@@ -198,6 +198,15 @@ a line containing the text arrives, so scripts and tests terminate.
 - settings.json reaches the language servers: `lsp_idle_minutes` at once, `kotlin_lsp_heap_mb`
   (default 1536) at kotlin-lsp's next start. A restored session's visible tab starts its server
   once a synced model exists ("Code intelligence starts after Sync" before that).
+- Terminal (`terminal.rs`, `terminal/{grid,pty,view}.rs`): the console's Terminal tab runs the
+  user's `$SHELL` as a login shell on a PTY (`openpty`, `setsid`, `TIOCSCTTY`) in the project
+  root, with the same captured login environment as Gradle and git, plus TERM=xterm-256color.
+  `vte` parses; Kiln keeps its own grid (SGR 16/256/truecolor, scroll region, alternate screen,
+  bracketed paste, line drawing), scrollback capped by `terminal_scrollback` (default 5000).
+  One reader and one writer thread (a write can block); repaints only on output, at most ~60 Hz,
+  so an idle terminal costs nothing. Recorded in the ledger (Kind::Other); stopped with SIGHUP
+  to its process group, SIGKILL after 3 s, before the language servers on quit. About 2–4 MB per
+  terminal plus the shell; `seq 1 100000` in ~0.2–0.3 s.
 - Debugging a language server: `KILN_LSP_TRACE=<file>` (in the app's or the CLI's environment)
   appends every JSON-RPC message sent (`>`) and received (`<`) to that file. It holds source
   text, so it is opt-in only.
