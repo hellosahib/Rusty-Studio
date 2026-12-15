@@ -76,7 +76,6 @@ enum Nav {
     Files,
     Devices,
     Screen,
-    Sdk,
 }
 
 /// The Logcat console's query when none is saved: the app's own lines, as in Studio.
@@ -449,16 +448,15 @@ impl Workspace {
             }));
         }
         if let Some(nav) = self.auto.nav.take() {
-            let nav = match nav.as_str() {
-                "devices" => Nav::Devices,
-                "screen" => Nav::Screen,
-                "sdk" => Nav::Sdk,
-                _ => Nav::Files,
-            };
-            self.set_nav(nav, window, cx);
+            match nav.as_str() {
+                "devices" => self.set_nav(Nav::Devices, window, cx),
+                "screen" => self.set_nav(Nav::Screen, window, cx),
+                "sdk" => self.open_sdk(cx),
+                _ => self.set_nav(Nav::Files, window, cx),
+            }
         }
         if let Some((op, pkg)) = self.auto.sdk_op.take() {
-            self.set_nav(Nav::Sdk, window, cx);
+            self.open_sdk(cx);
             self.auto.quit_when_done = true;
             self.sdk_plan(op, vec![pkg], cx);
             // Scripted: the command line itself is the user's Run; licences are still declined.
@@ -1010,6 +1008,7 @@ impl Workspace {
                 self.rows = t.rows();
             }
         } else if let Some(ed) = &self.editor {
+            self.sdk.open = false;
             ed.update(cx, |ed, cx| ed.open(&row.path, None, window, cx));
         }
         cx.notify();
@@ -1327,7 +1326,7 @@ impl Workspace {
     // ---------------------------------------------------------------- navigator
 
     fn navigator(&self, p: &Palette, cx: &mut Context<Self>) -> impl IntoElement {
-        let tabs = [("files", Some(Nav::Files)), ("search", None), ("branch", None), ("phone", Some(Nav::Devices)), ("display", Some(Nav::Screen)), ("download", Some(Nav::Sdk))];
+        let tabs = [("files", Some(Nav::Files)), ("search", None), ("branch", None), ("phone", Some(Nav::Devices)), ("display", Some(Nav::Screen)), ("download", None)];
         div()
             .w(px(260.))
             .flex_none()
@@ -1341,7 +1340,9 @@ impl Workspace {
             .rounded(px(16.))
             .shadow(p.shadow())
             .child(div().flex().gap(px(2.)).children(tabs.map(|(name, nav)| {
-                let on = nav == Some(self.nav);
+                // The SDK Manager opens in the editor's place, so its icon toggles that.
+                let sdk = name == "download";
+                let on = if sdk { self.sdk.open } else { nav == Some(self.nav) };
                 div()
                     .id(name)
                     .flex_1()
@@ -1352,6 +1353,16 @@ impl Workspace {
                     .rounded(px(8.))
                     .when(on, |d| d.bg(p.ctl))
                     .when_some(nav, |d, nav| d.on_click(cx.listener(move |w, _, window, cx| w.set_nav(nav, window, cx))))
+                    .when(sdk, |d| {
+                        d.on_click(cx.listener(|w, _, _, cx| {
+                            if w.sdk.open {
+                                w.sdk.open = false;
+                                cx.notify();
+                            } else {
+                                w.open_sdk(cx);
+                            }
+                        }))
+                    })
                     .child(icon(name, 17., if on { p.accent } else { p.muted }))
             })))
             .child(match self.nav {
@@ -1361,7 +1372,6 @@ impl Workspace {
                     .into_any_element(),
                 Nav::Devices => self.device_manager(p, cx).into_any_element(),
                 Nav::Screen => self.running_devices(p, cx).into_any_element(),
-                Nav::Sdk => self.sdk_manager(p, cx).into_any_element(),
             })
             .child(
                 div()
@@ -1888,10 +1898,7 @@ impl Render for Workspace {
             .on_action(cx.listener(|w, _: &StepInto, _, cx| w.debug_cmd(debugger::Cmd::Step(kiln_debug::StepKind::Into), cx)))
             .on_action(cx.listener(|w, _: &StepOut, _, cx| w.debug_cmd(debugger::Cmd::Step(kiln_debug::StepKind::Out), cx)))
             .on_action(cx.listener(|w, _: &ToggleBreakpoint, _, cx| w.toggle_at_cursor(cx)))
-            .on_action(cx.listener(|w, _: &SdkManager, window, cx| {
-                w.nav_open = true;
-                w.set_nav(Nav::Sdk, window, cx)
-            }))
+            .on_action(cx.listener(|w, _: &SdkManager, _, cx| w.open_sdk(cx)))
             .on_action(cx.listener(|w, _: &Quit, _, cx| {
                 if w.may_quit(cx) {
                     cx.quit();
@@ -1919,7 +1926,7 @@ impl Render for Workspace {
                             .flex()
                             .flex_col()
                             .gap(px(10.))
-                            .children(editor)
+                            .map(|d| if self.sdk.open { d.child(self.sdk_manager(&p, cx)) } else { d.children(editor) })
                             .child(self.console(&p, cx)),
                     ),
             )

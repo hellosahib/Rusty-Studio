@@ -1,4 +1,4 @@
-//! The navigator's SDK Manager tab and the licence dialog. Every change shows the exact command
+//! The SDK Manager (shown in the editor's place) and the licence dialog. Every change shows the exact command
 //! first and runs only after Run is clicked; each licence is shown and answered by the user.
 
 use std::ffi::OsStr;
@@ -105,6 +105,8 @@ pub struct SdkUi {
     licence: Option<(String, String, Sender<bool>)>,
     /// Scripted runs (`--sdk-install`) decline every licence.
     pub scripted: bool,
+    /// Shown in the editor's place.
+    pub open: bool,
 }
 
 impl Workspace {
@@ -186,71 +188,139 @@ impl Workspace {
         }
     }
 
+    pub(super) fn open_sdk(&mut self, cx: &mut Context<Self>) {
+        self.sdk.open = true;
+        self.refresh_sdk();
+        cx.notify();
+    }
+
+    /// The SDK Manager, in the editor's place (like Xcode's Settings › Components): status and
+    /// the command waiting for Run stay on top, the installed list scrolls under them.
     pub(super) fn sdk_manager(&self, p: &Palette, cx: &mut Context<Self>) -> impl IntoElement {
         let button = |id: (&'static str, usize), label: &'static str| {
-            div().id(id).h(px(22.)).px(px(10.)).flex().flex_none().items_center().rounded(px(6.)).bg(p.ctl).text_size(px(12.)).child(label)
+            div().id(id).h(px(24.)).px(px(12.)).flex().flex_none().items_center().rounded(px(6.)).bg(p.ctl).text_size(px(12.)).whitespace_nowrap().child(label)
         };
         let busy = self.sdk.running.is_some() || self.sdk.confirm.is_some();
-        let Some(view) = &self.sdk.view else {
-            return div().p(px(8.)).text_size(px(13.)).text_color(p.muted).child("Open a project to find its SDK").into_any_element();
-        };
-        let rows = view.rows.iter().enumerate().map(|(ix, r)| {
-            let (upd, del) = (r.path.clone(), r.path.clone());
+        // One short line; the detail (after the first ": ") goes under it in small type.
+        let banner = |text: String, ic: &'static str, color, bg| {
+            let (head, detail) = match text.split_once(": ") {
+                Some((h, d)) => (h.to_string(), Some(d.to_string())),
+                None => (text, None),
+            };
             div()
+                .p(px(10.))
                 .flex()
-                .flex_col()
-                .gap(px(2.))
-                .px(px(8.))
-                .py(px(5.))
+                .gap(px(8.))
+                .rounded(px(8.))
+                .bg(bg)
+                .child(icon(ic, 14., color))
                 .child(
                     div()
-                        .flex()
-                        .items_center()
-                        .gap(px(6.))
-                        .child(div().flex_1().truncate().child(r.name.clone()))
-                        .when(r.obsolete, |d| d.child(div().text_size(px(11.)).text_color(p.git).child("Obsolete"))),
-                )
-                .child(div().text_size(px(11.)).text_color(p.muted).truncate().child(format!("{} · {}", r.path, r.version)))
-                .when(!busy, |d| {
-                    d.child(
-                        div()
-                            .flex()
-                            .gap(px(6.))
-                            .child(button(("sdk-update", ix), "Update").on_click(cx.listener(move |w, _, _, cx| w.sdk_plan(Op::Update, vec![upd.clone()], cx))))
-                            .child(button(("sdk-uninstall", ix), "Uninstall").on_click(cx.listener(move |w, _, _, cx| w.sdk_plan(Op::Uninstall, vec![del.clone()], cx)))),
-                    )
-                })
-        });
-        let banner = |text: String, color| div().mx(px(6.)).p(px(8.)).rounded(px(8.)).bg(color).text_size(px(12.)).child(text);
-        div()
-            .id("sdk-manager")
-            .flex_1()
-            .overflow_y_scroll()
-            .flex()
-            .flex_col()
-            .gap(px(4.))
-            .text_size(px(13.))
-            .child(div().px(px(6.)).text_size(px(11.)).text_color(p.muted).truncate().child(view.root.display().to_string()))
-            .when_some(view.warning.clone(), |d, w| d.child(banner(w, p.warn_tint)))
-            .when_some(view.note.clone(), |d, n| d.child(banner(n, p.ctl)))
-            .when_some(self.sdk.error.clone(), |d, e| d.child(banner(e, p.err_tint)))
-            .when_some(self.sdk.confirm.as_ref(), |d, plan| {
-                d.child(
-                    div()
-                        .mx(px(6.))
-                        .p(px(8.))
+                        .flex_1()
+                        .min_w(px(0.))
                         .flex()
                         .flex_col()
-                        .gap(px(6.))
+                        .gap(px(2.))
+                        .child(div().truncate().font_weight(FontWeight::SEMIBOLD).child(head))
+                        .children(detail.map(|d| div().text_size(px(11.)).text_color(p.muted).child(d))),
+                )
+        };
+        let header = div()
+            .h(px(40.))
+            .flex_none()
+            .px(px(8.))
+            .flex()
+            .items_center()
+            .border_b_1()
+            .border_color(p.hair)
+            .child(
+                div()
+                    .h(px(28.))
+                    .px(px(10.))
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .rounded(px(8.))
+                    .bg(p.ctl)
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(icon("download", 14., p.accent))
+                    .child("SDK Manager")
+                    .child(
+                        div()
+                            .id("sdk-close")
+                            .flex()
+                            .on_click(cx.listener(|w, _, _, cx| {
+                                w.sdk.open = false;
+                                cx.notify();
+                            }))
+                            .child(icon("x", 12., p.muted)),
+                    ),
+            );
+        let card = div().flex_1().min_h(px(0.)).flex().flex_col().overflow_hidden().bg(p.editor).border_1().border_color(p.hair).rounded(px(14.)).text_size(px(13.));
+        let Some(view) = &self.sdk.view else {
+            return card.child(header).child(div().p(px(16.)).text_color(p.muted).child("Open a project to find its SDK")).into_any_element();
+        };
+        let rows = view.rows.iter().enumerate().map(|(ix, r)| {
+            let del = r.path.clone();
+            div()
+                .h(px(34.))
+                .flex()
+                .items_center()
+                .gap(px(12.))
+                .px(px(16.))
+                .border_b_1()
+                .border_color(p.hair)
+                .child(div().flex_1().min_w(px(0.)).truncate().child(r.name.clone()))
+                .child(div().w(px(260.)).flex_none().truncate().font_family(MONO_FONT).text_size(px(11.)).text_color(p.muted).child(r.path.clone()))
+                .child(div().w(px(70.)).flex_none().text_color(p.muted).child(r.version.clone()))
+                .child(div().w(px(64.)).flex_none().text_size(px(11.)).text_color(p.git).when(r.obsolete, |d| d.child("Obsolete")))
+                // Quieter than a button: a red text action; it still only plans the command.
+                .child(div().w(px(76.)).flex_none().flex().justify_end().when(!busy, |d| {
+                    d.child(
+                        div()
+                            .id(("sdk-uninstall", ix))
+                            .px(px(6.))
+                            .rounded(px(5.))
+                            .text_size(px(12.))
+                            .text_color(p.err)
+                            .hover(|s| s.bg(p.hov))
+                            .on_click(cx.listener(move |w, _, _, cx| w.sdk_plan(Op::Uninstall, vec![del.clone()], cx)))
+                            .child("Uninstall"),
+                    )
+                }))
+        });
+        let top = div()
+            .flex_none()
+            .p(px(16.))
+            .flex()
+            .flex_col()
+            .gap(px(10.))
+            .child(div().flex().gap(px(6.)).text_size(px(12.)).child(div().flex_none().text_color(p.muted).child("Android SDK location")).child(div().truncate().font_family(MONO_FONT).child(view.root.display().to_string())))
+            .when_some(view.warning.clone(), |d, w| d.child(banner(w, "warn", p.git, p.warn_tint)))
+            .when_some(view.note.clone(), |d, n| d.child(banner(n, "warn", p.muted, p.ctl)))
+            .when_some(self.sdk.error.clone(), |d, e| d.child(banner(e, "xcircle", p.err, p.err_tint)))
+            .when_some(self.sdk.confirm.as_ref(), |d, plan| {
+                let uninstall = plan.op == Op::Uninstall;
+                d.child(
+                    div()
+                        .p(px(10.))
+                        .flex()
+                        .flex_col()
+                        .gap(px(8.))
                         .rounded(px(8.))
-                        .bg(p.accent_tint)
+                        .bg(if uninstall { p.err_tint } else { p.accent_tint })
                         .child(div().font_weight(FontWeight::SEMIBOLD).child(format!("{:?}: run this command?", plan.op)))
                         .child(div().font_family(MONO_FONT).text_size(px(11.)).child(plan.line()))
                         .child(
                             div()
                                 .flex()
                                 .gap(px(6.))
-                                .child(button(("sdk-run", 0), "Run").bg(p.accent).text_color(p.on_accent).on_click(cx.listener(|w, _, _, cx| w.sdk_run(cx))))
+                                .child(
+                                    button(("sdk-run", 0), if uninstall { "Uninstall" } else { "Run" })
+                                        .bg(if uninstall { p.err } else { p.accent })
+                                        .text_color(p.on_accent)
+                                        .on_click(cx.listener(|w, _, _, cx| w.sdk_run(cx))),
+                                )
                                 .child(button(("sdk-cancel", 0), "Cancel").on_click(cx.listener(|w, _, _, cx| {
                                     w.sdk.confirm = None;
                                     cx.notify();
@@ -259,18 +329,14 @@ impl Workspace {
                 )
             })
             .when_some(self.sdk.running.as_ref(), |d, r| {
-                d.child(div().px(px(6.)).flex().items_center().gap(px(6.)).text_size(px(12.)).child(icon("spin", 13., p.accent)).child(format!("{:?} running: output in Build", r.op)))
+                d.child(div().flex().items_center().gap(px(6.)).text_size(px(12.)).child(icon("spin", 13., p.accent)).child(format!("{:?} running: output in Build", r.op)))
             })
             .child(
                 div()
-                    .px(px(6.))
-                    .pt(px(4.))
                     .flex()
                     .items_center()
-                    .gap(px(6.))
-                    .child(
-                        div().flex_1().h(px(26.)).px(px(8.)).flex().items_center().rounded(px(7.)).bg(p.ctl).text_size(px(12.)).child(self.sdk_input.clone()),
-                    )
+                    .gap(px(8.))
+                    .child(div().flex_1().min_w(px(0.)).h(px(28.)).px(px(8.)).flex().items_center().rounded(px(7.)).bg(p.ctl).text_size(px(12.)).child(self.sdk_input.clone()))
                     .when(!busy, |d| {
                         d.child(button(("sdk-install", 0), "Install").on_click(cx.listener(|w, _, _, cx| {
                             let pkg = w.sdk_input.read(cx).text.trim().to_string();
@@ -282,19 +348,20 @@ impl Workspace {
             )
             .child(
                 div()
-                    .px(px(6.))
-                    .pt(px(6.))
                     .flex()
                     .items_center()
                     .text_size(px(12.))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(p.muted)
                     .child(format!("Installed ({})", view.rows.len()))
+                    // No per-row Update: Kiln has no remote listing to know a newer revision exists.
                     .when(!busy, |d| {
                         d.child(div().ml_auto().child(button(("sdk-update-all", 0), "Update All").on_click(cx.listener(|w, _, _, cx| w.sdk_plan(Op::Update, vec![], cx)))))
                     }),
-            )
-            .children(rows)
+            );
+        card.child(header)
+            .child(top)
+            .child(div().id("sdk-rows").flex_1().min_h(px(0.)).overflow_y_scroll().pb(px(12.)).border_t_1().border_color(p.hair).children(rows))
             .into_any_element()
     }
 

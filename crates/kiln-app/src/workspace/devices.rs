@@ -9,6 +9,7 @@ use gpui::{Bounds, Context, FontWeight, ImageSource, Pixels, Point, Window, canv
 use super::{Nav, Workspace, device_label, pill};
 use crate::icons::icon;
 use crate::services::{AvdRow, FRAME_WIDTH};
+use kiln_android::emulator::Avd;
 use crate::theme::Palette;
 
 /// Running Devices pulls `screencap` frames at this rate (~3.8 fps measured on the emulator).
@@ -24,6 +25,21 @@ pub fn to_device(click: Point<Pixels>, view: Bounds<Pixels>, dev: (u32, u32)) ->
         return None;
     }
     Some(((x / w * dev.0 as f32) as i32, (y / h * dev.1 as f32) as i32))
+}
+
+/// An AVD's specs as two lines (API, ABI, screen size; then density, RAM, Play Store), each kept
+/// on one line in the narrow navigator so "560 dpi" never splits.
+pub fn avd_specs(a: &Avd) -> [String; 2] {
+    let (mut one, mut two) = (Vec::new(), Vec::new());
+    one.extend(a.api.as_ref().map(|v| format!("API {v}")));
+    one.extend(a.abi.clone());
+    one.extend(a.lcd.map(|(w, h, _)| format!("{w}×{h}")));
+    two.extend(a.lcd.map(|(_, _, dpi)| format!("{dpi} dpi")));
+    two.extend(a.ram_mb.map(|m| format!("{m} MB RAM")));
+    if a.play_store {
+        two.push("Play Store".into());
+    }
+    [one.join(" · "), two.join(" · ")]
 }
 
 /// `--avds`: one line per AVD with what its Boot or Stop button would do.
@@ -51,10 +67,6 @@ impl Workspace {
             }
             Nav::Screen => self.start_frames(),
             Nav::Files => self.stop_frames(window),
-            Nav::Sdk => {
-                self.refresh_sdk();
-                self.stop_frames(window);
-            }
         }
         cx.notify();
     }
@@ -121,14 +133,7 @@ impl Workspace {
         });
         let avds = self.avds.iter().enumerate().map(|(ix, r)| {
             let a = &r.avd;
-            let mut facts = Vec::new();
-            facts.extend(a.api.as_ref().map(|v| format!("API {v}")));
-            facts.extend(a.abi.clone());
-            facts.extend(a.lcd.map(|(w, h, dpi)| format!("{w}×{h} {dpi} dpi")));
-            facts.extend(a.ram_mb.map(|m| format!("{m} MB RAM")));
-            if a.play_store {
-                facts.push("Play Store".into());
-            }
+            let specs = avd_specs(a);
             let status = match (&r.serial, r.ours) {
                 (Some(s), true) => format!("Running as {s}, started by Kiln"),
                 (Some(s), false) => format!("Running as {s}, started outside Kiln"),
@@ -159,7 +164,7 @@ impl Workspace {
                             d.child(button("stop-emu", "Stop").on_click(cx.listener(move |w, _, _, _| w.services.stop_emulator(s.clone()))))
                         }),
                 )
-                .child(div().pl(px(20.)).text_size(px(11.)).text_color(p.muted).child(facts.join(" · ")))
+                .children(specs.into_iter().filter(|l| !l.is_empty()).map(|l| div().pl(px(20.)).text_size(px(11.)).text_color(p.muted).truncate().child(l)))
                 .child(div().pl(px(20.)).text_size(px(11.)).text_color(p.muted).child(status))
         });
         div()
@@ -240,5 +245,22 @@ mod tests {
         assert_eq!(to_device(point(px(220.), px(310.)), view, (1440, 3120)), Some((720, 1560)));
         assert_eq!(to_device(point(px(99.), px(60.)), view, (1440, 3120)), None);
         assert_eq!(to_device(point(px(340.), px(60.)), view, (1440, 3120)), None);
+    }
+
+    #[test]
+    fn specs_keep_density_together() {
+        let mut a = Avd {
+            name: "x".into(),
+            dir: Default::default(),
+            display_name: None,
+            abi: Some("arm64-v8a".into()),
+            lcd: Some((1440, 3120, 560)),
+            ram_mb: Some(2048),
+            play_store: true,
+            api: Some("35".into()),
+        };
+        assert_eq!(avd_specs(&a), ["API 35 · arm64-v8a · 1440×3120".to_string(), "560 dpi · 2048 MB RAM · Play Store".into()]);
+        (a.lcd, a.ram_mb, a.play_store) = (None, None, false);
+        assert_eq!(avd_specs(&a), ["API 35 · arm64-v8a".to_string(), String::new()]);
     }
 }

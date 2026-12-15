@@ -15,7 +15,7 @@ mod xmlcomplete;
 
 use std::path::PathBuf;
 
-use gpui::{App, Bounds, KeyBinding, Menu, MenuItem, TitlebarOptions, WindowBounds, WindowOptions, point, prelude::*, px, size};
+use gpui::{App, Bounds, KeyBinding, Menu, MenuItem, TitlebarOptions, WindowAppearance, WindowBounds, WindowOptions, point, prelude::*, px, size};
 
 use crate::services::{Job, Mock};
 use crate::theme::Theme;
@@ -31,6 +31,7 @@ fn main() {
     let mut mock = None;
     let mut expect = None;
     let mut sdk_list = false;
+    let mut appearance = None;
     let mut args = std::env::args().skip(1);
     let job = |j: Job, quit: bool, auto: &mut Auto| {
         auto.job = Some(j);
@@ -63,6 +64,13 @@ fn main() {
             "--logcat-filter" => auto.logcat_filter = Some(value()),
             "--nav" => auto.nav = Some(value()).filter(|n| matches!(n.as_str(), "files" | "devices" | "screen" | "sdk")).or_else(|| usage()),
             "--sdk-list" => sdk_list = true,
+            "--appearance" => {
+                appearance = Some(match value().as_str() {
+                    "light" => WindowAppearance::Light,
+                    "dark" => WindowAppearance::Dark,
+                    _ => usage(),
+                })
+            }
             "--sdk-root" => auto.sdk_root = Some(std::path::absolute(value()).unwrap_or_else(|_| usage())),
             "--sdk-install" => auto.sdk_op = Some((Op::Install, value())),
             "--sdk-uninstall" => auto.sdk_op = Some((Op::Uninstall, value())),
@@ -93,12 +101,14 @@ fn main() {
              \x20      [--run | --debug | --build | --build-aab | --test <:module> | --lint | --sync]\n\
              \x20      [--complete <file>:<line>:<col>] [--avds] [--frames <n>] [--logcat-filter <query>]\n\
              \x20      [--mock ok|fail|nodevice] [--expect-log <text>] [--nav files|devices|screen|sdk]\n\
+             \x20      [--appearance light|dark]\n\
              \x20      [--debug --break <File.kt>:<line> [--step over|into|out] --expect-hit]\n\
              \x20      [--sdk-list | --sdk-install <package> | --sdk-uninstall <package>] [--sdk-root <dir>]\n\
              --build, --build-aab, --test, --lint, --sync, --avds and --frames quit when done, with 0 on success.\n\
              --expect-hit quits after the first hit (and the step), printing frames and locals; 1 if none.\n\
              --sdk-list prints the SDK Manager's rows. --sdk-install/--sdk-uninstall run the command the panel\n\
-             shows, against --sdk-root only, and decline every licence (accepting is the dialog's, by hand)."
+             shows, against --sdk-root only, and decline every licence (accepting is the dialog's, by hand).\n\
+             --appearance forces the window's light or dark appearance and palette, whatever the system's."
         );
         std::process::exit(2);
     }
@@ -170,6 +180,10 @@ fn main() {
             Menu::new("Tools").items([MenuItem::action("SDK Manager", SdkManager)]),
         ]);
         cx.on_window_closed(|cx, _| cx.quit()).detach();
+        if appearance.is_some() {
+            // NSApplication.appearance: the window chrome and `window.appearance()` follow it.
+            cx.set_window_appearance(appearance);
+        }
         let bounds = Bounds::centered(None, size(px(1440.), px(880.)), cx);
         cx.open_window(
             WindowOptions {
@@ -184,7 +198,9 @@ fn main() {
                 ..Default::default()
             },
             move |window, cx| {
-                cx.set_global(Theme(palette_for(window)));
+                let palette = palette_for(window);
+                eprintln!("kiln-app: {} palette", if palette.dark { "dark" } else { "light" });
+                cx.set_global(Theme(palette));
                 cx.new(|cx| Workspace::new(project, auto, mock, expect, window, cx))
             },
         )
