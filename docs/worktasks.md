@@ -77,8 +77,11 @@ G2 not yet run cleanly (early figures in report "G2, early").
   edits: expect conflicts there at merge (keep both sides: the screen-bounds fix and test, the
   `pointed` mock field, and the branch's per-window code). The agent does not rebase; the lead
   merges.
-- **Next step (lead):** get the owner's call on shared server versus cap with the numbers above.
-  When the agent reports: review the diff, merge into main, resolve the conflicts above, then the
+- **Owner, 2026-12-15:** "Wait for the full measurements, then decide." The agent runs the missing
+  cells next, ahead of more phase 2 work, and records them as D11 "awaiting the owner" with no
+  verdict. The cap (`97c599e`) is not merged until the owner rules.
+- **Next step (lead):** take the full matrix to the owner for the shared-or-cap call. When the
+  agent reports: review the diff, merge into main, resolve the conflicts above, then the
   after-merge steps in AGENTS.md; rebuild Kiln.app, ask the visual-check session to look at
   multi-window, and add the Compose-previews decision as the next free D-number (D12 if the
   agent's is D11).
