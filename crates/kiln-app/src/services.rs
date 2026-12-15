@@ -120,6 +120,8 @@ pub enum Ev {
     /// Success; a declined licence for an install or update counts as failure.
     SdkDone(Result<bool, String>),
     Lsp(crate::lsp::LspEv),
+    /// MCP open_file and show_diff, for the editor.
+    Mcp(crate::editor::diff::McpUi),
 }
 
 /// An AVD for the Device Manager, with its emulator if one runs.
@@ -168,7 +170,11 @@ impl Services {
             let opened = (|| -> anyhow::Result<Opened> {
                 let sup = Arc::new(Supervisor::open(Supervisor::default_ledger_path())?);
                 let ctx = Arc::new(Ctx::open(&root, sup)?);
-                let mcp = match HttpServer::start(ctx.clone()) {
+                let ui: kiln_mcp::Ui = {
+                    let (root, tx) = (ctx.project.root.clone(), tx.clone());
+                    Arc::new(move |c| crate::editor::diff::mcp_call(&root, &tx, c))
+                };
+                let mcp = match HttpServer::start_with_ui(ctx.clone(), kiln_mcp::Allow::default(), ui) {
                     Ok(s) => {
                         eprintln!("kiln-app: MCP server on http://{}", s.addr);
                         Some(s)

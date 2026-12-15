@@ -17,6 +17,10 @@ pub const DIAGNOSTICS_MAX: usize = 50;
 pub const UI_MAX_NODES: usize = device::MAX_NODES;
 pub const TEST_FAILURES_MAX: usize = 20;
 pub const TYPE_TEXT_MAX: usize = 1000;
+/// show_diff's `new_text`, in bytes.
+pub const SHOW_DIFF_MAX: usize = 512 * 1024;
+/// What open_file and show_diff answer without the app (`kiln mcp`).
+pub const NEEDS_APP: &str = "needs the Kiln app: open this project in Kiln and use its MCP server (`kiln mcp` has no window to show it in)";
 pub const SWIPE_MAX_MS: u64 = 10_000;
 const COORD_MAX: u64 = 100_000;
 
@@ -181,6 +185,19 @@ fn table() -> Vec<(&'static str, String, Value, Hints)> {
                 "min_sdk": {"type": "integer", "minimum": newproject::MIN_SDK_FLOOR, "maximum": newproject::COMPILE_SDK},
                 "dir": {"type": "string", "description": "absolute path of the new project's folder; must not exist or be empty"},
             }), &["template", "name", "min_sdk", "dir"]), ACTS),
+        ("open_file",
+            "Open a project file in the Kiln editor, optionally at a 1-based line and column, for the user to look at. Changes nothing on disk. Needs the Kiln app.".into(),
+            obj(json!({
+                "path": {"type": "string", "description": "a file in this project, absolute or relative to its root"},
+                "line": {"type": "integer", "minimum": 1},
+                "column": {"type": "integer", "minimum": 1},
+            }), &["path"]), RO),
+        ("show_diff",
+            format!("Show the user, in the Kiln editor, a diff of a project file against proposed new text. Never writes the file: the user applies the change themselves. Returns the added and removed line counts. new_text is at most {SHOW_DIFF_MAX} bytes. Needs the Kiln app."),
+            obj(json!({
+                "path": {"type": "string", "description": "a file in this project, absolute or relative to its root"},
+                "new_text": {"type": "string", "description": "the file's proposed full contents"},
+            }), &["path", "new_text"]), RO),
     ]
 }
 
@@ -239,6 +256,26 @@ pub enum Call {
     Lint { module: Option<String>, variant: Option<String> },
     RunGradleTask { task: String },
     CreateProject(newproject::Spec),
+    /// 1-based line and column.
+    OpenFile { path: PathBuf, line: Option<u32>, column: Option<u32> },
+    ShowDiff { path: PathBuf, new_text: String },
+}
+
+impl Call {
+    /// open_file and show_diff act in the app's window; [`exec`] says they need it.
+    pub fn needs_app(&self) -> bool {
+        matches!(self, Call::OpenFile { .. } | Call::ShowDiff { .. })
+    }
+}
+
+/// A file of the project at `root` named by an MCP argument: absolute or relative to `root`,
+/// existing, and inside the project once links are resolved.
+pub fn project_file(root: &Path, p: &Path) -> anyhow::Result<PathBuf> {
+    let root = root.canonicalize()?;
+    let p = root.join(p).canonicalize().with_context(|| format!("{}", p.display()))?;
+    anyhow::ensure!(p.starts_with(&root), "path must be inside the project");
+    anyhow::ensure!(p.is_file(), "{} is not a file", p.display());
+    Ok(p)
 }
 
 #[derive(Debug, PartialEq)]
@@ -370,6 +407,19 @@ fn parse_args(name: &str, args: &Map<String, Value>) -> Result<Call, String> {
             // The folder is looked at only in exec, after the gate.
             newproject::check_fields(&spec)?;
             Call::CreateProject(spec)
+        }
+        "open_file" => {
+            let pos = |k: &str| -> Result<Option<u32>, String> {
+                n(k)?.map(|v| u32::try_from(v).ok().filter(|v| *v >= 1).ok_or(format!("`{k}` must be at least 1"))).transpose()
+            };
+            Call::OpenFile { path: PathBuf::from(need_s("path")?), line: pos("line")?, column: pos("column")? }
+        }
+        "show_diff" => {
+            let new_text = args.get("new_text").and_then(Value::as_str).ok_or("`new_text` must be a string")?;
+            if new_text.len() > SHOW_DIFF_MAX {
+                return Err(format!("`new_text` is longer than {SHOW_DIFF_MAX} bytes"));
+            }
+            Call::ShowDiff { path: PathBuf::from(need_s("path")?), new_text: new_text.to_string() }
         }
         _ => unreachable!("every tool in the table is parsed"),
     })
@@ -678,6 +728,8 @@ pub fn exec(ctx: &Ctx, call: Call) -> Outcome {
             let value = json!({"dir": spec.dir, "template": spec.template.id(), "package": spec.package, "files": files});
             done(value, false, format!("create_project {} ({})", spec.dir.display(), spec.template.id()))
         }
+        Call::OpenFile { .. } => anyhow::bail!("open_file {NEEDS_APP}"),
+        Call::ShowDiff { .. } => anyhow::bail!("show_diff {NEEDS_APP}"),
     }
 }
 
@@ -802,7 +854,7 @@ mod tests {
         let list = tools();
         let tools = list["tools"].as_array().unwrap();
         let names: Vec<&str> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
-        assert_eq!(names.len(), 18);
+        assert_eq!(names.len(), 20);
         for t in tools {
             let name = t["name"].as_str().unwrap();
             assert_eq!(t["inputSchema"]["type"], "object");
@@ -823,7 +875,7 @@ mod tests {
             }
         }
         let ro: Vec<&str> = tools.iter().filter(|t| t["annotations"]["readOnlyHint"] == true).map(|t| t["name"].as_str().unwrap()).collect();
-        assert_eq!(ro, ["list_devices", "logcat", "diagnostics", "get_trace", "screenshot", "ui_tree"]);
+        assert_eq!(ro, ["list_devices", "logcat", "diagnostics", "get_trace", "screenshot", "ui_tree", "open_file", "show_diff"]);
         let destructive: Vec<&str> = tools.iter().filter(|t| t["annotations"]["destructiveHint"] == true).map(|t| t["name"].as_str().unwrap()).collect();
         assert_eq!(destructive, ["stop_emulator", "tap", "swipe", "type_text", "run_gradle_task"]);
         for name in ["logcat", "screenshot", "ui_tree", "list_devices", "lint", "install_and_run", "build", "run_tests", "sync_project", "run_gradle_task", "diagnostics"] {
@@ -925,6 +977,33 @@ mod tests {
         }
         assert_eq!(parse("run_gradle_task", json!({"task": ":core:assembleDebug"})).unwrap(), Call::RunGradleTask { task: ":core:assembleDebug".into() });
         assert_eq!(parse("run_tests", json!({"module": ":core"})).unwrap(), Call::RunTests { module: Some(":core".into()), variant: None });
+    }
+
+    #[test]
+    fn open_file_and_show_diff_args() {
+        let o = |v: Value| parse("open_file", v);
+        assert_eq!(o(json!({"path": "app/A.kt", "line": 3})), Ok(Call::OpenFile { path: "app/A.kt".into(), line: Some(3), column: None }));
+        assert!(bad("open_file", json!({"path": "a", "line": 0})).contains("at least 1"));
+        assert!(bad("open_file", json!({})).contains("`path` is required"));
+        assert_eq!(parse("show_diff", json!({"path": "a", "new_text": ""})), Ok(Call::ShowDiff { path: "a".into(), new_text: String::new() }));
+        assert!(bad("show_diff", json!({"path": "a"})).contains("new_text"));
+        assert!(bad("show_diff", json!({"path": "a", "new_text": "x".repeat(SHOW_DIFF_MAX + 1)})).contains("longer than"));
+        // Read-only: no first-build gate, no opt-in.
+        assert_eq!(gate("show_diff", Allow::default(), false), Ok(()));
+        assert_eq!(gate("open_file", Allow::default(), false), Ok(()));
+        assert!(Call::OpenFile { path: "a".into(), line: None, column: None }.needs_app());
+
+        let dir = std::env::temp_dir().join(format!("kiln-mcp-pf-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("p/src")).unwrap();
+        std::fs::write(dir.join("p/src/A.kt"), "x").unwrap();
+        std::fs::write(dir.join("outside.kt"), "x").unwrap();
+        let root = dir.join("p");
+        assert_eq!(project_file(&root, Path::new("src/A.kt")).unwrap(), root.canonicalize().unwrap().join("src/A.kt"));
+        assert!(project_file(&root, Path::new("../outside.kt")).unwrap_err().to_string().contains("inside the project"));
+        assert!(project_file(&root, &dir.join("outside.kt")).is_err());
+        assert!(project_file(&root, Path::new("src")).unwrap_err().to_string().contains("not a file"));
+        assert!(project_file(&root, Path::new("missing.kt")).is_err());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

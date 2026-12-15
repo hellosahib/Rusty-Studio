@@ -1,5 +1,6 @@
 //! The editor card: tabs, breadcrumb, the find bar and the code view over [`Buffer`].
 
+pub mod diff;
 pub mod find;
 mod intel;
 
@@ -128,6 +129,8 @@ pub struct Editor {
     rest: Option<(usize, usize, Instant)>,
     /// The hover popup: file, line, col, text.
     hover: Option<(PathBuf, usize, usize, String)>,
+    /// A proposed change (MCP show_diff), shown read-only in place of the code until Esc.
+    diff: Option<diff::DiffView>,
 }
 
 /// Emitted after a file is written.
@@ -165,6 +168,7 @@ impl Editor {
             complete_due: None,
             rest: None,
             hover: None,
+            diff: None,
         }
     }
 
@@ -220,6 +224,7 @@ impl Editor {
         self.marked = None;
         self.completion = None;
         self.hover = None;
+        self.diff = None;
         // An open by the user attaches the file's language server (starting it if need be).
         if let Some(l) = &mut self.lsp {
             l.want(path);
@@ -298,7 +303,7 @@ impl Editor {
     /// Esc: close the completion popup, else the find bar, else drop the extra cursors.
     fn cancel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.complete_due = None;
-        if self.completion.take().is_none() && self.hover.take().is_none() {
+        if self.completion.take().is_none() && self.hover.take().is_none() && self.diff.take().is_none() {
             if self.find.as_ref().is_some_and(|f| f.open) {
                 self.close_find(window, cx);
             } else if let Some(t) = self.tabs.get_mut(self.active) {
@@ -675,7 +680,7 @@ impl Render for Editor {
                 })
         });
         let lines = self.buf().map(|b| b.rope.len_lines()).unwrap_or(0);
-        let crumb = self.breadcrumb();
+        let crumb = self.diff_title().unwrap_or_else(|| self.breadcrumb());
         let note = self.note.clone();
         let origin = self.origin.clone();
         let entity = cx.entity();
@@ -780,12 +785,19 @@ impl Render for Editor {
                     .text_size(px(13.))
                     .line_height(px(LINE_H))
                     .cursor_text()
-                    .child(
-                        uniform_list("code", lines, cx.processor(|ed, range, window, cx| ed.rows(range, window, cx)))
-                            .track_scroll(&self.scroll)
-                            .py(px(10.))
-                            .size_full(),
-                    )
+                    .map(|d| match &self.diff {
+                        Some(v) => d.child(
+                            uniform_list("diff", v.rows.len(), cx.processor(|ed, range, _, cx| ed.diff_rows(range, &cx.global::<Theme>().0)))
+                                .py(px(10.))
+                                .size_full(),
+                        ),
+                        None => d.child(
+                            uniform_list("code", lines, cx.processor(|ed, range, window, cx| ed.rows(range, window, cx)))
+                                .track_scroll(&self.scroll)
+                                .py(px(10.))
+                                .size_full(),
+                        ),
+                    })
                     .child(
                         canvas(
                             move |bounds, _, _| origin.set(bounds.origin),

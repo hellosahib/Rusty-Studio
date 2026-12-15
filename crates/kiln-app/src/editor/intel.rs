@@ -86,7 +86,7 @@ impl Editor {
         let n = prefix_len(&text, col);
         let prefix: String = text.chars().skip(col - n).take(n).collect();
         let items = filter(&self.lsp_items, &prefix);
-        self.completion = (!items.is_empty()).then(|| (Completion { replace: n, items }, 0));
+        self.completion = (!items.is_empty()).then_some((Completion { replace: n, items }, 0));
     }
 
     /// After a save: flush the edits, then didSave.

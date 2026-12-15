@@ -29,9 +29,12 @@ mod http;
 mod tools;
 pub use http::{Handler, HttpServer, check_request, mcp_json_path, serve_http_with};
 pub use tools::{
-    Allow, BadCall, Call, DIAGNOSTICS_MAX, Done, LOGCAT_MAX_LINES, Outcome, Ran, TEST_FAILURES_MAX, TYPE_TEXT_MAX,
-    UI_MAX_NODES, exec, gate, parse_call, tools,
+    Allow, BadCall, Call, DIAGNOSTICS_MAX, Done, LOGCAT_MAX_LINES, NEEDS_APP, Outcome, Ran, SHOW_DIFF_MAX, TEST_FAILURES_MAX,
+    TYPE_TEXT_MAX, UI_MAX_NODES, exec, gate, parse_call, project_file, tools,
 };
+
+/// Runs the calls only the app can ([`Call::needs_app`]: open_file, show_diff) in its window.
+pub type Ui = Arc<dyn Fn(Call) -> Outcome + Send + Sync>;
 
 pub const PROTOCOL_VERSION: &str = "2025-06-18";
 /// Revisions we answer with as-is when the client asks for them.
@@ -56,6 +59,11 @@ pub fn handle_forwarded(ctx: &Ctx, own: Allow, project: &Path, client: &Value, m
         return Err(format!("Kiln has {} open, not {}", ctx.project.root.display(), project.display()));
     }
     Ok(handle_with(ctx, own.and(Allow::from_json(client)), msg))
+}
+
+/// [`handle_with`], with `ui` running the calls that need the app's window.
+pub fn handle_ui(ctx: &Ctx, allow: Allow, msg: &Value, ui: &Ui) -> Option<Value> {
+    handle_at(&ctx.project.root, allow, msg, &|c| if c.needs_app() { ui(c) } else { exec(ctx, c) })
 }
 
 fn handle_at(root: &Path, allow: Allow, msg: &Value, exec: &dyn Fn(Call) -> Outcome) -> Option<Value> {
@@ -419,6 +427,35 @@ mod tests {
         };
         let sup = Arc::new(kiln_proc::Supervisor::open(root.join("ledger.json")).unwrap());
         Arc::new(Ctx { env, project: kiln_android::project::open(&root).unwrap(), sup, offline: false })
+    }
+
+    /// Without the app open_file and show_diff say they need it; with it they reach its `ui`,
+    /// and every other tool still runs as before.
+    #[test]
+    fn ui_tools_need_the_app() {
+        let ctx = temp_ctx("ui");
+        let msg = |name: &str, args: Value| json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": name, "arguments": args}});
+        let open = msg("open_file", json!({"path": "app/build.gradle.kts", "line": 1}));
+        let diff = msg("show_diff", json!({"path": "app/build.gradle.kts", "new_text": "x\n"}));
+        for m in [&open, &diff] {
+            let r = handle_with(&ctx, Allow::default(), m).unwrap();
+            assert_eq!(r["result"]["isError"], true);
+            assert!(r["result"]["content"][0]["text"].as_str().unwrap().contains("needs the Kiln app"), "{r}");
+        }
+        let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let s = seen.clone();
+        let ui: Ui = Arc::new(move |c| {
+            s.lock().unwrap().push(format!("{c:?}"));
+            Ok(Done { value: json!({"shown": true}), ..Default::default() })
+        });
+        let r = handle_ui(&ctx, Allow::default(), &diff, &ui).unwrap();
+        assert_eq!(r["result"]["structuredContent"], json!({"shown": true}));
+        assert_eq!(handle_ui(&ctx, Allow::default(), &open, &ui).unwrap()["result"]["isError"], false);
+        // get_trace is not the app's: exec answers (there are no traces here).
+        let r = handle_ui(&ctx, Allow::default(), &msg("get_trace", json!({})), &ui).unwrap();
+        assert_eq!(r["result"]["isError"], true);
+        assert_eq!(seen.lock().unwrap().len(), 2);
+        let _ = fs::remove_dir_all(&ctx.project.root);
     }
 
     /// A primary that serves `ctx` with `own` opt-ins and counts what reaches it.

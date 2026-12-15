@@ -200,7 +200,7 @@ impl Buffer {
     fn record(&mut self, r: Range<usize>, new: &str) {
         if self.lsp.is_some() {
             let c = Change::new(self.lsp_pos(r.start), self.lsp_pos(r.end), new);
-            self.lsp.as_mut().expect("checked").push(c);
+            self.lsp.get_or_insert_default().push(c);
         }
     }
 

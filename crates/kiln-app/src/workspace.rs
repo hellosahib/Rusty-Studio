@@ -868,6 +868,14 @@ impl Workspace {
                 }
                 Ev::SdkLicence { id, text, reply } => self.on_sdk_licence(id, text, reply, window, cx),
                 Ev::SdkDone(res) => self.on_sdk_done(res, cx),
+                Ev::Mcp(m) => {
+                    if let Some(ed) = &self.editor {
+                        ed.update(cx, |ed, cx| match m {
+                            crate::editor::diff::McpUi::Open { path, line, column } => ed.mcp_open(&path, line, column, window, cx),
+                            crate::editor::diff::McpUi::Diff { path, new_text } => ed.show_diff(&path, &new_text, cx),
+                        });
+                    }
+                }
                 Ev::Lsp(e) => {
                     if let Some(ed) = &self.editor {
                         ed.update(cx, |ed, cx| {
