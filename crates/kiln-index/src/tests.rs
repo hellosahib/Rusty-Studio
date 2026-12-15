@@ -157,6 +157,8 @@ fn definition_resolves_imports_package_and_defaults() {
     assert_eq!(at(14, 14), ["dev.kiln.app.Base.start 2:inherited"]);
     let child = t.0.join("src/main/kotlin/dev/kiln/app/Child.kt");
     assert_eq!(names(&ix.definition_at(&child, None, 3, 14)), ["android.app.MainLib.greet"]);
+    let c = &ix.definition("Child", &child, None)[0];
+    assert_eq!((c.supers.as_str(), c.receiver.as_str()), ("SubLib", ""), "a class's supertypes are `supers`, not `receiver`");
     assert_eq!(def("Prop.aa"), ["member android.app.Prop.getAa"], "a Java getter read as a property");
     assert_eq!(name_at("    this.count = 1", 10), Some(("count".into(), false)));
     assert_eq!(name_at("super.onCreate(b)", 8), Some(("onCreate".into(), true)));

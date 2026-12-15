@@ -402,7 +402,8 @@ fn range(sorted: &[u32], k: u64, n: usize, key: impl Fn(&u32) -> u64) -> &[u32] 
 // ---- on-disk form ----
 
 const MAGIC: &[u8; 8] = b"KILNIDX\0";
-const VERSION: u32 = 1;
+// 2: classes keep their supertypes; facade parts, facade private statics and Kotlin built-ins.
+const VERSION: u32 = 2;
 
 impl Table {
     /// The table as bytes. Call after [`Table::rebuild`] so there is no tail or tombstone.

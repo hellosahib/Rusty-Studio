@@ -86,8 +86,14 @@ pub struct Hit {
     #[serde(skip_serializing_if = "String::is_empty")]
     pub container: String,
     pub sig: String,
+    /// An extension's receiver type as written (`List<T>`), for functions and properties.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub receiver: String,
+    /// A class's direct supertypes, comma-separated: as written in source (`Activity`), fully
+    /// qualified from a jar (`android.os.BaseBundle`).
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub supers: String,
+    /// public, protected, internal, package, private; `local` for a local variable or parameter.
     pub vis: &'static str,
     pub path: String,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -95,8 +101,8 @@ pub struct Hit {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub col: Option<u32>,
     pub library: bool,
-    /// How a definition was found: import, file, package, star-import, default-import, member,
-    /// fqn or name (the last is a guess by name alone).
+    /// How a definition was found: local, import, file, inherited, package, star-import,
+    /// default-import, member, fqn or name (the last is a guess by name alone).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub via: Option<&'static str>,
     pub source: &'static str,
@@ -346,7 +352,8 @@ impl Index {
             pkg,
             container,
             sig: g(s.sig),
-            receiver: g(s.receiver),
+            receiver: if s.kind.is_type() { String::new() } else { g(s.receiver) },
+            supers: if s.kind.is_type() { g(s.receiver) } else { String::new() },
             vis: s.vis.as_str(),
             path: t.files.get(s.file as usize).map(|f| g(f.path)).unwrap_or_default(),
             line: (!u.lib).then_some(s.line),
@@ -568,6 +575,7 @@ impl Index {
                         container: String::new(),
                         sig: local.ty.clone(),
                         receiver: String::new(),
+                        supers: String::new(),
                         vis: "local",
                         path,
                         line: Some(local.line),

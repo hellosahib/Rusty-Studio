@@ -531,11 +531,11 @@ about 0.4 ms on the 10k file. No change is needed at this size.
 
 | Target (spec G5) | Measured | Verdict |
 |---|---|---|
-| About 32 MB per 10k files; over 64 MB per project fails | 10k tree with android.jar (258,665 symbols): tables' heap 22.9 MB; footprint of the `kiln index serve` child 19.9–20.5 MB (1.2 MB idle before open) | pass |
+| About 32 MB resident per 10k files; over 64 MB per project fails | 10k tree with android.jar (258,665 symbols), the `kiln index serve` child (1.2 MB idle before open). Opened warm from the cache: footprint 22.5 MB, RSS 30.5 MB. Opened cold (it parsed the 10k files): footprint 19.9–20.5 MB, RSS about 95 MB. Tables' heap 22.9 MB | pass on footprint and on warm RSS; RSS after a cold index is over the line |
 | Cold index of 10k files ≤ 20 s | 0.46–0.62 s (10k files parsed in 0.41–0.56 s on 10 worker threads, 12 cores) | pass |
 | android.jar ≤ 3 s | 62–71 ms (97,937 symbols) | pass |
 | Completion over 1M symbols, p99 ≤ 30 ms | p99 8.2–8.5 ms, p50 0.89–0.93 ms, max 10–24 ms; 1-character prefixes p99 8.6–9.0 ms | pass |
-| Definition agrees with kotlin-lsp ≥ 90% | 95% first answer, 96% any answer (220 and 221 of 231 Kotlin references); see below for how far this sample can be trusted | pass, on a small sample |
+| Definition agrees with kotlin-lsp ≥ 90% on the large app | 95% first answer, 96% any answer (220 and 221 of 231 Kotlin references); `fixtures/multi` alone: 19 and 20 of 21 | ≥ 90% on a 231-reference sample; the large app was not measured |
 
 Other figures:
 - Warm start (nothing changed): 88–103 ms on the 10k tree, 5 ms on each fixture.
@@ -545,9 +545,13 @@ Other figures:
   own declaration. Definition at a position (the agreement run): p50 0.32 ms, p99 1.46 ms.
 - 1M table: built and sorted in 0.40–0.44 s, 66.7 MB heap (the 1M figure is a stress case for
   the query, not a project).
-- RSS of the child on the 10k tree is about 95 MB, against a 20 MB footprint. The difference is
-  the files read during the cold index, which stay mapped as clean, reclaimable pages; footprint
-  is what macOS charges the process and is the figure compared with the target.
+- RSS against footprint. After a cold index the child's RSS is about 95 MB and its footprint
+  20 MB. A new child that opens the same project warm has RSS 30.5 MB and footprint 22.5 MB
+  (two runs, the same both times). So the extra RSS comes from the cold parse: memory the 10
+  parse workers used and freed. Footprint does not count it, and macOS reclaims it under
+  pressure. Why the allocator keeps it mapped was not investigated. An app that wants RSS under
+  64 MB after a cold index can restart the child once the cache is written: a warm open takes
+  about 0.1 s.
 
 Definition agreement:
 - Setup:
@@ -565,7 +569,8 @@ Definition agreement:
     used while developing it, so it is not independent;
   - `Tally.java` (55 references). kotlin-lsp answers nothing in Java files, so Java is not compared
     (jdtls would be the reference; not done);
-  - `TimerScreen.kt` (103 references), written after that work and measured as it was:
+  - `TimerScreen.kt` (103 references), written after that work by the same author, who knew
+    what the index resolves, and measured as it was:
     96 of 101 agreed. The 5 misses were the probe's own errors (`text` answered with
     `TextView.getText` in the same class file; the `L` of `0L` taken as a name). After the probe
     was fixed: 101 of 101. The index was not changed in between.
@@ -579,7 +584,9 @@ Definition agreement:
 - Before the second round of work the same harness gave 82% on the first answer and 88% on any
   answer (130 references; locals, inherited members and getter properties were not resolved).
 - kotlin-lsp was ready 19–53 s after start and was shut down by the probe each time. The sync and
-  builds used an already running Gradle daemon that this work did not start; no daemon was started.
+  builds used a Gradle daemon that was already running and that this work did not start. The
+  first `kiln build --offline` of the scratch copy started a Kotlin compile daemon. Kiln recorded
+  it in the ledger as KotlinDaemon; it was left for the lead to stop.
 
 What the index does:
 - Declarations come from tree-sitter for Kotlin and Java sources.
@@ -597,7 +604,10 @@ Deviations from the spec's G5 design:
   - properties appear as `getX`/`setX` and extension receivers as the first parameter;
   - typealiases and `internal` name mangling are not known;
   - `@JvmName` facades stay classes;
-  - nullability is unknown.
+  - nullability is unknown;
+  - a facade's private statics are kept, because Kotlin's `@InlineOnly` functions (`apply`,
+    `let`, `println`) compile to them. They are marked `private` and rank last in completion,
+    and they cannot be told apart from top-level functions that really are private.
 
   File facades are recognised by name (`FooKt`, and multi-file parts `FooKt__Bar`), and their
   members become top-level declarations of the package. Kotlin's built-in classes (`Int`,
