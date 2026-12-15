@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::Sender;
 use std::time::Duration;
 
-use gpui::{Context, FontWeight, Window, div, prelude::*, px};
+use gpui::{Context, FontWeight, Window, div, prelude::*, px, relative};
 use kiln_android::sdk::{self, Op, Tool};
 
 use super::{Workspace, pill};
@@ -294,8 +294,12 @@ impl Workspace {
                     )
                 }))
         });
+        // Capped so a short window still shows some of the list; it scrolls past that.
         let top = div()
+            .id("sdk-top")
             .flex_none()
+            .max_h(relative(0.65))
+            .overflow_y_scroll()
             .p(px(16.))
             .flex()
             .flex_col()

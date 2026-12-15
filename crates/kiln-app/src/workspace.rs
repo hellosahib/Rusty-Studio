@@ -19,7 +19,7 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    AnyElement, Bounds, Context, Entity, FontWeight, Pixels, Hsla, MouseButton, PathPromptOptions, ScrollStrategy, SharedString, Subscription,
+    AnyElement, Bounds, Context, Entity, Focusable, FontWeight, Pixels, Hsla, MouseButton, PathPromptOptions, ScrollStrategy, SharedString, Subscription,
     Task, UniformListScrollHandle, Window, actions, anchored, deferred, div, point, prelude::*, px, relative, uniform_list,
 };
 use kiln_android::adb::{Device, JdwpForward};
@@ -58,7 +58,8 @@ pub struct Auto {
     pub avds: bool,
     /// `--frames <n>`: show Running Devices, print n frames and the rate, quit.
     pub frames: Option<usize>,
-    /// `--nav files|devices|screen|sdk`: the sidebar tab to open with (stays open).
+    /// `--nav files|devices|screen|sdk`: what to show at start (stays open): a navigator tab,
+    /// the right panel's Running Devices, or the SDK Manager in the editor's place.
     pub nav: Option<String>,
     /// `--logcat-filter <query>`: the Logcat console's starting query.
     pub logcat_filter: Option<String>,
@@ -183,6 +184,8 @@ pub struct Workspace {
     ticks: u32,
     branch: Option<String>,
     nav_open: bool,
+    /// Holds focus when no editor or field does, so menu actions still reach the workspace.
+    focus: gpui::FocusHandle,
     /// The right-hand panel (Running Devices); frames flow only while it is open.
     right_open: bool,
     quit_armed: bool,
@@ -320,6 +323,7 @@ impl Workspace {
             ticks: 0,
             branch: None,
             nav_open: true,
+            focus: cx.focus_handle(),
             right_open: false,
             quit_armed: false,
             note: None,
@@ -1874,9 +1878,16 @@ impl Workspace {
 }
 
 impl Render for Workspace {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = cx.global::<Theme>().0;
+        // With nothing focused (welcome screen) or the editor hidden behind the SDK pane, gpui
+        // dispatches menu actions to the window root only, above this view's listeners.
+        let editor_hidden = self.sdk.open && self.editor.as_ref().is_some_and(|e| e.focus_handle(cx).contains_focused(window, cx));
+        if window.focused(cx).is_none() || editor_hidden {
+            window.focus(&self.focus, cx);
+        }
         let root = div()
+            .track_focus(&self.focus)
             .size_full()
             .flex()
             .flex_col()
@@ -2153,6 +2164,46 @@ mod tests {
         cx.simulate_keystrokes("end left left backspace enter cmd-s");
         assert_eq!(std::fs::read_to_string(&file).unwrap(), "val fun a()\n{}\n");
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[gpui::test]
+    fn edit_menu_route(cx: &mut gpui::TestAppContext) {
+        use crate::editor::{Paste, Redo, Undo};
+        let dir = std::env::temp_dir().join(format!("kiln-app-undo-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("B.kt");
+        std::fs::write(&file, "b\n").unwrap();
+        cx.update(|cx| {
+            cx.set_global(Theme(Palette::light()));
+            cx.bind_keys(crate::editor::bindings());
+        });
+        let (ed, cx) = cx.add_window_view(|_, cx| Editor::new(dir.clone(), cx));
+        ed.update_in(cx, |ed, w, cx| ed.open(&file, None, w, cx));
+        cx.run_until_parked();
+        let file = file.clone();
+        let text = |cx: &mut gpui::VisualTestContext| {
+            cx.dispatch_action(crate::editor::Save);
+            std::fs::read_to_string(&file).unwrap()
+        };
+        cx.simulate_input("x");
+        cx.dispatch_action(Undo);
+        assert_eq!(text(cx), "b\n");
+        cx.dispatch_action(Redo);
+        assert_eq!(text(cx), "xb\n");
+        cx.update(|_, cx| cx.write_to_clipboard(gpui::ClipboardItem::new_string("p".into())));
+        cx.dispatch_action(Paste);
+        assert_eq!(text(cx), "xpb\n");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Menu actions reach the workspace with nothing focused (the welcome screen).
+    #[gpui::test]
+    fn menu_actions_without_focus(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| cx.set_global(Theme(Palette::light())));
+        let (w, cx) = cx.add_window_view(|window, cx| Workspace::new(None, Auto::default(), Some(Mock::Ok), None, window, cx));
+        cx.run_until_parked();
+        cx.dispatch_action(ToggleSidebar);
+        assert!(!w.read_with(cx, |w, _| w.nav_open));
     }
 
     #[gpui::test]

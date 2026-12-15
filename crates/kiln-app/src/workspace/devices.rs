@@ -1,4 +1,4 @@
-//! The navigator's Device Manager and Running Devices tabs.
+//! The navigator's Device Manager tab and the right panel's Running Devices.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -229,6 +229,7 @@ impl Workspace {
             div()
                 .id("screen")
                 .relative()
+                .flex_none() // never squeezed: taps map against this box's size
                 .w(px(VIEW_W))
                 .h(px(view_h))
                 .rounded(px(12.))
